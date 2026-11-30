@@ -31,6 +31,7 @@ uv run session-rag sync [OPTIONS]
 | `--full` | `false` | Ignore `mtime_ns`/`sha256` watermarks and re-parse all sources. |
 | `--rechunk` | `false` | Regenerate chunks from already-stored normalized sessions/artifacts. |
 | `--export LIST` | `jsonl,parquet` | Comma-separated export formats (`jsonl,parquet`) or empty string to skip exports. |
+| `--embed` / `--no-embed` | config | Force or skip Qdrant embedding sync for changed chunks (defaults to `embeddings.enabled && embeddings.auto_embed_on_sync`). |
 | `--json` | `false` | Emit JSON `SyncReport` instead of human-readable summary. |
 
 ### `ingest-hook` — One-shot harness lifecycle hook
@@ -65,6 +66,7 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--limit N` | `5` | Maximum hits to return. |
 | `--include-global` | `false` | Also search the `_global` store and merge by score. |
 | `--full-text` | `false` | Include full chunk text instead of snippets. |
+| `--mode` | config | Override retrieval mode: `hybrid`, `fts5`, or `vector`. |
 | `--format` | `markdown` | Output format: `markdown` or `json`. |
 
 ### `timeline` — List chronological sessions for a project
@@ -154,6 +156,24 @@ uv run session-rag init-integration [--target all|claude|codex|antigravity|muse|
 
 Prints non-destructive JSON/TOML/Markdown snippets for registering `session-rag mcp`, wiring lifecycle hooks (`ingest-hook`), and adding project memory guidance to `AGENTS.md` / `CLAUDE.md`.
 
+### `embed` & `embed-status` — Sync embeddings to Qdrant
+
+```bash
+uv run session-rag embed [--project TARGET] [--rebuild] [--dry-run] [--provider llama_cpp|openai_compatible] [--model NAME] [--json]
+uv run session-rag embed-status [--project TARGET] [--json]
+```
+
+Incrementally embeds new/updated chunks and deletes removed chunks in Qdrant using `chunk_changelog` watermarks (`--rebuild` wipes and re-embeds all live chunks for the targeted projects).
+
+### `qdrant` & `embed-server` — Manage local Qdrant container and `llama-server`
+
+```bash
+uv run session-rag qdrant {up,down,status,logs} [--tail N] [--json]
+uv run session-rag embed-server {start,stop,status} [--json]
+```
+
+Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:latest`, bound to `127.0.0.1:6335`) and the local `llama-server --embeddings` daemon.
+
 ### `mcp` — Start the read-only stdio MCP server
 
 ```bash
@@ -196,6 +216,7 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional ex
   - `limit: int = 8` *(clamped to `1..25`)*
   - `include_global: bool = False`
   - `include_full_text: bool = False`
+  - `mode: str | None = None` *(optional override: `"hybrid"`, `"fts5"`, or `"vector"`)*
 - **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`.
 
 #### 3. `list_project_sessions`

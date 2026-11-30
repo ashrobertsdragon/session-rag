@@ -1,0 +1,516 @@
+"""Incremental changelog-driven embedding sync from per-project SQLite catalogs to Qdrant."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from session_rag.config import AppConfig
+from session_rag.embeddings import EmbeddingProvider, LlamaCppServerManager, create_embedder
+from session_rag.project_resolver import ProjectResolver
+from session_rag.store import ProjectCatalog, RegistryStore, chmod_private_file, ensure_private_dir
+from session_rag.vector_store import QdrantVectorStore
+
+
+def _utc_now() -> str:
+    return datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
+
+
+@contextlib.contextmanager
+def embed_lock(project_dir: Path) -> Iterator[None]:
+    """Exclusive per-project lock for embedding sync, separate from .sync.lock."""
+    ensure_private_dir(project_dir.parent)
+    ensure_private_dir(project_dir)
+    lock_path = project_dir / ".embed.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_f:
+        chmod_private_file(lock_path)
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+def watermark_seq_key(profile_fp: str) -> str:
+    return f"qdrant_sync_seq:{profile_fp}"
+
+
+def watermark_meta_key(profile_fp: str) -> str:
+    return f"qdrant_sync_meta:{profile_fp}"
+
+
+def read_project_embedding_status(catalog: ProjectCatalog, cfg: AppConfig) -> dict[str, Any]:
+    """Read per-project embedding watermark and pending changelog delta count."""
+    fp = cfg.embeddings.profile_fingerprint()
+    raw_seq = catalog.get_meta(watermark_seq_key(fp))
+    synced_seq = int(raw_seq) if raw_seq is not None else 0
+    latest_seq = catalog.latest_changelog_seq()
+    raw_meta = catalog.get_meta(watermark_meta_key(fp))
+    meta: dict[str, Any] | None = None
+    if raw_meta:
+        with contextlib.suppress(json.JSONDecodeError):
+            parsed = json.loads(raw_meta)
+            if isinstance(parsed, dict):
+                meta = parsed
+
+    if synced_seq > 0:
+        pending_deltas = len(catalog.get_changes(since_seq=synced_seq))
+    else:
+        pending_deltas = catalog.stats()["chunk_count"]
+
+    return {
+        "enabled": cfg.embeddings.enabled,
+        "provider": cfg.embeddings.provider,
+        "model": cfg.embeddings.model,
+        "profile_fingerprint": fp,
+        "collection_name": cfg.qdrant_collection_name(),
+        "synced_seq": synced_seq,
+        "latest_changelog_seq": latest_seq,
+        "pending_deltas": pending_deltas,
+        "meta": meta,
+    }
+
+
+@dataclass(slots=True)
+class EmbedProjectReport:
+    project_slug: str
+    collection_name: str
+    profile_fingerprint: str
+    mode: str  # noop | backfill | rebuild | incremental | dry_run | missing
+    chunks_upserted: int = 0
+    chunks_deleted: int = 0
+    previous_seq: int = 0
+    new_seq: int = 0
+    vector_dimensions: int | None = None
+    dry_run: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_slug": self.project_slug,
+            "collection_name": self.collection_name,
+            "profile_fingerprint": self.profile_fingerprint,
+            "mode": self.mode,
+            "chunks_upserted": self.chunks_upserted,
+            "chunks_deleted": self.chunks_deleted,
+            "previous_seq": self.previous_seq,
+            "new_seq": self.new_seq,
+            "vector_dimensions": self.vector_dimensions,
+            "dry_run": self.dry_run,
+        }
+
+
+@dataclass(slots=True)
+class EmbedReport:
+    collection_name: str
+    profile_fingerprint: str
+    provider: str
+    model: str
+    dry_run: bool = False
+    projects: list[EmbedProjectReport] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def total_upserted(self) -> int:
+        return sum(p.chunks_upserted for p in self.projects)
+
+    @property
+    def total_deleted(self) -> int:
+        return sum(p.chunks_deleted for p in self.projects)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "collection_name": self.collection_name,
+            "profile_fingerprint": self.profile_fingerprint,
+            "provider": self.provider,
+            "model": self.model,
+            "dry_run": self.dry_run,
+            "total_upserted": self.total_upserted,
+            "total_deleted": self.total_deleted,
+            "projects": [p.to_dict() for p in self.projects],
+            "errors": list(self.errors),
+        }
+
+
+class EmbeddingSyncer:
+    """Syncs per-project SQLite chunks & changelog deltas into Qdrant."""
+
+    def __init__(
+        self,
+        cfg: AppConfig,
+        *,
+        embedder: EmbeddingProvider | None = None,
+        vector_store: QdrantVectorStore | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self._injected_embedder = embedder
+        self._injected_store = vector_store
+
+    def _acquire_clients(
+        self,
+    ) -> tuple[EmbeddingProvider, QdrantVectorStore, bool, bool]:
+        emb = self._injected_embedder or create_embedder(self.cfg, for_query=False)
+        store = self._injected_store or QdrantVectorStore(
+            self.cfg.qdrant,
+            self.cfg.qdrant_collection_name(),
+            for_query=False,
+        )
+        return (
+            emb,
+            store,
+            self._injected_embedder is None,
+            self._injected_store is None,
+        )
+
+    def _embed_project_with_clients(
+        self,
+        slug: str,
+        *,
+        embedder: EmbeddingProvider | None,
+        vector_store: QdrantVectorStore | None,
+        rebuild: bool = False,
+        dry_run: bool = False,
+        collection_ready: bool = False,
+    ) -> tuple[EmbedProjectReport, bool]:
+        fp = self.cfg.embeddings.profile_fingerprint()
+        collection = self.cfg.qdrant_collection_name()
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return (
+                EmbedProjectReport(
+                    project_slug=slug,
+                    collection_name=collection,
+                    profile_fingerprint=fp,
+                    mode="missing",
+                    dry_run=dry_run,
+                ),
+                collection_ready,
+            )
+
+        seq_key = watermark_seq_key(fp)
+        meta_key = watermark_meta_key(fp)
+        batch_size = max(1, self.cfg.embeddings.batch_size)
+
+        with embed_lock(proj_dir), ProjectCatalog(proj_dir, slug) as cat:
+            raw_seq = cat.get_meta(seq_key)
+            since_seq = int(raw_seq) if raw_seq is not None else 0
+
+            # Full backfill or explicit rebuild
+            if rebuild or since_seq == 0:
+                snapshot_seq = cat.latest_changelog_seq()
+                live_chunks = cat.iter_chunks()
+                if dry_run:
+                    return (
+                        EmbedProjectReport(
+                            project_slug=slug,
+                            collection_name=collection,
+                            profile_fingerprint=fp,
+                            mode="dry_run",
+                            chunks_upserted=len(live_chunks),
+                            previous_seq=since_seq,
+                            new_seq=snapshot_seq,
+                            dry_run=True,
+                        ),
+                        collection_ready,
+                    )
+
+                assert embedder is not None and vector_store is not None
+                if rebuild:
+                    vector_store.delete_project(slug)
+                    cat.set_meta(seq_key, "0")
+
+                if not live_chunks:
+                    cat.set_meta(seq_key, str(snapshot_seq))
+                    return (
+                        EmbedProjectReport(
+                            project_slug=slug,
+                            collection_name=collection,
+                            profile_fingerprint=fp,
+                            mode="rebuild" if rebuild else "noop",
+                            previous_seq=since_seq,
+                            new_seq=snapshot_seq,
+                        ),
+                        collection_ready,
+                    )
+
+                vec_dim: int | None = None
+                total_upserted = 0
+                for start in range(0, len(live_chunks), batch_size):
+                    batch = live_chunks[start : start + batch_size]
+                    vectors = embedder.embed_documents([c.text for c in batch])
+                    if not collection_ready:
+                        vec_dim = len(vectors[0])
+                        vector_store.ensure_collection(vec_dim)
+                        collection_ready = True
+                    elif vec_dim is None and vectors:
+                        vec_dim = len(vectors[0])
+                    total_upserted += vector_store.upsert_chunks(batch, vectors)
+
+                cat.set_meta(seq_key, str(snapshot_seq))
+                cat.set_meta(
+                    meta_key,
+                    json.dumps(
+                        {
+                            "collection_name": collection,
+                            "provider": self.cfg.embeddings.provider,
+                            "model": self.cfg.embeddings.model,
+                            "dimensions": vec_dim,
+                            "last_embedded_at": _utc_now(),
+                            "embedded_chunk_count": cat.stats()["chunk_count"],
+                        },
+                        sort_keys=True,
+                    ),
+                )
+                return (
+                    EmbedProjectReport(
+                        project_slug=slug,
+                        collection_name=collection,
+                        profile_fingerprint=fp,
+                        mode="rebuild" if rebuild else "backfill",
+                        chunks_upserted=total_upserted,
+                        previous_seq=since_seq,
+                        new_seq=snapshot_seq,
+                        vector_dimensions=vec_dim,
+                    ),
+                    collection_ready,
+                )
+
+            # Incremental delta path
+            entries = cat.get_changes(since_seq=since_seq)
+            if not entries:
+                return (
+                    EmbedProjectReport(
+                        project_slug=slug,
+                        collection_name=collection,
+                        profile_fingerprint=fp,
+                        mode="noop",
+                        previous_seq=since_seq,
+                        new_seq=since_seq,
+                        dry_run=dry_run,
+                    ),
+                    collection_ready,
+                )
+
+            if dry_run:
+                up_cnt = sum(1 for e in entries if e.op == "upsert" and e.chunk is not None)
+                del_cnt = sum(1 for e in entries if e.op == "delete")
+                return (
+                    EmbedProjectReport(
+                        project_slug=slug,
+                        collection_name=collection,
+                        profile_fingerprint=fp,
+                        mode="dry_run",
+                        chunks_upserted=up_cnt,
+                        chunks_deleted=del_cnt,
+                        previous_seq=since_seq,
+                        new_seq=entries[-1].seq,
+                        dry_run=True,
+                    ),
+                    collection_ready,
+                )
+
+            assert embedder is not None and vector_store is not None
+            total_upserted = 0
+            total_deleted = 0
+            vec_dim = None
+            last_seq = since_seq
+
+            for start in range(0, len(entries), batch_size):
+                window = entries[start : start + batch_size]
+                upserts = [e.chunk for e in window if e.op == "upsert" and e.chunk is not None]
+                deletes = [e.chunk_id for e in window if e.op == "delete"]
+
+                if upserts:
+                    vectors = embedder.embed_documents([str(c["text"]) for c in upserts])
+                    if not collection_ready:
+                        vec_dim = len(vectors[0])
+                        vector_store.ensure_collection(vec_dim)
+                        collection_ready = True
+                    elif vec_dim is None and vectors:
+                        vec_dim = len(vectors[0])
+                    total_upserted += vector_store.upsert_chunks(upserts, vectors)
+
+                if deletes:
+                    total_deleted += vector_store.delete_chunk_ids(deletes)
+
+                last_seq = window[-1].seq
+                cat.set_meta(seq_key, str(last_seq))
+
+            cat.set_meta(
+                meta_key,
+                json.dumps(
+                    {
+                        "collection_name": collection,
+                        "provider": self.cfg.embeddings.provider,
+                        "model": self.cfg.embeddings.model,
+                        "dimensions": vec_dim,
+                        "last_embedded_at": _utc_now(),
+                        "embedded_chunk_count": cat.stats()["chunk_count"],
+                    },
+                    sort_keys=True,
+                ),
+            )
+            return (
+                EmbedProjectReport(
+                    project_slug=slug,
+                    collection_name=collection,
+                    profile_fingerprint=fp,
+                    mode="incremental",
+                    chunks_upserted=total_upserted,
+                    chunks_deleted=total_deleted,
+                    previous_seq=since_seq,
+                    new_seq=last_seq,
+                    vector_dimensions=vec_dim,
+                ),
+                collection_ready,
+            )
+
+    def embed_project(
+        self,
+        slug: str,
+        *,
+        rebuild: bool = False,
+        dry_run: bool = False,
+    ) -> EmbedProjectReport:
+        """Embed one project incrementally (or full backfill / rebuild)."""
+        if dry_run:
+            report, _ = self._embed_project_with_clients(
+                slug,
+                embedder=None,
+                vector_store=None,
+                rebuild=rebuild,
+                dry_run=True,
+            )
+            return report
+
+        emb, store, owns_emb, owns_store = self._acquire_clients()
+        try:
+            report, _ = self._embed_project_with_clients(
+                slug,
+                embedder=emb,
+                vector_store=store,
+                rebuild=rebuild,
+                dry_run=False,
+            )
+            return report
+        finally:
+            if owns_emb:
+                emb.close()
+            if owns_store:
+                store.close()
+
+    def embed_all(
+        self,
+        *,
+        target_project: str | None = None,
+        rebuild: bool = False,
+        dry_run: bool = False,
+    ) -> EmbedReport:
+        """Embed a single target project or all registered projects, reusing clients."""
+        with RegistryStore(self.cfg.store_dir) as registry:
+            if target_project:
+                resolver = ProjectResolver(
+                    explicit_mappings=self.cfg.projects,
+                    existing_slugs_by_root=registry.existing_slugs_by_root(),
+                )
+                slugs = [resolver.resolve_slug_or_path(target_project).project_slug]
+            else:
+                slugs = [p["project_slug"] for p in registry.list_projects()]
+
+        report = EmbedReport(
+            collection_name=self.cfg.qdrant_collection_name(),
+            profile_fingerprint=self.cfg.embeddings.profile_fingerprint(),
+            provider=self.cfg.embeddings.provider,
+            model=self.cfg.embeddings.model,
+            dry_run=dry_run,
+        )
+        if not slugs:
+            return report
+
+        if dry_run:
+            for slug in slugs:
+                proj_rep, _ = self._embed_project_with_clients(
+                    slug,
+                    embedder=None,
+                    vector_store=None,
+                    rebuild=rebuild,
+                    dry_run=True,
+                )
+                report.projects.append(proj_rep)
+            return report
+
+        emb, store, owns_emb, owns_store = self._acquire_clients()
+        collection_ready = False
+        try:
+            for slug in slugs:
+                proj_rep, collection_ready = self._embed_project_with_clients(
+                    slug,
+                    embedder=emb,
+                    vector_store=store,
+                    rebuild=rebuild,
+                    dry_run=False,
+                    collection_ready=collection_ready,
+                )
+                report.projects.append(proj_rep)
+        finally:
+            if owns_emb:
+                emb.close()
+            if owns_store:
+                store.close()
+
+        return report
+
+    def status(self, *, target_project: str | None = None) -> dict[str, Any]:
+        """Inspect Qdrant health, local llama-server status, and per-project sync lag."""
+        with RegistryStore(self.cfg.store_dir) as registry:
+            if target_project:
+                resolver = ProjectResolver(
+                    explicit_mappings=self.cfg.projects,
+                    existing_slugs_by_root=registry.existing_slugs_by_root(),
+                )
+                slugs = [resolver.resolve_slug_or_path(target_project).project_slug]
+            else:
+                slugs = [p["project_slug"] for p in registry.list_projects()]
+
+        store = self._injected_store or QdrantVectorStore(
+            self.cfg.qdrant,
+            self.cfg.qdrant_collection_name(),
+            for_query=True,
+        )
+        try:
+            qdrant_health = store.health_check()
+        finally:
+            if self._injected_store is None:
+                store.close()
+
+        llama_status: dict[str, Any] | None = None
+        if self.cfg.embeddings.provider == "llama_cpp":
+            mgr = LlamaCppServerManager(self.cfg.embeddings.llama_cpp, self.cfg.runtime_dir())
+            llama_status = mgr.status()
+
+        project_statuses: list[dict[str, Any]] = []
+        for slug in slugs:
+            proj_dir = self.cfg.project_dir(slug)
+            if not (proj_dir / "catalog.sqlite").is_file():
+                continue
+            with ProjectCatalog(proj_dir, slug) as cat:
+                st = read_project_embedding_status(cat, self.cfg)
+                st["project_slug"] = slug
+                project_statuses.append(st)
+
+        return {
+            "enabled": self.cfg.embeddings.enabled,
+            "auto_embed_on_sync": self.cfg.embeddings.auto_embed_on_sync,
+            "provider": self.cfg.embeddings.provider,
+            "model": self.cfg.embeddings.model,
+            "profile_fingerprint": self.cfg.embeddings.profile_fingerprint(),
+            "collection_name": self.cfg.qdrant_collection_name(),
+            "qdrant": qdrant_health,
+            "llama_cpp": llama_status,
+            "projects": project_statuses,
+        }

@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+VALID_EMBEDDING_PROVIDERS = ("llama_cpp", "openai_compatible")
+VALID_RETRIEVER_MODES = ("hybrid", "fts5", "vector")
+
 
 def default_store_dir() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME")
@@ -50,6 +53,14 @@ def resolve_default_agf_binary() -> str | None:
         return str(local_agf)
     on_path = shutil.which("agf")
     return on_path
+
+
+def resolve_default_llama_server_binary() -> str | None:
+    """Prefer ~/.llama-cpp/llama-server if executable, then llama-server on PATH."""
+    local_bin = Path.home() / ".llama-cpp" / "llama-server"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return str(local_bin)
+    return shutil.which("llama-server")
 
 
 @dataclass(slots=True)
@@ -163,9 +174,112 @@ class HooksConfig:
 
 
 @dataclass(slots=True)
+class LlamaCppConfig:
+    binary: str | None = field(default_factory=resolve_default_llama_server_binary)
+    model_path: Path | None = None
+    hf_repo: str | None = None
+    host: str = "127.0.0.1"
+    port: int = 8087
+    auto_start: bool = True
+    keep_alive: bool = False
+    ctx_size: int = 4096
+    batch_size: int = 4096
+    ubatch_size: int = 2048
+    pooling: str | None = None
+    gpu_layers: int | None = None
+    threads: int | None = None
+    extra_args: list[str] = field(default_factory=list)
+    startup_timeout_seconds: float = 60.0
+
+
+@dataclass(slots=True)
+class EmbeddingsConfig:
+    enabled: bool = False
+    provider: str = "llama_cpp"
+    auto_embed_on_sync: bool = False
+    model: str = "nomic-embed-text-v1.5"
+    dimensions: int | None = None
+    base_url: str | None = None
+    api_key_env: str | None = "OPENAI_API_KEY"
+    api_key: str | None = None
+    batch_size: int = 32
+    max_input_tokens: int = 2048
+    query_prefix: str = ""
+    document_prefix: str = ""
+    normalize: bool = True
+    timeout_seconds: float = 60.0
+    query_timeout_seconds: float = 5.0
+    max_retries: int = 3
+    llama_cpp: LlamaCppConfig = field(default_factory=LlamaCppConfig)
+
+    def effective_base_url(self) -> str:
+        if self.base_url:
+            return self.base_url.rstrip("/")
+        if self.provider == "llama_cpp":
+            return f"http://{self.llama_cpp.host}:{self.llama_cpp.port}/v1"
+        return "https://api.openai.com/v1"
+
+    def resolve_api_key(self) -> str | None:
+        if self.api_key_env:
+            env_val = os.environ.get(self.api_key_env, "").strip()
+            if env_val:
+                return env_val
+        if self.api_key:
+            stripped = self.api_key.strip()
+            if stripped:
+                return stripped
+        return None
+
+    def profile_fingerprint(self) -> str:
+        llama_model: str | None = None
+        if self.provider == "llama_cpp":
+            if self.llama_cpp.hf_repo:
+                llama_model = self.llama_cpp.hf_repo
+            elif self.llama_cpp.model_path is not None:
+                llama_model = self.llama_cpp.model_path.name
+        payload = {
+            "provider": self.provider,
+            "model": self.model,
+            "dimensions": self.dimensions,
+            "query_prefix": self.query_prefix,
+            "document_prefix": self.document_prefix,
+            "normalize": self.normalize,
+            "llama_model": llama_model,
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
+
+
+@dataclass(slots=True)
+class QdrantConfig:
+    url: str = "http://127.0.0.1:6335"
+    grpc_port: int = 6336
+    api_key_env: str | None = None
+    collection_prefix: str = "session_rag"
+    collection_name: str | None = None
+    timeout_seconds: float = 30.0
+    query_timeout_seconds: float = 5.0
+    upsert_batch_size: int = 64
+    container_name: str = "session-rag-qdrant"
+    image: str = "qdrant/qdrant:latest"
+    storage_dir: Path | None = None
+
+    def resolve_api_key(self) -> str | None:
+        if not self.api_key_env:
+            return None
+        val = os.environ.get(self.api_key_env, "").strip()
+        return val or None
+
+
+@dataclass(slots=True)
 class RetrieverConfig:
     external_command: str | None = None
     external_timeout_seconds: int = 10
+    mode: str = "hybrid"
+    rrf_k: float = 60.0
+    fts_weight: float = 1.0
+    vector_weight: float = 1.0
+    vector_score_threshold: float | None = None
+    candidate_multiplier: int = 2
 
 
 @dataclass(slots=True)
@@ -181,6 +295,8 @@ class AppConfig:
     redaction: RedactionConfig = field(default_factory=RedactionConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     hooks: HooksConfig = field(default_factory=HooksConfig)
+    embeddings: EmbeddingsConfig = field(default_factory=EmbeddingsConfig)
+    qdrant: QdrantConfig = field(default_factory=QdrantConfig)
     retriever: RetrieverConfig = field(default_factory=RetrieverConfig)
     projects: list[ProjectMappingConfig] = field(default_factory=list)
 
@@ -194,6 +310,19 @@ class AppConfig:
 
     def project_dir(self, project_slug: str) -> Path:
         return self.projects_dir / project_slug
+
+    def qdrant_collection_name(self) -> str:
+        if self.qdrant.collection_name:
+            return self.qdrant.collection_name
+        return f"{self.qdrant.collection_prefix}_{self.embeddings.profile_fingerprint()}"
+
+    def qdrant_storage_dir(self) -> Path:
+        if self.qdrant.storage_dir is not None:
+            return self.qdrant.storage_dir
+        return self.store_dir / "qdrant" / "storage"
+
+    def runtime_dir(self) -> Path:
+        return self.store_dir / "runtime"
 
     def chunker_fingerprint(self) -> str:
         return self.chunking.fingerprint(self.content)
@@ -308,12 +437,90 @@ def load_config(
     if isinstance(hk, dict) and hk.get("post_sync_command"):
         cfg.hooks.post_sync_command = str(hk["post_sync_command"])
 
+    emb = data.get("embeddings") or {}
+    if isinstance(emb, dict):
+        for key in ("enabled", "auto_embed_on_sync", "normalize"):
+            if key in emb:
+                setattr(cfg.embeddings, key, bool(emb[key]))
+        for key in ("provider", "model", "query_prefix", "document_prefix"):
+            if key in emb and emb[key] is not None:
+                setattr(cfg.embeddings, key, str(emb[key]))
+        for key in ("base_url", "api_key_env", "api_key"):
+            if key in emb:
+                val = emb[key]
+                setattr(cfg.embeddings, key, str(val) if val else None)
+        if "dimensions" in emb and emb["dimensions"] is not None:
+            cfg.embeddings.dimensions = int(emb["dimensions"])
+        for key in ("batch_size", "max_input_tokens", "max_retries"):
+            if key in emb:
+                setattr(cfg.embeddings, key, int(emb[key]))
+        for key in ("timeout_seconds", "query_timeout_seconds"):
+            if key in emb:
+                setattr(cfg.embeddings, key, float(emb[key]))
+
+        lc = emb.get("llama_cpp") or {}
+        if isinstance(lc, dict):
+            if "binary" in lc and lc["binary"]:
+                cfg.embeddings.llama_cpp.binary = str(_expand_path(lc["binary"]))
+            if "model_path" in lc and lc["model_path"]:
+                cfg.embeddings.llama_cpp.model_path = _expand_path(lc["model_path"])
+            if "hf_repo" in lc:
+                cfg.embeddings.llama_cpp.hf_repo = str(lc["hf_repo"]) if lc["hf_repo"] else None
+            if "host" in lc and lc["host"]:
+                cfg.embeddings.llama_cpp.host = str(lc["host"])
+            if "port" in lc:
+                cfg.embeddings.llama_cpp.port = int(lc["port"])
+            for key in ("auto_start", "keep_alive"):
+                if key in lc:
+                    setattr(cfg.embeddings.llama_cpp, key, bool(lc[key]))
+            for key in ("ctx_size", "batch_size", "ubatch_size"):
+                if key in lc:
+                    setattr(cfg.embeddings.llama_cpp, key, int(lc[key]))
+            if "pooling" in lc:
+                cfg.embeddings.llama_cpp.pooling = str(lc["pooling"]) if lc["pooling"] else None
+            if "gpu_layers" in lc and lc["gpu_layers"] is not None:
+                cfg.embeddings.llama_cpp.gpu_layers = int(lc["gpu_layers"])
+            if "threads" in lc and lc["threads"] is not None:
+                cfg.embeddings.llama_cpp.threads = int(lc["threads"])
+            if "extra_args" in lc and lc["extra_args"] is not None:
+                cfg.embeddings.llama_cpp.extra_args = [str(x) for x in lc["extra_args"]]
+            if "startup_timeout_seconds" in lc:
+                cfg.embeddings.llama_cpp.startup_timeout_seconds = float(
+                    lc["startup_timeout_seconds"]
+                )
+
+    qd = data.get("qdrant") or {}
+    if isinstance(qd, dict):
+        for key in ("url", "collection_prefix", "container_name", "image"):
+            if key in qd and qd[key]:
+                setattr(cfg.qdrant, key, str(qd[key]))
+        for key in ("api_key_env", "collection_name"):
+            if key in qd:
+                setattr(cfg.qdrant, key, str(qd[key]) if qd[key] else None)
+        for key in ("grpc_port", "upsert_batch_size"):
+            if key in qd:
+                setattr(cfg.qdrant, key, int(qd[key]))
+        for key in ("timeout_seconds", "query_timeout_seconds"):
+            if key in qd:
+                setattr(cfg.qdrant, key, float(qd[key]))
+        if "storage_dir" in qd and qd["storage_dir"]:
+            cfg.qdrant.storage_dir = _expand_path(qd["storage_dir"])
+
     rt = data.get("retriever") or {}
     if isinstance(rt, dict):
         if rt.get("external_command"):
             cfg.retriever.external_command = str(rt["external_command"])
         if "external_timeout_seconds" in rt:
             cfg.retriever.external_timeout_seconds = int(rt["external_timeout_seconds"])
+        if "mode" in rt and rt["mode"]:
+            cfg.retriever.mode = str(rt["mode"])
+        for key in ("rrf_k", "fts_weight", "vector_weight"):
+            if key in rt:
+                setattr(cfg.retriever, key, float(rt[key]))
+        if "vector_score_threshold" in rt and rt["vector_score_threshold"] is not None:
+            cfg.retriever.vector_score_threshold = float(rt["vector_score_threshold"])
+        if "candidate_multiplier" in rt:
+            cfg.retriever.candidate_multiplier = int(rt["candidate_multiplier"])
 
     raw_projects = data.get("projects") or {}
     if isinstance(raw_projects, dict):
@@ -328,5 +535,22 @@ def load_config(
                         globs=[str(x) for x in (pdata.get("globs") or [])],
                     )
                 )
+
+    if cfg.embeddings.provider not in VALID_EMBEDDING_PROVIDERS:
+        raise ValueError(
+            f"Invalid embeddings.provider {cfg.embeddings.provider!r}; expected one of {VALID_EMBEDDING_PROVIDERS}"
+        )
+    if cfg.retriever.mode not in VALID_RETRIEVER_MODES:
+        raise ValueError(
+            f"Invalid retriever.mode {cfg.retriever.mode!r}; expected one of {VALID_RETRIEVER_MODES}"
+        )
+    if cfg.embeddings.batch_size < 1:
+        raise ValueError("embeddings.batch_size must be >= 1")
+    if cfg.embeddings.max_input_tokens < 1:
+        raise ValueError("embeddings.max_input_tokens must be >= 1")
+    if cfg.qdrant.upsert_batch_size < 1:
+        raise ValueError("qdrant.upsert_batch_size must be >= 1")
+    if cfg.retriever.rrf_k <= 0:
+        raise ValueError("retriever.rrf_k must be > 0")
 
     return cfg

@@ -15,6 +15,7 @@ from typing import Any
 from session_rag.agf_enricher import AgfIndex, collect_agf_index
 from session_rag.chunking import chunk_artifact, chunk_session, get_token_counter
 from session_rag.config import AppConfig
+from session_rag.embedding_sync import EmbeddingSyncer
 from session_rag.exporters import export_project
 from session_rag.filters import is_sensitive_filename, project_allowed
 from session_rag.models import ArtifactRecord, ProjectInfo, SessionRecord
@@ -75,6 +76,8 @@ class SyncReport:
     sessions_upserted: int = 0
     artifacts_upserted: int = 0
     chunks_changed: int = 0
+    chunks_embedded: int = 0
+    chunks_deleted_from_vectors: int = 0
     redactions_applied: int = 0
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -90,6 +93,8 @@ class SyncReport:
             "sessions_upserted": self.sessions_upserted,
             "artifacts_upserted": self.artifacts_upserted,
             "chunks_changed": self.chunks_changed,
+            "chunks_embedded": self.chunks_embedded,
+            "chunks_deleted_from_vectors": self.chunks_deleted_from_vectors,
             "redactions_applied": self.redactions_applied,
             "errors": list(self.errors),
             "warnings": list(self.warnings),
@@ -211,6 +216,27 @@ class SyncPipeline:
         except Exception as exc:
             report.warnings.append(f"post_sync_command error for {project_slug}: {exc}")
 
+    def _maybe_embed_project(
+        self,
+        project_slug: str,
+        changed_chunks: int,
+        embed_flag: bool | None,
+        report: SyncReport,
+    ) -> None:
+        do_embed = (
+            (self.cfg.embeddings.enabled and self.cfg.embeddings.auto_embed_on_sync)
+            if embed_flag is None
+            else bool(embed_flag)
+        )
+        if not do_embed or changed_chunks <= 0:
+            return
+        try:
+            res = EmbeddingSyncer(self.cfg).embed_project(project_slug)
+            report.chunks_embedded += res.chunks_upserted
+            report.chunks_deleted_from_vectors += res.chunks_deleted
+        except Exception as exc:
+            report.warnings.append(f"embedding sync failed for {project_slug}: {exc}")
+
     def sync(
         self,
         target_project: str | None = None,
@@ -219,6 +245,7 @@ class SyncPipeline:
         force_full: bool = False,
         rechunk: bool = False,
         export_formats: tuple[str, ...] = ("jsonl", "parquet"),
+        embed: bool | None = None,
     ) -> SyncReport:
         """Run incremental sync across all projects or scoped to a single target project."""
         report = SyncReport()
@@ -495,6 +522,7 @@ class SyncPipeline:
                 report.chunks_changed += proj_changed
                 report.projects_touched.append(slug)
                 self._run_post_sync_command(slug, proj_dir, proj_changed, report)
+                self._maybe_embed_project(slug, proj_changed, embed, report)
 
         return report
 
@@ -504,6 +532,7 @@ class SyncPipeline:
         transcript_path: Path,
         cwd: str | None = None,
         export_formats: tuple[str, ...] = ("jsonl", "parquet"),
+        embed: bool | None = None,
     ) -> SyncReport:
         """Fast single-file ingestion path used by harness lifecycle hooks."""
         report = SyncReport()
@@ -628,6 +657,7 @@ class SyncPipeline:
             report.chunks_changed = changed
             report.projects_touched.append(proj.project_slug)
             self._run_post_sync_command(proj.project_slug, proj_dir, changed, report)
+            self._maybe_embed_project(proj.project_slug, changed, embed, report)
 
         return report
 
@@ -659,6 +689,7 @@ class SyncPipeline:
             target_project=project_path_or_slug,
             use_agf=False,  # keep on-read refresh ultra-fast
             export_formats=("jsonl", "parquet"),
+            embed=False,
         )
         self._last_refresh_monotonic[slug] = time.monotonic()
         if (proj_dir / "catalog.sqlite").is_file():

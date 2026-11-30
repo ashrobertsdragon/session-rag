@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
 
 from session_rag import __version__
-from session_rag.config import AppConfig
+from session_rag.config import VALID_RETRIEVER_MODES, AppConfig
 from session_rag.models import CONTENT_TRUST_NOTICE
 from session_rag.pipeline import SyncPipeline
 from session_rag.retriever import ProjectReader
@@ -95,7 +95,10 @@ def create_mcp_server(
         limit: int = 8,
         include_global: bool = False,
         include_full_text: bool = False,
+        mode: str | None = None,
     ) -> dict[str, Any]:
+        if mode is not None and mode not in VALID_RETRIEVER_MODES:
+            raise ValueError(f"Invalid mode {mode!r}; expected one of {VALID_RETRIEVER_MODES}")
         target = _effective_project(project_path)
         clamped_limit = max(1, min(int(limit), 25))
         resolved, hits = reader.search_history(
@@ -106,6 +109,7 @@ def create_mcp_server(
             since=since,
             limit=clamped_limit,
             include_global=include_global,
+            mode=mode,
         )
         return _envelope(
             {

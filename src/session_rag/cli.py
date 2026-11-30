@@ -11,13 +11,17 @@ from typing import Any
 
 from session_rag import __version__
 from session_rag.config import AppConfig, load_config
+from session_rag.embedding_sync import EmbeddingSyncer
+from session_rag.embeddings import EmbeddingError, LlamaCppServerManager
 from session_rag.exporters import export_project, serialize_changelog_entries
 from session_rag.hooks import render_integration_snippets, run_ingest_hook
 from session_rag.mcp_server import run_mcp_stdio
 from session_rag.pipeline import SyncPipeline
 from session_rag.project_resolver import ProjectResolver
+from session_rag.qdrant_container import qdrant_down, qdrant_logs, qdrant_status, qdrant_up
 from session_rag.retriever import ProjectReader
 from session_rag.store import ProjectCatalog, RegistryStore
+from session_rag.vector_store import VectorStoreError
 
 
 def _parse_csv(value: str | None) -> list[str] | None:
@@ -35,6 +39,7 @@ def _cmd_sync(args: argparse.Namespace, cfg: AppConfig) -> int:
 
     harnesses = set(_parse_csv(args.harness) or []) or None
     export_formats = tuple(_parse_csv(args.export) or ())
+    embed_flag: bool | None = True if args.embed else (False if args.no_embed else None)
     pipeline = SyncPipeline(cfg)
     report = pipeline.sync(
         target_project=args.project,
@@ -43,15 +48,21 @@ def _cmd_sync(args: argparse.Namespace, cfg: AppConfig) -> int:
         force_full=args.full,
         rechunk=args.rechunk,
         export_formats=export_formats,
+        embed=embed_flag,
     )
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
+        emb_suffix = (
+            f", embedded={report.chunks_embedded}"
+            if (report.chunks_embedded or report.chunks_deleted_from_vectors)
+            else ""
+        )
         print(
             f"Synced {len(set(report.projects_touched))} project(s) "
             f"(scanned={report.files_scanned}, unchanged={report.files_skipped_unchanged}, "
             f"sessions={report.sessions_upserted}, artifacts={report.artifacts_upserted}, "
-            f"chunks_changed={report.chunks_changed}, redactions={report.redactions_applied})"
+            f"chunks_changed={report.chunks_changed}, redactions={report.redactions_applied}{emb_suffix})"
         )
         if report.projects_touched:
             print("Projects updated:", ", ".join(sorted(set(report.projects_touched))))
@@ -158,6 +169,7 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         since=args.since,
         limit=args.limit,
         include_global=args.include_global,
+        mode=args.mode,
     )
     if args.format == "json":
         print(
@@ -179,7 +191,10 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
     for idx, h in enumerate(hits, start=1):
         label = h.title or h.artifact_name or h.session_id or h.chunk_id
         turns = f" turns {h.turn_start}-{h.turn_end}" if h.turn_start is not None else ""
-        print(f"## {idx}. [{h.harness}/{h.record_kind}] {label}{turns} (score={h.score:.4f})")
+        print(
+            f"## {idx}. [{h.harness}/{h.record_kind}] {label}{turns} "
+            f"(score={h.score:.4f}, source={h.source})"
+        )
         print(
             f"- session_uid: `{h.session_uid}` | chunk_id: `{h.chunk_id}` | time: `{h.timestamp_start}`"
         )
@@ -334,6 +349,7 @@ def _cmd_stats(args: argparse.Namespace, cfg: AppConfig) -> int:
 
 
 def _cmd_validate_config(args: argparse.Namespace, cfg: AppConfig) -> int:
+    llama_bin = cfg.embeddings.llama_cpp.binary
     info = {
         "config_path": str(cfg.config_path) if cfg.config_path else None,
         "store_dir": str(cfg.store_dir),
@@ -359,9 +375,170 @@ def _cmd_validate_config(args: argparse.Namespace, cfg: AppConfig) -> int:
                 for k, v in cfg.harnesses.claude_roots.items()
             },
         },
+        "embeddings": {
+            "enabled": cfg.embeddings.enabled,
+            "provider": cfg.embeddings.provider,
+            "auto_embed_on_sync": cfg.embeddings.auto_embed_on_sync,
+            "model": cfg.embeddings.model,
+            "dimensions": cfg.embeddings.dimensions,
+            "base_url": cfg.embeddings.effective_base_url(),
+            "api_key_env": cfg.embeddings.api_key_env,
+            "api_key_present": bool(cfg.embeddings.resolve_api_key()),
+            "profile_fingerprint": cfg.embeddings.profile_fingerprint(),
+            "llama_cpp": {
+                "binary": llama_bin,
+                "binary_executable": bool(llama_bin and Path(llama_bin).is_file()),
+                "model_path": str(cfg.embeddings.llama_cpp.model_path)
+                if cfg.embeddings.llama_cpp.model_path
+                else None,
+                "model_path_exists": bool(
+                    cfg.embeddings.llama_cpp.model_path
+                    and cfg.embeddings.llama_cpp.model_path.is_file()
+                ),
+                "hf_repo": cfg.embeddings.llama_cpp.hf_repo,
+                "host": cfg.embeddings.llama_cpp.host,
+                "port": cfg.embeddings.llama_cpp.port,
+                "auto_start": cfg.embeddings.llama_cpp.auto_start,
+                "keep_alive": cfg.embeddings.llama_cpp.keep_alive,
+            },
+        },
+        "qdrant": {
+            "url": cfg.qdrant.url,
+            "grpc_port": cfg.qdrant.grpc_port,
+            "collection_name": cfg.qdrant_collection_name(),
+            "container_name": cfg.qdrant.container_name,
+            "image": cfg.qdrant.image,
+            "storage_dir": str(cfg.qdrant_storage_dir()),
+            "api_key_present": bool(cfg.qdrant.resolve_api_key()),
+        },
+        "retriever": {
+            "mode": cfg.retriever.mode,
+            "rrf_k": cfg.retriever.rrf_k,
+            "fts_weight": cfg.retriever.fts_weight,
+            "vector_weight": cfg.retriever.vector_weight,
+            "vector_score_threshold": cfg.retriever.vector_score_threshold,
+            "external_command": cfg.retriever.external_command,
+        },
         "explicit_projects": [p.slug for p in cfg.projects],
     }
     print(json.dumps(info, indent=2))
+    return 0
+
+
+def _cmd_embed(args: argparse.Namespace, cfg: AppConfig) -> int:
+    if args.provider:
+        cfg.embeddings.provider = args.provider
+    if args.model:
+        cfg.embeddings.model = args.model
+    cfg.embeddings.enabled = True
+
+    syncer = EmbeddingSyncer(cfg)
+    try:
+        report = syncer.embed_all(
+            target_project=args.project,
+            rebuild=args.rebuild,
+            dry_run=args.dry_run,
+        )
+    except (EmbeddingError, VectorStoreError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        prefix = "[dry-run] " if args.dry_run else ""
+        print(
+            f"{prefix}Embedded {len(report.projects)} project(s) into {report.collection_name} "
+            f"({report.provider}/{report.model}): upserted={report.total_upserted}, deleted={report.total_deleted}"
+        )
+        for p in report.projects:
+            if p.chunks_upserted or p.chunks_deleted or p.mode != "noop":
+                print(
+                    f"  {p.project_slug:<28}  mode={p.mode:<11}  upserted={p.chunks_upserted:<4}  "
+                    f"deleted={p.chunks_deleted:<3}  seq={p.previous_seq}->{p.new_seq}"
+                )
+    return 0
+
+
+def _cmd_embed_status(args: argparse.Namespace, cfg: AppConfig) -> int:
+    status = EmbeddingSyncer(cfg).status(target_project=args.project)
+    if args.json:
+        print(json.dumps(status, indent=2))
+        return 0
+
+    print(
+        f"Embeddings: enabled={status['enabled']} provider={status['provider']} "
+        f"model={status['model']} profile={status['profile_fingerprint']}"
+    )
+    qd = status["qdrant"]
+    print(
+        f"Qdrant: ok={qd.get('ok')} url={qd.get('url')} collection={status['collection_name']} "
+        f"exists={qd.get('collection_exists')} points={qd.get('points_count')}"
+    )
+    lc = status.get("llama_cpp")
+    if lc is not None:
+        print(
+            f"llama-server: ready={lc.get('ready')} status={lc.get('status')} "
+            f"url={lc.get('base_url')} pid={lc.get('managed_pid')}"
+        )
+    if status["projects"]:
+        print("Projects:")
+        for p in status["projects"]:
+            print(
+                f"  {p['project_slug']:<28}  synced_seq={p['synced_seq']:<5}  "
+                f"latest_seq={p['latest_changelog_seq']:<5}  pending={p['pending_deltas']}"
+            )
+    return 0
+
+
+def _cmd_qdrant(args: argparse.Namespace, cfg: AppConfig) -> int:
+    try:
+        if args.action == "up":
+            res = qdrant_up(cfg)
+        elif args.action == "down":
+            res = qdrant_down(cfg)
+        elif args.action == "status":
+            res = qdrant_status(cfg)
+        elif args.action == "logs":
+            logs = qdrant_logs(cfg, tail=args.tail)
+            if args.json:
+                print(
+                    json.dumps(
+                        {"container_name": cfg.qdrant.container_name, "logs": logs}, indent=2
+                    )
+                )
+            else:
+                print(logs)
+            return 0
+        else:  # pragma: no cover
+            return 1
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(json.dumps(res, indent=2))
+    return 0
+
+
+def _cmd_embed_server(args: argparse.Namespace, cfg: AppConfig) -> int:
+    mgr = LlamaCppServerManager(cfg.embeddings.llama_cpp, cfg.runtime_dir())
+    try:
+        if args.action == "start":
+            res = mgr.start(wait=True)
+        elif args.action == "stop":
+            res = mgr.stop()
+        elif args.action == "status":
+            res = mgr.status()
+        else:  # pragma: no cover
+            return 1
+    except EmbeddingError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    print(json.dumps(res, indent=2))
     return 0
 
 
@@ -416,6 +593,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--export",
         default="jsonl,parquet",
         help="Comma-separated export formats (jsonl,parquet or empty)",
+    )
+    g_sync_emb = p_sync.add_mutually_exclusive_group()
+    g_sync_emb.add_argument(
+        "--embed", action="store_true", help="Embed changed chunks into Qdrant after syncing"
+    )
+    g_sync_emb.add_argument(
+        "--no-embed", action="store_true", help="Skip automatic embedding even if enabled"
     )
     p_sync.add_argument("--json", action="store_true", help="Emit JSON summary")
 
@@ -479,6 +663,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_q.add_argument("--limit", type=int, default=5)
     p_q.add_argument("--include-global", action="store_true")
     p_q.add_argument("--full-text", action="store_true")
+    p_q.add_argument(
+        "--mode",
+        default=None,
+        choices=["hybrid", "fts5", "vector"],
+        help="Override retrieval strategy (default: config retriever.mode)",
+    )
     p_q.add_argument("--format", default="markdown", choices=["markdown", "json"])
 
     # timeline
@@ -530,6 +720,50 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-dir", default=None, help="Path to session-rag repository (default: cwd)"
     )
 
+    # embed
+    p_emb = sub.add_parser(
+        "embed", help="Incrementally embed project chunks into Qdrant via API or llama.cpp"
+    )
+    p_emb.add_argument("--project", default=None, help="Single project path or slug (default: all)")
+    p_emb.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="Wipe and re-embed all live chunks for target projects",
+    )
+    p_emb.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show pending chunk counts without embedding or writing",
+    )
+    p_emb.add_argument(
+        "--provider",
+        default=None,
+        choices=["llama_cpp", "openai_compatible"],
+        help="Override embeddings.provider",
+    )
+    p_emb.add_argument("--model", default=None, help="Override embeddings.model")
+    p_emb.add_argument("--json", action="store_true", help="Emit JSON report")
+
+    # embed-status
+    p_est = sub.add_parser(
+        "embed-status", help="Inspect Qdrant health, llama-server status, and per-project embed lag"
+    )
+    p_est.add_argument("--project", default=None, help="Single project path or slug")
+    p_est.add_argument("--json", action="store_true", help="Emit JSON report")
+
+    # qdrant
+    p_qd = sub.add_parser("qdrant", help="Manage the dedicated local Qdrant Docker container")
+    p_qd.add_argument("action", choices=["up", "down", "status", "logs"])
+    p_qd.add_argument("--tail", type=int, default=100, help="Lines to show for `qdrant logs`")
+    p_qd.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    # embed-server
+    p_esrv = sub.add_parser(
+        "embed-server", help="Manage the local llama.cpp embedding server (`llama-server`)"
+    )
+    p_esrv.add_argument("action", choices=["start", "stop", "status"])
+    p_esrv.add_argument("--json", action="store_true", help="Emit JSON output")
+
     return parser
 
 
@@ -557,6 +791,10 @@ def main(argv: list[str] | None = None) -> int:
         "stats": _cmd_stats,
         "validate-config": _cmd_validate_config,
         "init-integration": _cmd_init_integration,
+        "embed": _cmd_embed,
+        "embed-status": _cmd_embed_status,
+        "qdrant": _cmd_qdrant,
+        "embed-server": _cmd_embed_server,
     }
     return handlers[args.command](args, cfg)
 

@@ -1,6 +1,24 @@
 # RAG Exports & Retrieval Integration
 
-`session-rag` produces embedding-ready per-project exports, an incremental changelog stream for vector database sync, post-sync automation hooks, and a pluggable external retriever interface for hybrid search.
+`session-rag` includes built-in Qdrant vector indexing and hybrid retrieval (supporting local `llama.cpp` and OpenAI-compatible APIs), and also provides embedding-ready per-project exports, an incremental changelog stream, post-sync automation hooks, and a pluggable external retriever interface.
+
+## Built-In Qdrant Embeddings Sync
+
+1. Start the dedicated local Qdrant container (`127.0.0.1:6335`):
+
+   ```bash
+   uv run session-rag qdrant up
+   # or: docker compose up -d
+   ```
+
+2. Configure `[embeddings]` in `config.toml` (either `provider = "llama_cpp"` with `hf_repo`/`model_path`, or `provider = "openai_compatible"` with `base_url`, `model`, `api_key_env`).
+3. Run incremental embedding sync:
+
+   ```bash
+   uv run session-rag embed
+   ```
+
+Each project tracks its own `qdrant_sync_seq:<profile_fp>` watermark inside `catalog_meta` and reads compacted deltas from `chunk_changelog`, storing vectors inside a single multitenant Qdrant collection (`<collection_prefix>_<profile_fp>`) partitioned by `project_slug` (`is_tenant = true`). Full chunk text remains in `catalog.sqlite`.
 
 ## Export Files
 

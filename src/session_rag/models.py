@@ -210,6 +210,16 @@ class ChangelogEntry:
 
 
 @dataclass(slots=True)
+class SearchFilters:
+    """Filter criteria shared across FTS5 and Qdrant vector retrieval."""
+
+    harnesses: list[str] | None = None
+    record_kinds: list[str] | None = None
+    since: str | None = None
+    include_global: bool = False
+
+
+@dataclass(slots=True)
 class SearchHit:
     """Single retrieval match returned by FTS5 or hybrid vector retrieval."""
 

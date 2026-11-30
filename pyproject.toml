@@ -9,6 +9,7 @@ description = "Project-first AI agent session collector, per-project SQLite/FTS5
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx>=0.27",
     "mcp>=1.6",
     "pyarrow>=18.0",
     "tiktoken>=0.8",

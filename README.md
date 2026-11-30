@@ -15,7 +15,8 @@ It unifies coding-agent history across four harnesses—**Codex**, **Antigravity
 - **Incremental & lock-safe**: Skips unchanged files by `(mtime_ns, size_bytes)` and `sha256` in `registry.sqlite`, and serializes per-project catalog writes with exclusive advisory `flock` (`.sync.lock`) and SQLite `BEGIN IMMEDIATE` WAL transactions.
 - **Secret redaction & sensitive-file denylist**: Never opens auth/credential files (`auth.json`, `*oauth*`, `*secret*`, `.env*`, `*.pem`, `*.key`) and redacts 13 built-in credential patterns (API keys, JWTs, PEM blocks, DB URIs, auth headers, env secrets) plus custom regexes before persisting or exporting.
 - **Turn- and heading-aware chunking**: Formats sessions and Markdown artifacts into ~1500–2000-token chunks (`cl100k_base` via `tiktoken`, with overlap and offline fallback) and tracks exact chunk deltas in `chunk_changelog`.
-- **Built-in FTS5 + optional hybrid vector retrieval**: Searches locally via SQLite FTS5 BM25, or fuses results with an external semantic retriever via Reciprocal Rank Fusion (RRF).
+- **Built-in FTS5 + Qdrant hybrid vector retrieval**: Searches locally via SQLite FTS5 BM25, built-in Qdrant semantic vector search (with local `llama.cpp` or OpenAI-compatible API embeddings), or an optional external semantic retriever via weighted Reciprocal Rank Fusion (RRF).
+- **Managed Qdrant & incremental embedding sync**: Dedicated `qdrant/qdrant:latest` Docker container (`127.0.0.1:6335`), multitenant per-profile collections (`project_slug` tenant index), and watermarked `chunk_changelog` delta syncing via `session-rag embed`.
 - **Read-only MCP server**: Exposes 7 read-only tools over stdio (`mcp` library) with optional cooldown-gated on-read auto-refresh and explicit untrusted-data framing.
 - **Embedding-ready exports**: Writes atomic `chunks.jsonl`, zstd-compressed `chunks.parquet`, `manifest.json`, and an incremental `changes` JSONL changelog feed.
 
@@ -24,6 +25,7 @@ It unifies coding-agent history across four harnesses—**Codex**, **Antigravity
 - Python `>=3.12`
 - [`uv`](https://docs.astral.sh/uv/) (recommended for running and managing the environment)
 - Optional: `./agf` (or `agf` on `PATH`) for branch/worktree/summary metadata enrichment during full syncs
+- Optional (for semantic vector search): Docker (`qdrant/qdrant:latest`) plus either local `llama.cpp` (`llama-server`) or an OpenAI-compatible `/v1/embeddings` API key
 
 ## Quick Start (< 5 Minutes)
 
@@ -53,7 +55,15 @@ It unifies coding-agent history across four harnesses—**Codex**, **Antigravity
    uv run session-rag query "authentication middleware" --project .
    ```
 
-4. **Connect an AI agent via MCP and lifecycle hooks**:
+4. **Optional: Enable Qdrant semantic embeddings + hybrid RRF search**:
+
+   ```bash
+   uv run session-rag qdrant up
+   uv run session-rag embed --project .
+   uv run session-rag embed-status --project .
+   ```
+
+5. **Connect an AI agent via MCP and lifecycle hooks**:
 
    ```bash
    uv run session-rag init-integration --target all

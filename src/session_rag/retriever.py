@@ -7,25 +7,19 @@ import logging
 import re
 import shlex
 import subprocess
-from dataclasses import dataclass
 from typing import Any, Protocol
 
-from session_rag.config import AppConfig
-from session_rag.models import SearchHit
+from session_rag.config import VALID_RETRIEVER_MODES, AppConfig
+from session_rag.embedding_sync import read_project_embedding_status
+from session_rag.embeddings import EmbeddingError, EmbeddingProvider, create_embedder
+from session_rag.models import SearchFilters, SearchHit
 from session_rag.project_resolver import GLOBAL_SLUG, ProjectResolver
 from session_rag.store import ProjectCatalog, RegistryStore
+from session_rag.vector_store import QdrantVectorStore, VectorStoreError
 
 logger = logging.getLogger(__name__)
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+")
-
-
-@dataclass(slots=True)
-class SearchFilters:
-    harnesses: list[str] | None = None
-    record_kinds: list[str] | None = None
-    since: str | None = None
-    include_global: bool = False
 
 
 class Retriever(Protocol):
@@ -159,11 +153,60 @@ class Fts5Retriever:
 
 
 class HybridRetriever:
-    """Combines FTS5 with an optional external semantic vector retriever via Reciprocal Rank Fusion."""
+    """Combines FTS5 with built-in Qdrant vector search and optional external retriever via RRF."""
 
-    def __init__(self, cfg: AppConfig) -> None:
+    def __init__(
+        self,
+        cfg: AppConfig,
+        *,
+        embedder: EmbeddingProvider | None = None,
+        vector_store: QdrantVectorStore | None = None,
+    ) -> None:
         self.cfg = cfg
         self.fts = Fts5Retriever(cfg)
+        self._injected_embedder = embedder
+        self._injected_store = vector_store
+
+    def _query_qdrant(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int,
+    ) -> list[tuple[str, str, float]]:
+        has_injected = self._injected_embedder is not None and self._injected_store is not None
+        if not self.cfg.embeddings.enabled and not has_injected:
+            return []
+
+        emb = self._injected_embedder
+        store = self._injected_store
+        owns_emb = emb is None
+        owns_store = store is None
+        try:
+            if emb is None:
+                emb = create_embedder(self.cfg, for_query=True)
+            if store is None:
+                store = QdrantVectorStore(
+                    self.cfg.qdrant,
+                    self.cfg.qdrant_collection_name(),
+                    for_query=True,
+                )
+            qvec = emb.embed_query(query)
+            return store.search(
+                qvec,
+                project_slug,
+                filters,
+                limit=limit,
+                score_threshold=self.cfg.retriever.vector_score_threshold,
+            )
+        except (EmbeddingError, VectorStoreError, Exception) as exc:
+            logger.warning("Qdrant semantic retrieval failed; falling back: %s", exc)
+            return []
+        finally:
+            if owns_emb and emb is not None:
+                emb.close()
+            if owns_store and store is not None:
+                store.close()
 
     def _query_external(
         self,
@@ -211,43 +254,58 @@ class HybridRetriever:
             logger.warning("External retriever failed: %s", exc)
             return []
 
-    def _load_chunks_by_ids(self, slug: str, chunk_ids: list[str]) -> dict[str, SearchHit]:
-        if not chunk_ids:
+    def _load_chunks_by_pairs(
+        self,
+        pairs: list[tuple[str, str]],
+        *,
+        default_source: str = "external",
+    ) -> dict[str, SearchHit]:
+        if not pairs:
             return {}
-        proj_dir = self.cfg.project_dir(slug)
-        if not (proj_dir / "catalog.sqlite").is_file():
-            return {}
-        ph = ",".join("?" for _ in chunk_ids)
-        with ProjectCatalog(proj_dir, slug) as catalog:
-            rows = catalog.con.execute(
-                f"SELECT * FROM chunks WHERE chunk_id IN ({ph})", chunk_ids
-            ).fetchall()
+        by_slug: dict[str, list[str]] = {}
+        for slug, cid in pairs:
+            cids = by_slug.setdefault(slug, [])
+            if cid not in cids:
+                cids.append(cid)
+
         out: dict[str, SearchHit] = {}
-        for r in rows:
-            txt = str(r["text"])
-            out[str(r["chunk_id"])] = SearchHit(
-                chunk_id=str(r["chunk_id"]),
-                score=0.0,
-                source="external",
-                project_slug=str(r["project_slug"]),
-                harness=str(r["harness"]),
-                record_kind=str(r["record_kind"]),
-                session_uid=r["session_uid"],
-                artifact_uid=r["artifact_uid"],
-                session_id=r["session_id"],
-                title=r["title"],
-                artifact_name=r["artifact_name"],
-                git_branch=r["git_branch"],
-                model=r["model"],
-                turn_start=r["turn_start"],
-                turn_end=r["turn_end"],
-                timestamp_start=r["timestamp_start"],
-                timestamp_end=r["timestamp_end"],
-                snippet=txt[:300],
-                text=txt,
-                tool_names=json.loads(r["tool_names_json"] or "[]"),
-            )
+        for slug, chunk_ids in by_slug.items():
+            proj_dir = self.cfg.project_dir(slug)
+            if not (proj_dir / "catalog.sqlite").is_file():
+                continue
+            ph = ",".join("?" for _ in chunk_ids)
+            with ProjectCatalog(proj_dir, slug) as catalog:
+                rows = catalog.con.execute(
+                    f"SELECT * FROM chunks WHERE chunk_id IN ({ph})", chunk_ids
+                ).fetchall()
+            for r in rows:
+                txt = str(r["text"])
+                out[str(r["chunk_id"])] = SearchHit(
+                    chunk_id=str(r["chunk_id"]),
+                    score=0.0,
+                    source=default_source,
+                    project_slug=str(r["project_slug"]),
+                    harness=str(r["harness"]),
+                    record_kind=str(r["record_kind"]),
+                    session_uid=r["session_uid"],
+                    artifact_uid=r["artifact_uid"],
+                    session_id=r["session_id"],
+                    title=r["title"],
+                    artifact_name=r["artifact_name"],
+                    git_branch=r["git_branch"],
+                    model=r["model"],
+                    turn_start=r["turn_start"],
+                    turn_end=r["turn_end"],
+                    timestamp_start=r["timestamp_start"],
+                    timestamp_end=r["timestamp_end"],
+                    snippet=txt[:300],
+                    text=txt,
+                    tool_names=json.loads(r["tool_names_json"] or "[]"),
+                )
         return out
+
+    def _load_chunks_by_ids(self, slug: str, chunk_ids: list[str]) -> dict[str, SearchHit]:
+        return self._load_chunks_by_pairs([(slug, cid) for cid in chunk_ids])
 
     def search(
         self,
@@ -255,36 +313,109 @@ class HybridRetriever:
         query: str,
         filters: SearchFilters,
         limit: int = 8,
+        mode: str | None = None,
     ) -> list[SearchHit]:
-        fts_hits = self.fts.search(project_slug, query, filters, limit=max(limit * 2, 16))
-        ext_pairs = self._query_external(project_slug, query, filters, limit=max(limit * 2, 16))
-        if not ext_pairs:
-            return fts_hits[:limit]
+        effective_mode = mode or self.cfg.retriever.mode
+        if effective_mode not in VALID_RETRIEVER_MODES:
+            raise ValueError(
+                f"Invalid retriever mode {effective_mode!r}; expected one of {VALID_RETRIEVER_MODES}"
+            )
 
-        # Reciprocal Rank Fusion (k=60)
-        k = 60.0
+        if effective_mode == "fts5":
+            return self.fts.search(project_slug, query, filters, limit=limit)
+
+        cand_limit = max(limit * max(1, self.cfg.retriever.candidate_multiplier), 16)
+        qdrant_triples = self._query_qdrant(project_slug, query, filters, limit=cand_limit)
+        ext_pairs = self._query_external(project_slug, query, filters, limit=cand_limit)
+
+        if effective_mode == "vector":
+            if not qdrant_triples and not ext_pairs:
+                logger.warning(
+                    "Vector search returned no results or was unavailable; falling back to FTS5."
+                )
+                return self.fts.search(project_slug, query, filters, limit=limit)
+
+            if qdrant_triples and not ext_pairs:
+                hit_map = self._load_chunks_by_pairs(
+                    [(slug, cid) for cid, slug, _ in qdrant_triples],
+                    default_source="qdrant",
+                )
+                results: list[SearchHit] = []
+                for cid, _slug, score in qdrant_triples:
+                    hit = hit_map.get(cid)
+                    if hit is None:
+                        continue
+                    hit.score = score
+                    hit.source = "qdrant"
+                    results.append(hit)
+                return results[:limit]
+
+            if ext_pairs and not qdrant_triples:
+                hit_map = self._load_chunks_by_pairs(
+                    [(project_slug, cid) for cid, _ in ext_pairs],
+                    default_source="external",
+                )
+                results = []
+                for cid, score in ext_pairs:
+                    hit = hit_map.get(cid)
+                    if hit is None:
+                        continue
+                    hit.score = score
+                    hit.source = "external"
+                    results.append(hit)
+                return results[:limit]
+
+            # Fuse Qdrant + external when both are active in vector mode
+            fts_hits: list[SearchHit] = []
+        else:
+            fts_hits = self.fts.search(project_slug, query, filters, limit=cand_limit)
+            if not qdrant_triples and not ext_pairs:
+                return fts_hits[:limit]
+
+        # Weighted Reciprocal Rank Fusion
+        k = self.cfg.retriever.rrf_k
+        w_fts = self.cfg.retriever.fts_weight
+        w_vec = self.cfg.retriever.vector_weight
         rrf_scores: dict[str, float] = {}
-        hit_map: dict[str, SearchHit] = {}
-        for rank, h in enumerate(fts_hits, start=1):
-            rrf_scores[h.chunk_id] = rrf_scores.get(h.chunk_id, 0.0) + 1.0 / (k + rank)
-            hit_map[h.chunk_id] = h
+        hit_map = {}
+        sources_by_cid: dict[str, set[str]] = {}
 
-        missing_ids = [cid for cid, _ in ext_pairs if cid not in hit_map]
-        if missing_ids:
-            hit_map.update(self._load_chunks_by_ids(project_slug, missing_ids))
+        for rank, h in enumerate(fts_hits, start=1):
+            rrf_scores[h.chunk_id] = rrf_scores.get(h.chunk_id, 0.0) + w_fts / (k + rank)
+            hit_map[h.chunk_id] = h
+            sources_by_cid.setdefault(h.chunk_id, set()).add("fts5")
+
+        missing_pairs: list[tuple[str, str]] = []
+        for cid, slug, _ in qdrant_triples:
+            if cid not in hit_map:
+                missing_pairs.append((slug, cid))
+        for cid, _ in ext_pairs:
+            if cid not in hit_map:
+                missing_pairs.append((project_slug, cid))
+        if missing_pairs:
+            hit_map.update(self._load_chunks_by_pairs(missing_pairs, default_source="qdrant"))
+
+        for rank, (cid, _slug, _vec_score) in enumerate(qdrant_triples, start=1):
+            if cid not in hit_map:
+                continue
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + w_vec / (k + rank)
+            sources_by_cid.setdefault(cid, set()).add("qdrant")
 
         for rank, (cid, _ext_score) in enumerate(ext_pairs, start=1):
             if cid not in hit_map:
                 continue
-            was_fts = cid in rrf_scores
-            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (k + rank)
-            hit_map[cid].source = "hybrid_rrf" if was_fts else "external"
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + w_vec / (k + rank)
+            sources_by_cid.setdefault(cid, set()).add("external")
 
         ranked = sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]
-        results: list[SearchHit] = []
+        results = []
         for cid, fused_score in ranked:
             hit = hit_map[cid]
             hit.score = fused_score
+            srcs = sources_by_cid.get(cid, set())
+            hit.source = (
+                "hybrid_rrf" if len(srcs) > 1 else (next(iter(srcs)) if srcs else hit.source)
+            )
             results.append(hit)
         return results
 
@@ -333,6 +464,7 @@ class ProjectReader:
         since: str | None = None,
         limit: int = 8,
         include_global: bool = False,
+        mode: str | None = None,
     ) -> tuple[dict[str, Any], list[SearchHit]]:
         resolved = self.resolve_project(project_target)
         filters = SearchFilters(
@@ -341,7 +473,9 @@ class ProjectReader:
             since=since,
             include_global=include_global,
         )
-        hits = self.retriever.search(resolved["project_slug"], query, filters, limit=limit)
+        hits = self.retriever.search(
+            resolved["project_slug"], query, filters, limit=limit, mode=mode
+        )
         return resolved, hits
 
     def list_sessions(
@@ -588,6 +722,10 @@ class ProjectReader:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 manifest = None
+        embedding_status = None
+        if resolved["store_exists"]:
+            with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+                embedding_status = read_project_embedding_status(cat, self.cfg)
         return {
             "project_slug": resolved["project_slug"],
             "project_root": resolved["project_root"],
@@ -598,4 +736,5 @@ class ProjectReader:
             "manifest_path": str(manifest_path),
             "manifest": manifest,
             "stats": resolved["stats"],
+            "embedding_status": embedding_status,
         }

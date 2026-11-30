@@ -1,0 +1,12 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: session-rag-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SESSION_RAG_QDRANT_PORT:-6335}:6333"
+      - "127.0.0.1:${SESSION_RAG_QDRANT_GRPC_PORT:-6336}:6334"
+    volumes:
+      - "${SESSION_RAG_QDRANT_STORAGE:-${HOME}/.local/share/session-rag/qdrant/storage}:/qdrant/storage"
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"

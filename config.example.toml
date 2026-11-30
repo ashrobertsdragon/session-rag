@@ -1,8 +1,9 @@
 # session-rag configuration template
 # Default location: ~/.config/session-rag/config.toml (respects $XDG_CONFIG_HOME)
 
-# Root directory for registry.sqlite and per-project stores:
+# Root directory for registry.sqlite, per-project stores, and Qdrant storage:
 #   <store_dir>/projects/<project_slug>/{project.json, catalog.sqlite, exports/}
+#   <store_dir>/qdrant/storage
 # Defaults to $XDG_DATA_HOME/session-rag (or ~/.local/share/session-rag).
 # store_dir = "~/.local/share/session-rag"
 
@@ -73,11 +74,79 @@ refresh_cooldown_seconds = 10
 # Supported placeholders: {project_slug}, {project_dir}, {export_dir}, {changed_chunks}
 # post_sync_command = ""
 
+[embeddings]
+# Set enabled = true after configuring either local llama.cpp or an API provider below.
+enabled = false
+# Provider: "llama_cpp" | "openai_compatible"
+provider = "llama_cpp"
+# When true, `session-rag sync` and `ingest-hook` automatically embed changed chunks.
+auto_embed_on_sync = false
+model = "nomic-embed-text-v1.5"
+# Optional fixed embedding dimension (supported by e.g. OpenAI text-embedding-3-*):
+# dimensions = 1536
+batch_size = 32
+max_input_tokens = 2048
+# Optional asymmetric prefixes (e.g., for Nomic: "search_query: " and "search_document: "):
+query_prefix = ""
+document_prefix = ""
+normalize = true
+timeout_seconds = 60.0
+query_timeout_seconds = 5.0
+max_retries = 3
+
+# --- API Provider Example (OpenAI / OpenRouter / Mistral / Ollama / vLLM) ---
+# provider = "openai_compatible"
+# base_url = "https://api.openai.com/v1"          # or "https://openrouter.ai/api/v1", "http://127.0.0.1:11434/v1"
+# model = "text-embedding-3-small"
+# api_key_env = "OPENAI_API_KEY"                  # or "OPENROUTER_API_KEY"
+
+[embeddings.llama_cpp]
+# Defaults to ~/.llama-cpp/llama-server if executable, else `llama-server` on PATH.
+# binary = "~/.llama-cpp/llama-server"
+# Specify either a local .gguf file path or a Hugging Face GGUF repo (`-hf`):
+# model_path = "~/.cache/llama.cpp/nomic-embed-text-v1.5.Q8_0.gguf"
+# hf_repo = "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
+host = "127.0.0.1"
+port = 8087
+auto_start = true
+keep_alive = false
+ctx_size = 4096
+batch_size = 4096
+ubatch_size = 2048
+# pooling = "mean"
+# gpu_layers = 99
+# threads = 8
+# extra_args = []
+startup_timeout_seconds = 60.0
+
+[qdrant]
+# Dedicated localhost Qdrant container (avoids port 6333 if already in use)
+url = "http://127.0.0.1:6335"
+grpc_port = 6336
+# api_key_env = "QDRANT_API_KEY"
+collection_prefix = "session_rag"
+# Optional explicit collection override (otherwise `<collection_prefix>_<profile_fingerprint>`):
+# collection_name = "session_rag_custom"
+timeout_seconds = 30.0
+query_timeout_seconds = 5.0
+upsert_batch_size = 64
+container_name = "session-rag-qdrant"
+image = "qdrant/qdrant:latest"
+# storage_dir = "~/.local/share/session-rag/qdrant/storage"
+
 [retriever]
+# Default search strategy: "hybrid" (FTS5 + Qdrant RRF) | "fts5" | "vector"
+mode = "hybrid"
+rrf_k = 60.0
+fts_weight = 1.0
+vector_weight = 1.0
+# vector_score_threshold = 0.25
+candidate_multiplier = 2
 # Optional external semantic vector retriever command receiving JSON on stdin:
 #   {"project_slug": "...", "query": "...", "limit": 8, "filters": {...}}
 # and returning JSON list of {"chunk_id": "...", "score": 0.92} on stdout for RRF fusion.
 # external_command = ""
+# external_timeout_seconds = 10
 
 # Explicit project groupings and path/glob aliases (always take precedence):
 # [projects.prosepal-monorepo]

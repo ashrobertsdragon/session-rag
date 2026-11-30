@@ -16,7 +16,11 @@ flowchart LR
     CHK --> DB["Per-Project catalog.sqlite (FTS5 + Changelog)"]
     R --> REG["Global registry.sqlite"]
     DB --> EXP["Atomic JSONL & Parquet Exports"]
-    DB --> RET["HybridRetriever (FTS5 + External RRF)"]
+    DB --> ES["EmbeddingSyncer (Changelog Watermark)"]
+    ES --> EMB["OpenAI-Compatible API or llama-server"]
+    ES --> QDR["Qdrant Container (Multitenant Collection)"]
+    DB --> RET["HybridRetriever (FTS5 + Qdrant + External RRF)"]
+    QDR --> RET
     RET --> MCP["Read-Only Stdio MCP Server"]
     RET --> CLI["CLI Query / Timeline / Session"]
 ```
@@ -86,7 +90,9 @@ On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip
 `src/session_rag/retriever.py` provides:
 
 - **`Fts5Retriever`**: Sanitizes natural-language queries into quoted FTS5 `MATCH` terms (using `AND` for 1–3 terms with automatic `OR` retry if empty, and `OR` for >3 terms), weighted by BM25 across `title` (4.0), `artifact_name` (3.0), `git_branch` (2.0), `tool_names` (2.0), `harness` (1.0), and `text` (1.0).
-- **`HybridRetriever`**: Optionally runs `retriever.external_command` in parallel with FTS5 and fuses rankings via Reciprocal Rank Fusion (`k = 60`).
+- **`QdrantVectorStore` (`src/session_rag/vector_store.py`)**: Stores embeddings in a single multitenant Qdrant collection per embedding profile fingerprint (`hnsw_config: {m: 0, payload_m: 16}` with an `is_tenant: true` keyword index on `project_slug` plus `harness`, `record_kind`, `timestamp_start`, `timestamp_end`, and `chunk_id` indexes). Full chunk text remains in `catalog.sqlite`.
+- **`EmbeddingSyncer` (`src/session_rag/embedding_sync.py`)**: Acquires a separate `.embed.lock` per project, tracks `qdrant_sync_seq:<profile_fp>` in `catalog_meta`, and streams initial backfills or incremental `chunk_changelog` deltas through either a managed/connectable `llama-server --embeddings` (`src/session_rag/embeddings/llama_cpp.py`) or an OpenAI-compatible `/v1/embeddings` API (`src/session_rag/embeddings/openai_compat.py`).
+- **`HybridRetriever`**: Combines FTS5, built-in Qdrant semantic search, and optional `retriever.external_command` using weighted Reciprocal Rank Fusion (`k = 60` default), falling back cleanly to FTS5 if vector backends are unavailable.
 - **`ProjectReader`**: Supports progressive disclosure so agents fetch search snippets first, then drill into bounded turn ranges (`get_session_turns`) or artifact slices (`get_artifact`).
 
 ## Concurrency, Atomicity & Security
