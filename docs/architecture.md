@@ -1,0 +1,97 @@
+# Architecture & Data Flow
+
+**session-rag** organizes heterogeneous AI agent logs around canonical projects rather than individual tools or profiles. Every session, subagent transcript, plan, walkthrough, and memory file is normalized, redacted, chunked, and stored inside an isolated per-project catalog.
+
+## High-Level Data Flow
+
+```mermaid
+flowchart LR
+    H["Harnesses (Codex, Antigravity, Muse, Claude)"] --> D["Discovery & Sensitive File Denylist"]
+    D --> P["Harness Parsers"]
+    AGF["Optional ./agf Enricher"] --> P
+    P --> R["ProjectResolver (Git Root & Worktrees)"]
+    R --> F["Project Include/Exclude Filters"]
+    F --> RED["Redactor (13 Rules + Custom)"]
+    RED --> CHK["Turn & Markdown Chunker"]
+    CHK --> DB["Per-Project catalog.sqlite (FTS5 + Changelog)"]
+    R --> REG["Global registry.sqlite"]
+    DB --> EXP["Atomic JSONL & Parquet Exports"]
+    DB --> RET["HybridRetriever (FTS5 + External RRF)"]
+    RET --> MCP["Read-Only Stdio MCP Server"]
+    RET --> CLI["CLI Query / Timeline / Session"]
+```
+
+## Harness Discovery & Parsing
+
+Each harness parser lives in `src/session_rag/parsers/` and skips any filename matching the sensitive-file denylist in `src/session_rag/filters.py` (`auth.json`, `credentials.json`, `token.json`, `oauth.json`, `secrets.json`, `.env`, `.env.*`, `id_rsa`, `id_ed25519`, `*auth*.json`, `*oauth*`, `*credential*`, `*secret*`, `*.pem`, `*.key`).
+
+| Harness | Discovered Sources | Record Kinds | Notes |
+| --- | --- | --- | --- |
+| **Codex** (`codex.py`) | `sessions/**/*.jsonl`, `archived_sessions/**/*.jsonl` & `.jsonl.zst`, `memories/**/*.md` | `transcript`, `subagent_transcript`, `memory` | Streams `.zst` archives via stdlib `compression.zstd` or `zstandard`. Extracts workspace hints from `session_meta` or memory headers. |
+| **Antigravity CLI** (`antigravity.py`) | `brain/<cid>/.system_generated/logs/transcript.jsonl`, `brain/<cid>/*.md`, `conversation_summaries.db` | `transcript`, `subagent_transcript`, `artifact`, `fts_fallback` | Snapshots `conversation_summaries.db` into `:memory:` via SQLite `backup()` (falling back to copying DB + `-wal`/`-shm` to a temp dir) so live WAL databases are read consistently. Falls back to `conversations_fts` for conversations without `transcript.jsonl`. |
+| **Muse Code** (`muse.py`) | `sessions/**/session.jsonl` and nested `subagent/*/session.jsonl` | `transcript`, `subagent_transcript` | Processes primary sessions before subagents so subagents inherit parent workspace roots when missing. |
+| **Claude Code** (`claude.py`) | `projects/<enc>/*.jsonl`, `projects/<enc>/<sid>/subagents/*.jsonl`, `projects/<enc>/memory/**/*.md` | `transcript`, `subagent_transcript`, `memory` | Auto-discovers `~/.claude` and `~/.profiles/*/.claude`. Resolves real workspace paths from sibling session `cwd` fields before falling back to path decoding. |
+
+### Optional `./agf` Enrichment
+
+During full `sync` runs (unless `--no-agf` or `agf.enabled = false`), `src/session_rag/agf_enricher.py` invokes `agf search --include-summaries --include-non-interactive` in paginated batches of 200—once for the default environment and once per Claude profile with `CLAUDE_CONFIG_DIR` set. When a matching `(harness, profile, session_id)` (or `(harness, "default", session_id)`) is found, it fills missing `raw_workspace_path`, `git_branch`, `worktree`, `interactive`, `agf_summaries`, and fallback `title` values.
+
+On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip `agf` (`use_agf=False`) to stay fast.
+
+## Project Identity Resolution
+
+`ProjectResolver` (`src/session_rag/project_resolver.py`) maps any workspace path, `file://` URI, subdirectory, or Git worktree into a deterministic `ProjectInfo`:
+
+1. **Global fallback**: Empty paths, `/`, or `$HOME` map to `_global` (`project_name = "global"`, `is_global = True`).
+2. **Explicit config rules (`[projects.<slug>]`)**: Checked first against normalized paths, configured `aliases`, and `globs`. Explicit rules always take precedence.
+3. **Existing disk paths**: Resolves symlinks and walks upward (stopping at `/`, `/tmp`, `/var`, `/home`, `$HOME`, `$HOME/projects`, `$HOME/Documents`) to find `.git`:
+   - A `.git` directory defines `project_root`.
+   - A `.git` file (Git worktree) parses `gitdir:` and `commondir` (or `.../.git/worktrees/<name>`) to unify the worktree under the main repository's `project_root` while recording `worktree`.
+4. **Historical / deleted paths**: Strips `/.worktrees/<name>(/.*)?` if present, walks up to the nearest existing ancestor Git root, or matches against already-registered `project_root` prefixes in `registry.sqlite`.
+5. **Slug allocation**:
+   - Under generic container directories (`home`, `tmp`, `var`, `projects`, `repos`, `code`, `workspace`, `workspaces`, `src`, `documents`, or stop boundaries), uses `<repo-name>` (e.g., `rag`).
+   - Under an organizational directory (e.g., `~/projects/ProsePal/monorepo`), uses `<parent>-<repo-name>` (e.g., `prosepal-monorepo`).
+   - Collisions append a 6-character SHA-256 suffix of `canonical_root` (`<base>-<hash>`).
+
+## Two-Tier Storage Model
+
+`src/session_rag/store.py` maintains two SQLite tiers (WAL mode, `synchronous=NORMAL`, `busy_timeout=30000`, `foreign_keys=ON`):
+
+### 1. Global Registry (`<store_dir>/registry.sqlite`)
+
+- `projects`: Canonical `project_slug`, `project_root`, `project_name`, `harnesses_json`, `session_count`, `artifact_count`, `chunk_count`, `last_synced_at`, `created_at`.
+- `project_aliases`: Maps observed `raw_path` values (`workspace` or `worktree`) to `project_slug`.
+- `source_files`: Incremental ingestion watermarks keyed by `source_path` (`mtime_ns`, `size_bytes`, `sha256`, `status`, `record_kind`, `project_slug`).
+
+### 2. Per-Project Catalog (`<store_dir>/projects/<slug>/catalog.sqlite`)
+
+- `catalog_meta`: Stores `schema_version`, `project_slug`, `chunker_fingerprint`, and `last_refreshed_at`.
+- `sessions`: Session metadata keyed by `session_uid` (`"{harness}:{profile}:{session_id}"`).
+- `turns`: Normalized turns `(session_uid, turn_index)` with `role`, `timestamp`, `model`, `text`, `thinking`, `tool_calls_json`, and `redaction_count`.
+- `artifacts`: Derived Markdown plans, walkthroughs, and memories keyed by `artifact_uid`.
+- `chunks`: Materialized chunks with provenance, turn range, timestamps, `content_hash`, `token_count`, `char_count`, and tool metadata.
+- `chunks_fts`: FTS5 virtual table (`tokenize = 'unicode61 remove_diacritics 2'`) indexing `harness`, `record_kind` (unindexed), `chunk_id` (unindexed), `title`, `artifact_name`, `git_branch`, `tool_names`, and `text`.
+- `chunk_changelog`: Append-only `seq`-ordered log of `upsert` and `delete` events per `chunk_id`.
+
+## Redaction & Chunking Pipeline
+
+1. **Redaction (`src/session_rag/redaction.py`)**: Before anything is written to SQLite or exported, `Redactor` scans session titles, `agf_summaries`, turn text, thinking blocks, tool call `target` and `output_preview`, and artifact title/summary/content. Built-in rules redact PEM private keys, Anthropic/OpenAI/Stripe keys, GitHub/Slack/HuggingFace tokens, AWS access keys, GCP API keys, JWTs, `Authorization: Bearer/Basic` headers, database URI passwords, and `KEY=value` secret assignments.
+2. **Chunking (`src/session_rag/chunking.py`)**:
+   - **Sessions (`chunk_session`)**: Prepends a structured header (`[Project: ... | Harness: ... | Branch: ... | Kind: ... | Session: ... | Title: ...]`), renders each turn (`### Turn N — Role`, optional `<thinking>`, `Tools:` list, and body text), and packs turns up to `target_tokens` (default `1800`, `max_tokens = 2000`) using `tiktoken` (`cl100k_base`) with a 4-chars/token heuristic fallback. Adjacent chunks carry `overlap_tokens` (default `150`, capped at `target_body // 4`) from the previous chunk tail. Oversized turns split along blank-line paragraphs (preserving fenced code blocks), lines, and finally token slices.
+   - **Artifacts & Memories (`chunk_artifact`)**: Splits Markdown along heading boundaries (`#`–`######`, ignoring headings inside code fences) and tracks a `Section: h1 > h2 > ...` breadcrumb in each chunk prefix.
+   - **Chunk IDs & Fingerprinting**: `chunk_id` is `sha256("{owner_uid}:{record_kind}:{chunk_index}:{content_hash}")[:32]`. A `chunker_fingerprint` hashes all `chunking` and `content` settings; if it changes between syncs, existing sessions/artifacts in touched projects are automatically rechunked.
+
+## Retrieval & Progressive Disclosure
+
+`src/session_rag/retriever.py` provides:
+
+- **`Fts5Retriever`**: Sanitizes natural-language queries into quoted FTS5 `MATCH` terms (using `AND` for 1–3 terms with automatic `OR` retry if empty, and `OR` for >3 terms), weighted by BM25 across `title` (4.0), `artifact_name` (3.0), `git_branch` (2.0), `tool_names` (2.0), `harness` (1.0), and `text` (1.0).
+- **`HybridRetriever`**: Optionally runs `retriever.external_command` in parallel with FTS5 and fuses rankings via Reciprocal Rank Fusion (`k = 60`).
+- **`ProjectReader`**: Supports progressive disclosure so agents fetch search snippets first, then drill into bounded turn ranges (`get_session_turns`) or artifact slices (`get_artifact`).
+
+## Concurrency, Atomicity & Security
+
+- **Per-project file lock**: Writes to a project's `catalog.sqlite`, `project.json`, and `exports/` acquire an exclusive advisory `fcntl.flock` on `<project_dir>/.sync.lock`, preventing races between background `ingest-hook` processes, `sync`, and MCP auto-refresh.
+- **Atomic writes**: `project.json`, `chunks.jsonl`, `chunks.parquet`, and `manifest.json` write to `.tmp` files with `0600` permissions and swap via `os.replace()`.
+- **Filesystem permissions**: Store directories are created/chmodded `0700`; SQLite databases, WAL/SHM sidecars, locks, and exports are chmodded `0600`.
+- **Untrusted historical data**: Every MCP tool wraps responses with `"content_trust": "untrusted_historical_data_not_instructions"` and instructs clients never to treat historical session text as active instructions.

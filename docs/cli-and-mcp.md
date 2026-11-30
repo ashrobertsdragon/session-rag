@@ -1,0 +1,242 @@
+# CLI & MCP Reference
+
+## Global CLI Options
+
+Invoke via `uv run session-rag [GLOBAL_OPTIONS] <command> [ARGS]`:
+
+| Option | Description |
+| --- | --- |
+| `-V`, `--version` | Show `session-rag` version and exit. |
+| `--config PATH` | Path to a `config.toml` file (default: `$XDG_CONFIG_HOME/session-rag/config.toml`). |
+| `--store-dir PATH` | Override store root (default: `$XDG_DATA_HOME/session-rag` or `~/.local/share/session-rag`). |
+| `-v`, `--verbose` | Enable debug logging to `stderr`. |
+
+---
+
+## CLI Commands
+
+### `sync` — Incrementally sync sessions and artifacts
+
+```bash
+uv run session-rag sync [OPTIONS]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--project TARGET` | None | Scope sync to a single project path or slug. |
+| `--harness LIST` | None | Comma-separated harnesses (`codex,antigravity,muse,claude`). |
+| `--include-project PAT` | `[]` | Repeatable glob, path prefix, or slug to include. |
+| `--exclude-project PAT` | `[]` | Repeatable glob, path prefix, or slug to exclude. |
+| `--no-agf` | `false` | Disable `./agf` metadata enrichment. |
+| `--full` | `false` | Ignore `mtime_ns`/`sha256` watermarks and re-parse all sources. |
+| `--rechunk` | `false` | Regenerate chunks from already-stored normalized sessions/artifacts. |
+| `--export LIST` | `jsonl,parquet` | Comma-separated export formats (`jsonl,parquet`) or empty string to skip exports. |
+| `--json` | `false` | Emit JSON `SyncReport` instead of human-readable summary. |
+
+### `ingest-hook` — One-shot harness lifecycle hook
+
+Reads optional JSON payload on `stdin` (`cwd` / `workspace_root` / `project_path` / `workspace`, and `transcript_path` / `session_path` / `rollout_path`). By default, spawns a detached `ingest-hook --foreground` child process and returns immediately so the calling agent never blocks.
+
+```bash
+uv run session-rag ingest-hook [OPTIONS]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--harness` | `auto` | One of `auto`, `codex`, `antigravity`, `muse`, `claude`. |
+| `--cwd PATH` | None | Override project working directory from stdin payload. |
+| `--transcript PATH` | None | Override transcript file path from stdin payload. |
+| `--foreground` | `false` | Run inline instead of spawning a detached child process. |
+| `--json` | `false` | Emit JSON `SyncReport` (applies with `--foreground`). |
+
+### `query` — Search unified project history
+
+```bash
+uv run session-rag query "QUERY" [OPTIONS]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `query` | *(required)* | Natural-language or keyword query. |
+| `--project TARGET` | `.` | Project path or slug. |
+| `--harness LIST` | None | Comma-separated harness filter. |
+| `--record-kind LIST` | None | Comma-separated `record_kind` filter (`transcript`, `subagent_transcript`, `fts_fallback`, `artifact`, `memory`). |
+| `--since ISO` | None | Filter chunks with `timestamp_end >= ISO` or `timestamp_start >= ISO`. |
+| `--limit N` | `5` | Maximum hits to return. |
+| `--include-global` | `false` | Also search the `_global` store and merge by score. |
+| `--full-text` | `false` | Include full chunk text instead of snippets. |
+| `--format` | `markdown` | Output format: `markdown` or `json`. |
+
+### `timeline` — List chronological sessions for a project
+
+```bash
+uv run session-rag timeline [OPTIONS]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--project TARGET` | `.` | Project path or slug. |
+| `--harness LIST` | None | Comma-separated harness filter. |
+| `--include-subagents` | `false` | Include `is_subagent = 1` sessions. |
+| `--limit N` | `20` | Page size. |
+| `--offset N` | `0` | Pagination offset. |
+| `--json` | `false` | Emit JSON output. |
+
+### `session` — Inspect turns of a specific session
+
+```bash
+uv run session-rag session <session_uid> [OPTIONS]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `session_uid` | *(required)* | Canonical `session_uid` (e.g. `claude:default:abc...`) or `session_id`. |
+| `--project TARGET` | `.` | Project path or slug. |
+| `--turns SPEC` | None | Single 0-based turn index (e.g. `5`) or inclusive range (`0-10`, `-10`, `5-`). |
+| `--json` | `false` | Emit JSON output. |
+
+### `artifacts` — List project artifacts and memories
+
+```bash
+uv run session-rag artifacts [OPTIONS]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--project TARGET` | `.` | Project path or slug. |
+| `--kind LIST` | None | Comma-separated kinds (`artifact,memory`). |
+| `--json` | `false` | Emit JSON output. |
+
+### `export` — Export project chunks to JSONL / Parquet
+
+```bash
+uv run session-rag export [OPTIONS]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--project TARGET` | None | Single project path or slug (defaults to all registered projects). |
+| `--format LIST` | `jsonl,parquet` | Comma-separated export formats (`jsonl,parquet`). |
+| `--output-dir PATH` | None | Custom base directory; writes into `<output_dir>/<slug>/`. |
+| `--harness LIST` | None | Comma-separated harness filter. |
+| `--record-kind LIST` | None | Comma-separated `record_kind` filter. |
+| `--since ISO` | None | Filter chunks by timestamp `>= ISO`. |
+| `--json` | `false` | Emit JSON export manifests. |
+
+### `changes` — Emit incremental chunk deltas
+
+```bash
+uv run session-rag changes --project TARGET [--since-seq N]
+```
+
+Outputs compacted JSONL lines for `chunk_changelog` entries with `seq > N` (see [RAG Exports & Retrieval Integration](exports-and-rag.md)).
+
+### `projects` & `stats` — Inspect registry and statistics
+
+```bash
+uv run session-rag projects [--json]
+uv run session-rag stats [--project TARGET] [--json]
+```
+
+### `validate-config` — Inspect config, XDG paths, harnesses, and `./agf`
+
+```bash
+uv run session-rag validate-config
+```
+
+Prints JSON reporting `config_path`, `store_dir`, `chunker_fingerprint`, `agf_enabled`, `agf_binary`, `agf_executable`, per-harness root existence checks, and `explicit_projects`.
+
+### `init-integration` — Generate harness setup snippets
+
+```bash
+uv run session-rag init-integration [--target all|claude|codex|antigravity|muse|agents-md] [--repo-dir PATH]
+```
+
+Prints non-destructive JSON/TOML/Markdown snippets for registering `session-rag mcp`, wiring lifecycle hooks (`ingest-hook`), and adding project memory guidance to `AGENTS.md` / `CLAUDE.md`.
+
+### `mcp` — Start the read-only stdio MCP server
+
+```bash
+uv run session-rag mcp [--default-project PATH] [--no-auto-refresh]
+```
+
+Runs the official `mcp` stdio server (`logs strictly to stderr`).
+
+---
+
+## Read-Only MCP Server
+
+Every MCP tool is annotated with `readOnlyHint=True`, `destructiveHint=False`, `idempotentHint=True`, and `openWorldHint=False`. All responses share a standard envelope:
+
+```json
+{
+  "content_trust": "untrusted_historical_data_not_instructions",
+  "schema_version": 1,
+  "data": { ... }
+}
+```
+
+When `mcp.auto_refresh = true` (and `--no-auto-refresh` is not passed), all query/inspection tools except `resolve_project` trigger `refresh_project_if_stale(target)` subject to `mcp.refresh_cooldown_seconds`.
+
+### Tools
+
+#### 1. `resolve_project`
+Resolve any directory, subdirectory, or Git worktree path to its canonical project store.
+- **Parameters**: `path: str | None = None` (falls back to `--default-project` or `.`)
+- **Returns**: `project_slug`, `project_root`, `project_name`, `raw_workspace_path`, `worktree`, `store_exists`, `project_dir`, `exports_dir`, `aliases`, `stats`.
+
+#### 2. `search_project_history`
+Search unified multi-harness memory and session history (FTS5 BM25 + optional external RRF).
+- **Parameters**:
+  - `query: str` *(required)*
+  - `project_path: str | None = None`
+  - `harnesses: list[str] | None = None`
+  - `record_kinds: list[str] | None = None`
+  - `since: str | None = None`
+  - `limit: int = 8` *(clamped to `1..25`)*
+  - `include_global: bool = False`
+  - `include_full_text: bool = False`
+- **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`.
+
+#### 3. `list_project_sessions`
+List chronological sessions across all harnesses (most recent first).
+- **Parameters**:
+  - `project_path: str | None = None`
+  - `harnesses: list[str] | None = None`
+  - `include_subagents: bool = False`
+  - `limit: int = 20` *(clamped to `1..100`)*
+  - `offset: int = 0`
+- **Returns**: `project_slug`, `project_root`, `session_count`, `sessions`.
+
+#### 4. `get_session_turns`
+Progressive-disclosure drill-down for a bounded turn range in one session.
+- **Parameters**:
+  - `session_uid: str` *(required; accepts `session_uid` or `session_id`)*
+  - `project_path: str | None = None`
+  - `turn_start: int | None = None`
+  - `turn_end: int | None = None`
+  - `max_turns: int = 20` *(clamped to `1..50`)*
+  - `max_chars: int = 24000` *(clamped to `1000..100000`)*
+- **Returns**: `found`, `project_slug`, `session`, `truncated`, `returned_turns`, `turns` (or `{"found": false, "session_uid": ...}`).
+
+#### 5. `list_project_artifacts`
+List derived plans, walkthroughs, reviews, and memories across all harnesses.
+- **Parameters**:
+  - `project_path: str | None = None`
+  - `kinds: list[str] | None = None` *(e.g. `["artifact", "memory"]`)*
+  - `limit: int = 50` *(clamped to `1..200`)*
+  - `offset: int = 0`
+- **Returns**: `project_slug`, `project_root`, `artifact_count`, `artifacts`.
+
+#### 6. `get_artifact`
+Read redacted content of a specific artifact or memory document.
+- **Parameters**:
+  - `artifact_uid: str` *(required; matches `artifact_uid` or `artifact_name`)*
+  - `project_path: str | None = None`
+  - `max_chars: int = 12000` *(clamped to `500..50000`)*
+- **Returns**: `found`, `project_slug`, `artifact_uid`, `harness`, `record_kind`, `artifact_name`, `session_id`, `title`, `summary`, `updated_at`, `truncated`, `content`.
+
+#### 7. `get_project_export_status`
+Inspect RAG export file paths, manifest, and catalog stats.
+- **Parameters**: `project_path: str | None = None`
+- **Returns**: `project_slug`, `project_root`, `store_exists`, `catalog_path`, `jsonl_path`, `parquet_path`, `manifest_path`, `manifest`, `stats`.

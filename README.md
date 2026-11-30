@@ -1,12 +1,98 @@
 # session-rag
 
-Project-first AI agent session collector, per-project SQLite/FTS5 catalog, read-only MCP server, and embedding-ready JSONL/Parquet exporter.
+**session-rag** is a project-first AI agent session collector, per-project SQLite/FTS5 catalog, read-only stdio MCP server, and embedding-ready JSONL/Parquet exporter.
 
-See [config.example.toml](config.example.toml) for configuration options, or run:
+It unifies coding-agent history across four harnesses—**Codex**, **Antigravity CLI**, **Muse Code**, and **Claude Code**—into isolated per-project stores so agents and RAG pipelines can search transcripts, subagents, plans, walkthroughs, and memories across tools, subdirectories, and Git worktrees.
+
+## Features
+
+- **Project-first unification**: Resolves subdirectories, `file://` URIs, Git worktrees (`.git` files / `/.worktrees/<name>`), and explicit config aliases into a single canonical project slug (e.g., `prosepal-monorepo` or `rag`).
+- **Four-harness multi-profile collection**:
+  - **Codex** (`~/.codex`): active `sessions/**/*.jsonl`, compressed `archived_sessions/**/*.jsonl.zst`, and `memories/**/*.md`.
+  - **Antigravity CLI** (`~/.gemini/antigravity-cli`): `brain/<id>/.system_generated/logs/transcript.jsonl`, `brain/<id>/*.md` artifacts, WAL-safe snapshot of `conversation_summaries.db`, and `conversations_fts` fallback.
+  - **Muse Code** (`~/.local/share/muse`): `sessions/**/session.jsonl` and nested `subagent/*/session.jsonl`.
+  - **Claude Code** (`~/.claude` and `~/.profiles/*/.claude`): `projects/<encoded>/*.jsonl`, `*/subagents/*.jsonl`, and `memory/**/*.md`.
+- **Incremental & lock-safe**: Skips unchanged files by `(mtime_ns, size_bytes)` and `sha256` in `registry.sqlite`, and serializes per-project catalog writes with exclusive advisory `flock` (`.sync.lock`) and SQLite `BEGIN IMMEDIATE` WAL transactions.
+- **Secret redaction & sensitive-file denylist**: Never opens auth/credential files (`auth.json`, `*oauth*`, `*secret*`, `.env*`, `*.pem`, `*.key`) and redacts 13 built-in credential patterns (API keys, JWTs, PEM blocks, DB URIs, auth headers, env secrets) plus custom regexes before persisting or exporting.
+- **Turn- and heading-aware chunking**: Formats sessions and Markdown artifacts into ~1500–2000-token chunks (`cl100k_base` via `tiktoken`, with overlap and offline fallback) and tracks exact chunk deltas in `chunk_changelog`.
+- **Built-in FTS5 + optional hybrid vector retrieval**: Searches locally via SQLite FTS5 BM25, or fuses results with an external semantic retriever via Reciprocal Rank Fusion (RRF).
+- **Read-only MCP server**: Exposes 7 read-only tools over stdio (`mcp` library) with optional cooldown-gated on-read auto-refresh and explicit untrusted-data framing.
+- **Embedding-ready exports**: Writes atomic `chunks.jsonl`, zstd-compressed `chunks.parquet`, `manifest.json`, and an incremental `changes` JSONL changelog feed.
+
+## Requirements
+
+- Python `>=3.12`
+- [`uv`](https://docs.astral.sh/uv/) (recommended for running and managing the environment)
+- Optional: `./agf` (or `agf` on `PATH`) for branch/worktree/summary metadata enrichment during full syncs
+
+## Quick Start (< 5 Minutes)
+
+1. **Validate environment discovery and XDG paths**:
+
+   ```bash
+   uv run session-rag validate-config
+   ```
+
+2. **Sync all discovered harness sessions and export JSONL + Parquet**:
+
+   ```bash
+   uv run session-rag sync --export jsonl,parquet
+   ```
+
+   Or scope the first sync to a single repository:
+
+   ```bash
+   uv run session-rag sync --project /path/to/your/repo --export jsonl,parquet
+   ```
+
+3. **Inspect indexed projects and search the current directory's history**:
+
+   ```bash
+   uv run session-rag projects
+   uv run session-rag timeline --project .
+   uv run session-rag query "authentication middleware" --project .
+   ```
+
+4. **Connect an AI agent via MCP and lifecycle hooks**:
+
+   ```bash
+   uv run session-rag init-integration --target all
+   ```
+
+   Paste the printed snippets into your harness configuration (`~/.claude/settings.json`, `~/.codex/config.toml` & `~/.codex/hooks.json`, `~/.gemini/antigravity-cli/config/`, `~/.config/muse/settings.json`) and optionally add the `AGENTS.md` / `CLAUDE.md` snippet.
+
+## Store Layout
+
+By default, state lives under `$XDG_DATA_HOME/session-rag` (falling back to `~/.local/share/session-rag`), with owner-only permissions (`0700` directories, `0600` files):
+
+```text
+~/.local/share/session-rag/
+├── registry.sqlite                 # Global project registry, path aliases, source watermarks
+└── projects/
+    └── <project_slug>/
+        ├── .sync.lock              # Exclusive advisory flock for concurrent hooks/syncs
+        ├── catalog.sqlite          # Normalized sessions, turns, artifacts, chunks, chunks_fts, chunk_changelog
+        ├── project.json            # Human-readable project manifest & stats
+        └── exports/
+            ├── chunks.jsonl        # Atomic JSONL chunk export
+            ├── chunks.parquet      # Atomic Zstd-compressed PyArrow Parquet export
+            └── manifest.json       # Export metadata, SHA-256 digests, changelog watermark
+```
+
+## Documentation
+
+- [Architecture & Data Flow](docs/architecture.md) — System design, project identity resolution, SQLite schemas, chunking, redaction, and concurrency model.
+- [Configuration Guide](docs/configuration.md) — `config.toml` reference, multi-profile harness roots, `agf` enrichment, filtering, redaction, and project mappings.
+- [CLI & MCP Reference](docs/cli-and-mcp.md) — Every CLI subcommand/flag and all 7 read-only MCP tools with parameters and response structure.
+- [RAG Exports & Retrieval Integration](docs/exports-and-rag.md) — `chunks.jsonl` / `chunks.parquet` schema, incremental `changes` feed, `post_sync_command`, and external vector retriever (RRF) protocol.
+
+See [config.example.toml](config.example.toml) for a commented configuration template, and [harness-forensics.md](harness-forensics.md) for local harness storage observations.
+
+## Development
+
+Run the test suite and linter with `uv`:
 
 ```bash
-uv run session-rag --help
-uv run session-rag validate-config
-uv run session-rag sync --export jsonl,parquet
-uv run session-rag init-integration --target all
+uv run pytest
+uv run ruff check src tests
 ```

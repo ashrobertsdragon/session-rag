@@ -1,0 +1,175 @@
+# Configuration Guide
+
+`session-rag` works out of the box with XDG defaults and zero configuration. To customize harness paths, chunking, redaction, hooks, or explicit project groupings, create a TOML configuration file.
+
+## Config & Store Locations
+
+- **Default config path**: `$XDG_CONFIG_HOME/session-rag/config.toml` (defaults to `~/.config/session-rag/config.toml`)
+- **Default store directory**: `$XDG_DATA_HOME/session-rag` (defaults to `~/.local/share/session-rag`)
+
+Override either per invocation with `--config <path>` or `--store-dir <path>`. Check resolved paths and discovered roots anytime with:
+
+```bash
+uv run session-rag validate-config
+```
+
+See [config.example.toml](../config.example.toml) for a ready-to-copy template.
+
+## Top-Level Settings
+
+```toml
+store_dir = "~/.local/share/session-rag"
+```
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `store_dir` | string (path) | `$XDG_DATA_HOME/session-rag` | Root directory holding `registry.sqlite` and `projects/<slug>/`. Overridden by `--store-dir`. |
+
+## `[harnesses]` and Multi-Profile Roots
+
+Enable or disable individual harnesses and declare named profile root directories.
+
+```toml
+[harnesses]
+codex = true
+antigravity = true
+muse = true
+claude = true
+
+[harnesses.codex_roots]
+default = "~/.codex"
+# calvin = "~/.profiles/calvin/.codex"
+
+[harnesses.antigravity_roots]
+default = "~/.gemini/antigravity-cli"
+
+[harnesses.muse_roots]
+default = "~/.local/share/muse"
+
+[harnesses.claude_roots]
+# Omit this table to auto-discover ~/.claude and ~/.profiles/*/.claude.
+# Defining it replaces auto-discovery with the explicit map below.
+# default = "~/.claude"
+# meredith = "~/.profiles/meredith/.claude"
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `codex`, `antigravity`, `muse`, `claude` | `true` | Toggle discovery/sync for each harness. |
+| `codex_roots` | `{"default": "~/.codex"}` | Profile-name to Codex directory mapping. |
+| `antigravity_roots` | `{"default": "~/.gemini/antigravity-cli"}` | Profile-name to Antigravity CLI directory mapping. |
+| `muse_roots` | `{"default": "~/.local/share/muse"}` | Profile-name to Muse Code data directory mapping. |
+| `claude_roots` | Auto-discovered | When omitted, discovers `~/.claude` as `"default"` and each `~/.profiles/<name>/.claude` as `<name>`. When specified, uses only the specified entries. |
+
+## `[collection]`
+
+Controls which secondary record types are collected during syncs and hook ingestions.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `include_subagents` | bool | `true` | Collect subagent transcripts (`*/subagents/*.jsonl`, `subagent/*/session.jsonl`, nested Antigravity/Codex subagents). |
+| `include_artifacts` | bool | `true` | Collect Antigravity `brain/<cid>/*.md` artifacts (plans, walkthroughs, reviews). |
+| `include_memories` | bool | `true` | Collect Codex `memories/**/*.md` and Claude `projects/<enc>/memory/**/*.md`. |
+| `include_codex_archives` | bool | `true` | Collect Codex `archived_sessions/**/*.jsonl` and `.jsonl.zst`. |
+| `include_antigravity_fts_fallback` | bool | `true` | Fall back to `conversation_summaries.db` (`conversations_fts`) when `transcript.jsonl` is absent. |
+| `exclude_empty_sessions` | bool | `true` | Skip sessions that produce zero normalized turns. |
+
+## `[agf]`
+
+Controls optional metadata enrichment via the external `agf` binary (`src/session_rag/agf_enricher.py`).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Enable `agf` enrichment during full `sync` (ignored on MCP auto-refresh and `ingest-hook`). |
+| `binary` | string (path) or unset | `./agf` if executable in CWD, else `agf` on `PATH` | Path to the `agf` executable. |
+| `timeout_seconds` | int | `30` | Subprocess timeout per paginated `agf search` call. |
+
+## `[content]`
+
+Controls how turns, reasoning blocks, and tool calls are formatted before chunking. Changes to `[content]` or `[chunking]` alter `chunker_fingerprint` and trigger automatic rechunking on the next sync of touched projects.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `include_thinking` | bool | `true` | Include `<thinking>` blocks in rendered turns. |
+| `include_tool_summaries` | bool | `true` | Include concise `Tools:` target/status/preview lines in rendered turns. |
+| `max_tool_arg_chars` | int | `200` | Maximum characters kept for extracted tool targets. |
+| `max_tool_output_chars` | int | `300` | Maximum characters kept for tool error/output previews. |
+| `max_thinking_chars` | int | `4000` | Truncation ceiling per turn's thinking block. |
+
+## `[chunking]`
+
+Controls token budgets for `chunk_session` and `chunk_artifact` (counted with `tiktoken` `cl100k_base` when available, falling back to `~4` chars/token).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `target_tokens` | int | `1800` | Target chunk size (including the chunk metadata header). |
+| `max_tokens` | int | `2000` | Maximum body + overlap threshold before splitting. |
+| `min_tokens` | int | `200` | Configured minimum chunk size parameter stored in the chunker config/fingerprint. |
+| `overlap_tokens` | int | `150` | Tail overlap carried between consecutive session chunks (capped at 25% of target body budget). |
+
+## `[filters]`
+
+Restrict which resolved projects are indexed.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `include_projects` | list of strings | `[]` | Allowlist of slugs, project names, path prefixes, or globs. Empty means allow all. |
+| `exclude_projects` | list of strings | `[]` | Denylist evaluated after `include_projects`. |
+
+CLI flags `--include-project` and `--exclude-project` on `session-rag sync` append to these lists.
+
+## `[redaction]`
+
+Controls secret/credential scrubbing prior to persistence and export (`src/session_rag/redaction.py`).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Enable built-in + custom secret redaction. |
+| `extra_patterns` | list of regex strings | `[]` | Additional Python regular expressions replaced with `[REDACTED:CUSTOM]`. |
+
+Built-in rules redact: `PEM_PRIVATE_KEY`, `ANTHROPIC_KEY`, `OPENAI_KEY`, `GITHUB_TOKEN`, `AWS_ACCESS_KEY`, `GCP_API_KEY`, `SLACK_TOKEN`, `HUGGINGFACE_TOKEN`, `STRIPE_KEY`, `JWT`, `AUTH_HEADER`, `DB_URI_CREDENTIALS` (`[REDACTED:DB_PASSWORD]`), and `ENV_SECRET`.
+
+## `[mcp]`
+
+Controls on-read auto-refresh behavior in `session-rag mcp`.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `auto_refresh` | bool | `true` | Refresh the queried project's store on read when stale (bypassed by `--no-auto-refresh`). |
+| `refresh_cooldown_seconds` | int | `10` | Minimum seconds between on-demand refreshes of the same project. |
+
+## `[hooks]`
+
+Run a downstream command whenever a project sync or `ingest-hook` produces `changed_chunks > 0`.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `post_sync_command` | string or unset | `None` | Shell-split command template (`shlex.split`, `shell=False`, 120s timeout). Supported placeholders: `{project_slug}`, `{project_dir}`, `{export_dir}`, `{changed_chunks}`. |
+
+## `[retriever]`
+
+Plug in an external semantic/vector retriever to fuse with built-in FTS5 via Reciprocal Rank Fusion. See [RAG Exports & Retrieval Integration](exports-and-rag.md) for the stdin/stdout JSON contract.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `external_command` | string or unset | `None` | Command invoked via `shlex.split` on each search. |
+| `external_timeout_seconds` | int | `10` | Subprocess timeout in seconds for the external retriever. |
+
+## `[projects.<slug>]` (Explicit Project Mappings)
+
+Explicit mappings always take precedence over automatic Git/path resolution. Use them to unify non-Git directories, renamed repos, or extra paths under a single slug:
+
+```toml
+[projects.prosepal-monorepo]
+root = "/home/ashlynn/projects/ProsePal/monorepo"
+name = "ProsePal Monorepo"
+aliases = ["/home/ashlynn/ChatGPT/Lorebinders"]
+globs = ["/tmp/prosepal-*"]
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `root` | Yes | Canonical root path for the project. Paths equal to or beneath `root` resolve to `<slug>`. |
+| `name` | No | Human-readable display name (defaults to `Path(root).name` or `<slug>`). |
+| `aliases` | No | Additional directory prefixes mapped to `<slug>` (recorded as `worktree` when distinct from `root`). |
+| `globs` | No | `fnmatch` glob patterns matched against normalized workspace paths. |
