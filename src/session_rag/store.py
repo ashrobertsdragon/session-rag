@@ -1,0 +1,969 @@
+"""Two-tier project-first SQLite store: global registry + per-project catalog (FTS5 + changelog)."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import sqlite3
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from session_rag.models import (
+    ArtifactRecord,
+    ChangelogEntry,
+    ChunkRecord,
+    ProjectInfo,
+    SessionRecord,
+    ToolCallSummary,
+    TurnRecord,
+)
+
+SCHEMA_VERSION = "1"
+
+
+def _utc_now() -> str:
+    return datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
+
+
+def ensure_private_dir(path: Path) -> None:
+    """Create directory (and ensure owner-only 0700 permissions on the target directory)."""
+    path.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
+
+
+def chmod_private_file(path: Path) -> None:
+    """Restrict a file to owner-only 0600 permissions."""
+    if path.exists():
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+
+
+@contextlib.contextmanager
+def _write_tx(con: sqlite3.Connection) -> Iterator[None]:
+    """Run an explicit BEGIN IMMEDIATE transaction so concurrent writers wait on busy_timeout."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        con.execute("COMMIT")
+    except BaseException:
+        if con.in_transaction:
+            con.execute("ROLLBACK")
+        raise
+
+
+def _connect_sqlite(db_path: Path) -> sqlite3.Connection:
+    ensure_private_dir(db_path.parent)
+    con = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA busy_timeout=30000")
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
+    con.execute("PRAGMA foreign_keys=ON")
+    chmod_private_file(db_path)
+    for suffix in ("-wal", "-shm"):
+        chmod_private_file(Path(f"{db_path}{suffix}"))
+    return con
+
+
+REGISTRY_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS projects (
+    project_slug   TEXT PRIMARY KEY,
+    project_root   TEXT NOT NULL,
+    project_name   TEXT NOT NULL,
+    harnesses_json TEXT NOT NULL DEFAULT '[]',
+    session_count  INTEGER NOT NULL DEFAULT 0,
+    artifact_count INTEGER NOT NULL DEFAULT 0,
+    chunk_count    INTEGER NOT NULL DEFAULT 0,
+    last_synced_at TEXT,
+    created_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_aliases (
+    raw_path      TEXT PRIMARY KEY,
+    project_slug  TEXT NOT NULL REFERENCES projects(project_slug) ON DELETE CASCADE,
+    alias_kind    TEXT NOT NULL DEFAULT 'workspace',
+    last_seen_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS source_files (
+    source_path    TEXT PRIMARY KEY,
+    harness        TEXT NOT NULL,
+    profile        TEXT NOT NULL,
+    record_kind    TEXT NOT NULL,
+    project_slug   TEXT,
+    mtime_ns       INTEGER NOT NULL,
+    size_bytes     INTEGER NOT NULL,
+    sha256         TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    error_message  TEXT,
+    last_synced_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_source_files_project ON source_files(project_slug);
+"""
+
+
+PROJECT_CATALOG_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS catalog_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_uid        TEXT PRIMARY KEY,
+    harness            TEXT NOT NULL,
+    profile            TEXT NOT NULL,
+    session_id         TEXT NOT NULL,
+    record_kind        TEXT NOT NULL,
+    source_path        TEXT NOT NULL,
+    project_slug       TEXT NOT NULL,
+    project_root       TEXT NOT NULL,
+    project_name       TEXT NOT NULL,
+    raw_workspace_path TEXT,
+    worktree           TEXT,
+    parent_session_id  TEXT,
+    is_subagent        INTEGER NOT NULL DEFAULT 0,
+    agent_role         TEXT,
+    title              TEXT,
+    git_branch         TEXT,
+    model              TEXT,
+    interactive        INTEGER,
+    agf_summaries_json TEXT NOT NULL DEFAULT '[]',
+    started_at         TEXT,
+    ended_at           TEXT,
+    turn_count         INTEGER NOT NULL DEFAULT 0,
+    redaction_count    INTEGER NOT NULL DEFAULT 0,
+    collected_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS turns (
+    session_uid     TEXT NOT NULL REFERENCES sessions(session_uid) ON DELETE CASCADE,
+    turn_index      INTEGER NOT NULL,
+    role            TEXT NOT NULL,
+    timestamp       TEXT,
+    model           TEXT,
+    text            TEXT NOT NULL,
+    thinking        TEXT,
+    tool_calls_json TEXT NOT NULL DEFAULT '[]',
+    redaction_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_uid, turn_index)
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    artifact_uid       TEXT PRIMARY KEY,
+    harness            TEXT NOT NULL,
+    profile            TEXT NOT NULL,
+    record_kind        TEXT NOT NULL,
+    source_path        TEXT NOT NULL,
+    artifact_name      TEXT NOT NULL,
+    project_slug       TEXT NOT NULL,
+    project_root       TEXT NOT NULL,
+    project_name       TEXT NOT NULL,
+    raw_workspace_path TEXT,
+    session_id         TEXT,
+    title              TEXT,
+    summary            TEXT,
+    updated_at         TEXT,
+    content            TEXT NOT NULL,
+    redaction_count    INTEGER NOT NULL DEFAULT 0,
+    collected_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    chunk_id           TEXT PRIMARY KEY,
+    session_uid        TEXT REFERENCES sessions(session_uid) ON DELETE CASCADE,
+    artifact_uid       TEXT REFERENCES artifacts(artifact_uid) ON DELETE CASCADE,
+    project_slug       TEXT NOT NULL,
+    project_root       TEXT NOT NULL,
+    project_name       TEXT NOT NULL,
+    raw_workspace_path TEXT,
+    worktree           TEXT,
+    text               TEXT NOT NULL,
+    content_hash       TEXT NOT NULL,
+    token_count        INTEGER NOT NULL,
+    char_count         INTEGER NOT NULL,
+    chunk_index        INTEGER NOT NULL,
+    total_chunks       INTEGER NOT NULL,
+    record_kind        TEXT NOT NULL,
+    harness            TEXT NOT NULL,
+    profile            TEXT NOT NULL,
+    session_id         TEXT,
+    parent_session_id  TEXT,
+    is_subagent        INTEGER NOT NULL DEFAULT 0,
+    agent_role         TEXT,
+    title              TEXT,
+    git_branch         TEXT,
+    model              TEXT,
+    source_path        TEXT NOT NULL,
+    artifact_name      TEXT,
+    turn_start         INTEGER,
+    turn_end           INTEGER,
+    timestamp_start    TEXT,
+    timestamp_end      TEXT,
+    has_thinking       INTEGER NOT NULL DEFAULT 0,
+    has_tool_calls     INTEGER NOT NULL DEFAULT 0,
+    tool_names_json    TEXT NOT NULL DEFAULT '[]',
+    redaction_count    INTEGER NOT NULL DEFAULT 0,
+    collected_at       TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    chunk_id UNINDEXED,
+    harness,
+    record_kind UNINDEXED,
+    title,
+    artifact_name,
+    git_branch,
+    tool_names,
+    text,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS chunk_changelog (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    chunk_id     TEXT NOT NULL,
+    op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete')),
+    content_hash TEXT,
+    recorded_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
+CREATE INDEX IF NOT EXISTS idx_chunks_session ON chunks(session_uid);
+CREATE INDEX IF NOT EXISTS idx_chunks_artifact ON chunks(artifact_uid);
+CREATE INDEX IF NOT EXISTS idx_chunks_harness ON chunks(harness);
+CREATE INDEX IF NOT EXISTS idx_changelog_seq ON chunk_changelog(seq);
+CREATE INDEX IF NOT EXISTS idx_changelog_chunk_seq ON chunk_changelog(chunk_id, seq);
+"""
+
+
+class RegistryStore:
+    """Global index of projects, path aliases, and incremental source file watermarks."""
+
+    def __init__(self, store_dir: Path) -> None:
+        self.store_dir = store_dir
+        ensure_private_dir(store_dir)
+        self.db_path = store_dir / "registry.sqlite"
+        self.con = _connect_sqlite(self.db_path)
+        self.con.executescript(REGISTRY_SCHEMA_SQL)
+
+    def close(self) -> None:
+        self.con.close()
+
+    def __enter__(self) -> RegistryStore:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+    def existing_slugs_by_root(self) -> dict[str, str]:
+        rows = self.con.execute(
+            "SELECT project_root, project_slug FROM projects WHERE project_root != ''"
+        ).fetchall()
+        return {str(r["project_root"]): str(r["project_slug"]) for r in rows}
+
+    def upsert_project(self, project: ProjectInfo) -> None:
+        now = _utc_now()
+        with _write_tx(self.con):
+            self.con.execute(
+                """
+                INSERT INTO projects (project_slug, project_root, project_name, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(project_slug) DO UPDATE SET
+                    project_root = CASE WHEN excluded.project_root != '' THEN excluded.project_root ELSE projects.project_root END,
+                    project_name = excluded.project_name
+                """,
+                (project.project_slug, project.project_root, project.project_name, now),
+            )
+            if project.raw_workspace_path:
+                alias_kind = "worktree" if project.worktree else "workspace"
+                self.con.execute(
+                    """
+                    INSERT INTO project_aliases (raw_path, project_slug, alias_kind, last_seen_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(raw_path) DO UPDATE SET
+                        project_slug = excluded.project_slug,
+                        alias_kind = excluded.alias_kind,
+                        last_seen_at = excluded.last_seen_at
+                    """,
+                    (project.raw_workspace_path, project.project_slug, alias_kind, now),
+                )
+
+    def update_project_stats(
+        self,
+        project_slug: str,
+        harnesses: list[str],
+        session_count: int,
+        artifact_count: int,
+        chunk_count: int,
+        last_synced_at: str,
+    ) -> None:
+        with _write_tx(self.con):
+            self.con.execute(
+                """
+                UPDATE projects
+                SET harnesses_json = ?,
+                    session_count = ?,
+                    artifact_count = ?,
+                    chunk_count = ?,
+                    last_synced_at = ?
+                WHERE project_slug = ?
+                """,
+                (
+                    json.dumps(sorted(set(harnesses))),
+                    session_count,
+                    artifact_count,
+                    chunk_count,
+                    last_synced_at,
+                    project_slug,
+                ),
+            )
+
+    @staticmethod
+    def _row_to_project_dict(r: sqlite3.Row) -> dict[str, Any]:
+        aliases = json.loads(r["aliases_json"]) if r["aliases_json"] else []
+        return {
+            "project_slug": r["project_slug"],
+            "project_root": r["project_root"],
+            "project_name": r["project_name"],
+            "harnesses": json.loads(r["harnesses_json"]),
+            "session_count": r["session_count"],
+            "artifact_count": r["artifact_count"],
+            "chunk_count": r["chunk_count"],
+            "last_synced_at": r["last_synced_at"],
+            "aliases": [a for a in aliases if a],
+        }
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        rows = self.con.execute(
+            """
+            SELECT p.*,
+                   (SELECT json_group_array(raw_path)
+                    FROM project_aliases a WHERE a.project_slug = p.project_slug) AS aliases_json
+            FROM projects p
+            ORDER BY p.chunk_count DESC, p.project_slug ASC
+            """
+        ).fetchall()
+        return [self._row_to_project_dict(r) for r in rows]
+
+    def get_project(self, project_slug: str) -> dict[str, Any] | None:
+        row = self.con.execute(
+            """
+            SELECT p.*,
+                   (SELECT json_group_array(raw_path)
+                    FROM project_aliases a WHERE a.project_slug = p.project_slug) AS aliases_json
+            FROM projects p
+            WHERE p.project_slug = ?
+            """,
+            (project_slug,),
+        ).fetchone()
+        return self._row_to_project_dict(row) if row else None
+
+    def get_source_state(self, source_path: str) -> dict[str, Any] | None:
+        row = self.con.execute(
+            "SELECT * FROM source_files WHERE source_path = ?", (source_path,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_source_state(
+        self,
+        source_path: str,
+        harness: str,
+        profile: str,
+        record_kind: str,
+        project_slug: str | None,
+        mtime_ns: int,
+        size_bytes: int,
+        sha256: str,
+        status: str,
+        error_message: str | None = None,
+    ) -> None:
+        with _write_tx(self.con):
+            self.con.execute(
+                """
+                INSERT INTO source_files (
+                    source_path, harness, profile, record_kind, project_slug,
+                    mtime_ns, size_bytes, sha256, status, error_message, last_synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source_path) DO UPDATE SET
+                    harness = excluded.harness,
+                    profile = excluded.profile,
+                    record_kind = excluded.record_kind,
+                    project_slug = excluded.project_slug,
+                    mtime_ns = excluded.mtime_ns,
+                    size_bytes = excluded.size_bytes,
+                    sha256 = excluded.sha256,
+                    status = excluded.status,
+                    error_message = excluded.error_message,
+                    last_synced_at = excluded.last_synced_at
+                """,
+                (
+                    source_path,
+                    harness,
+                    profile,
+                    record_kind,
+                    project_slug,
+                    mtime_ns,
+                    size_bytes,
+                    sha256,
+                    status,
+                    error_message,
+                    _utc_now(),
+                ),
+            )
+
+
+@contextlib.contextmanager
+def project_lock(project_dir: Path) -> Iterator[None]:
+    """Advisory exclusive flock per project directory so concurrent hooks/syncs never race."""
+    ensure_private_dir(project_dir.parent)
+    ensure_private_dir(project_dir)
+    lock_path = project_dir / ".sync.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_f:
+        chmod_private_file(lock_path)
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+def _row_to_chunk(row: sqlite3.Row) -> ChunkRecord:
+    return ChunkRecord(
+        chunk_id=row["chunk_id"],
+        session_uid=row["session_uid"],
+        artifact_uid=row["artifact_uid"],
+        project_slug=row["project_slug"],
+        project_root=row["project_root"],
+        project_name=row["project_name"],
+        raw_workspace_path=row["raw_workspace_path"],
+        worktree=row["worktree"],
+        text=row["text"],
+        content_hash=row["content_hash"],
+        token_count=int(row["token_count"]),
+        char_count=int(row["char_count"]),
+        chunk_index=int(row["chunk_index"]),
+        total_chunks=int(row["total_chunks"]),
+        record_kind=row["record_kind"],
+        harness=row["harness"],
+        profile=row["profile"],
+        session_id=row["session_id"],
+        parent_session_id=row["parent_session_id"],
+        is_subagent=bool(row["is_subagent"]),
+        agent_role=row["agent_role"],
+        title=row["title"],
+        git_branch=row["git_branch"],
+        model=row["model"],
+        source_path=row["source_path"],
+        artifact_name=row["artifact_name"],
+        turn_start=row["turn_start"],
+        turn_end=row["turn_end"],
+        timestamp_start=row["timestamp_start"],
+        timestamp_end=row["timestamp_end"],
+        has_thinking=bool(row["has_thinking"]),
+        has_tool_calls=bool(row["has_tool_calls"]),
+        tool_names=json.loads(row["tool_names_json"] or "[]"),
+        redaction_count=int(row["redaction_count"]),
+        collected_at=row["collected_at"],
+    )
+
+
+class ProjectCatalog:
+    """Self-contained per-project SQLite catalog unifying all harnesses for one project."""
+
+    def __init__(self, project_dir: Path, project_slug: str) -> None:
+        self.project_dir = project_dir
+        self.project_slug = project_slug
+        ensure_private_dir(project_dir.parent)
+        ensure_private_dir(project_dir)
+        self.db_path = project_dir / "catalog.sqlite"
+        self.con = _connect_sqlite(self.db_path)
+        self.con.executescript(PROJECT_CATALOG_SCHEMA_SQL)
+        with _write_tx(self.con):
+            self.set_meta("schema_version", SCHEMA_VERSION, commit=False)
+            self.set_meta("project_slug", project_slug, commit=False)
+
+    def close(self) -> None:
+        self.con.close()
+
+    def __enter__(self) -> ProjectCatalog:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+    def get_meta(self, key: str) -> str | None:
+        row = self.con.execute("SELECT value FROM catalog_meta WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row else None
+
+    def set_meta(self, key: str, value: str, commit: bool = True) -> None:
+        if commit and not self.con.in_transaction:
+            with _write_tx(self.con):
+                self.con.execute(
+                    "INSERT INTO catalog_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, value),
+                )
+        else:
+            self.con.execute(
+                "INSERT INTO catalog_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+    def _replace_owner_chunks(
+        self,
+        owner_col: str,
+        owner_uid: str,
+        new_chunks: list[ChunkRecord],
+    ) -> int:
+        """Replace chunks for a session/artifact and record exact deltas in chunk_changelog."""
+        now = _utc_now()
+        old_rows = self.con.execute(
+            f"SELECT rowid, chunk_id, content_hash FROM chunks WHERE {owner_col} = ?",
+            (owner_uid,),
+        ).fetchall()
+        old_map = {str(r["chunk_id"]): str(r["content_hash"]) for r in old_rows}
+        new_map = {c.chunk_id: c.content_hash for c in new_chunks}
+
+        deleted_ids = [cid for cid in old_map if cid not in new_map]
+        changed_or_added = [c for c in new_chunks if old_map.get(c.chunk_id) != c.content_hash]
+
+        # Delete FTS5 rows via aligned rowid (O(log N)), falling back to chunk_id for legacy DBs
+        for r in old_rows:
+            cur = self.con.execute("DELETE FROM chunks_fts WHERE rowid = ?", (int(r["rowid"]),))
+            if cur.rowcount == 0:
+                self.con.execute("DELETE FROM chunks_fts WHERE chunk_id = ?", (str(r["chunk_id"]),))
+        self.con.execute(f"DELETE FROM chunks WHERE {owner_col} = ?", (owner_uid,))
+
+        for cid in deleted_ids:
+            self.con.execute(
+                "INSERT INTO chunk_changelog (chunk_id, op, content_hash, recorded_at) VALUES (?, 'delete', NULL, ?)",
+                (cid, now),
+            )
+
+        for c in new_chunks:
+            tool_names_json = json.dumps(c.tool_names)
+            cur = self.con.execute(
+                """
+                INSERT INTO chunks (
+                    chunk_id, session_uid, artifact_uid, project_slug, project_root,
+                    project_name, raw_workspace_path, worktree, text, content_hash,
+                    token_count, char_count, chunk_index, total_chunks, record_kind,
+                    harness, profile, session_id, parent_session_id, is_subagent,
+                    agent_role, title, git_branch, model, source_path, artifact_name,
+                    turn_start, turn_end, timestamp_start, timestamp_end,
+                    has_thinking, has_tool_calls, tool_names_json, redaction_count, collected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    c.chunk_id,
+                    c.session_uid,
+                    c.artifact_uid,
+                    c.project_slug,
+                    c.project_root,
+                    c.project_name,
+                    c.raw_workspace_path,
+                    c.worktree,
+                    c.text,
+                    c.content_hash,
+                    c.token_count,
+                    c.char_count,
+                    c.chunk_index,
+                    c.total_chunks,
+                    c.record_kind,
+                    c.harness,
+                    c.profile,
+                    c.session_id,
+                    c.parent_session_id,
+                    int(c.is_subagent),
+                    c.agent_role,
+                    c.title,
+                    c.git_branch,
+                    c.model,
+                    c.source_path,
+                    c.artifact_name,
+                    c.turn_start,
+                    c.turn_end,
+                    c.timestamp_start,
+                    c.timestamp_end,
+                    int(c.has_thinking),
+                    int(c.has_tool_calls),
+                    tool_names_json,
+                    c.redaction_count,
+                    c.collected_at,
+                ),
+            )
+            chunk_rowid = cur.lastrowid
+            self.con.execute(
+                """
+                INSERT INTO chunks_fts (
+                    rowid, chunk_id, harness, record_kind, title, artifact_name, git_branch, tool_names, text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    chunk_rowid,
+                    c.chunk_id,
+                    c.harness,
+                    c.record_kind,
+                    c.title or "",
+                    c.artifact_name or "",
+                    c.git_branch or "",
+                    " ".join(c.tool_names),
+                    c.text,
+                ),
+            )
+
+        for c in changed_or_added:
+            self.con.execute(
+                "INSERT INTO chunk_changelog (chunk_id, op, content_hash, recorded_at) VALUES (?, 'upsert', ?, ?)",
+                (c.chunk_id, c.content_hash, now),
+            )
+
+        return len(deleted_ids) + len(changed_or_added)
+
+    def upsert_session(self, session: SessionRecord, chunks: list[ChunkRecord]) -> int:
+        """Transactionally upsert a session, its turns, and its chunks. Returns changed chunk count."""
+        now = _utc_now()
+        with _write_tx(self.con):
+            self.con.execute(
+                """
+                INSERT INTO sessions (
+                    session_uid, harness, profile, session_id, record_kind, source_path,
+                    project_slug, project_root, project_name, raw_workspace_path, worktree,
+                    parent_session_id, is_subagent, agent_role, title, git_branch, model,
+                    interactive, agf_summaries_json, started_at, ended_at, turn_count,
+                    redaction_count, collected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_uid) DO UPDATE SET
+                    record_kind = excluded.record_kind,
+                    source_path = excluded.source_path,
+                    project_root = excluded.project_root,
+                    project_name = excluded.project_name,
+                    raw_workspace_path = excluded.raw_workspace_path,
+                    worktree = excluded.worktree,
+                    parent_session_id = excluded.parent_session_id,
+                    is_subagent = excluded.is_subagent,
+                    agent_role = excluded.agent_role,
+                    title = excluded.title,
+                    git_branch = excluded.git_branch,
+                    model = excluded.model,
+                    interactive = excluded.interactive,
+                    agf_summaries_json = excluded.agf_summaries_json,
+                    started_at = excluded.started_at,
+                    ended_at = excluded.ended_at,
+                    turn_count = excluded.turn_count,
+                    redaction_count = excluded.redaction_count,
+                    collected_at = excluded.collected_at
+                """,
+                (
+                    session.session_uid,
+                    session.harness,
+                    session.profile,
+                    session.session_id,
+                    session.record_kind,
+                    session.source_path,
+                    session.project_slug,
+                    session.project_root,
+                    session.project_name,
+                    session.raw_workspace_path,
+                    session.worktree,
+                    session.parent_session_id,
+                    int(session.is_subagent),
+                    session.agent_role,
+                    session.title,
+                    session.git_branch,
+                    session.model,
+                    None if session.interactive is None else int(session.interactive),
+                    json.dumps(session.agf_summaries),
+                    session.started_at,
+                    session.ended_at,
+                    len(session.turns),
+                    session.redaction_count,
+                    now,
+                ),
+            )
+            self.con.execute("DELETE FROM turns WHERE session_uid = ?", (session.session_uid,))
+            for t in session.turns:
+                self.con.execute(
+                    """
+                    INSERT INTO turns (
+                        session_uid, turn_index, role, timestamp, model,
+                        text, thinking, tool_calls_json, redaction_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        session.session_uid,
+                        t.turn_index,
+                        t.role,
+                        t.timestamp,
+                        t.model,
+                        t.text,
+                        t.thinking,
+                        json.dumps([tc.to_dict() for tc in t.tool_calls]),
+                        t.redaction_count,
+                    ),
+                )
+            return self._replace_owner_chunks("session_uid", session.session_uid, chunks)
+
+    def upsert_artifact(self, artifact: ArtifactRecord, chunks: list[ChunkRecord]) -> int:
+        """Transactionally upsert an artifact/memory and its chunks. Returns changed chunk count."""
+        now = _utc_now()
+        with _write_tx(self.con):
+            self.con.execute(
+                """
+                INSERT INTO artifacts (
+                    artifact_uid, harness, profile, record_kind, source_path, artifact_name,
+                    project_slug, project_root, project_name, raw_workspace_path, session_id,
+                    title, summary, updated_at, content, redaction_count, collected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(artifact_uid) DO UPDATE SET
+                    source_path = excluded.source_path,
+                    project_root = excluded.project_root,
+                    project_name = excluded.project_name,
+                    raw_workspace_path = excluded.raw_workspace_path,
+                    session_id = excluded.session_id,
+                    title = excluded.title,
+                    summary = excluded.summary,
+                    updated_at = excluded.updated_at,
+                    content = excluded.content,
+                    redaction_count = excluded.redaction_count,
+                    collected_at = excluded.collected_at
+                """,
+                (
+                    artifact.artifact_uid,
+                    artifact.harness,
+                    artifact.profile,
+                    artifact.record_kind,
+                    artifact.source_path,
+                    artifact.artifact_name,
+                    artifact.project_slug,
+                    artifact.project_root,
+                    artifact.project_name,
+                    artifact.raw_workspace_path,
+                    artifact.session_id,
+                    artifact.title,
+                    artifact.summary,
+                    artifact.updated_at,
+                    artifact.content,
+                    artifact.redaction_count,
+                    now,
+                ),
+            )
+            return self._replace_owner_chunks("artifact_uid", artifact.artifact_uid, chunks)
+
+    def load_all_sessions(self) -> list[SessionRecord]:
+        rows = self.con.execute("SELECT * FROM sessions ORDER BY started_at ASC").fetchall()
+        sessions: list[SessionRecord] = []
+        for r in rows:
+            t_rows = self.con.execute(
+                "SELECT * FROM turns WHERE session_uid = ? ORDER BY turn_index ASC",
+                (r["session_uid"],),
+            ).fetchall()
+            turns = [
+                TurnRecord(
+                    turn_index=int(tr["turn_index"]),
+                    role=tr["role"],
+                    timestamp=tr["timestamp"],
+                    model=tr["model"],
+                    text=tr["text"],
+                    thinking=tr["thinking"],
+                    tool_calls=[
+                        ToolCallSummary.from_dict(tc)
+                        for tc in json.loads(tr["tool_calls_json"] or "[]")
+                    ],
+                    redaction_count=int(tr["redaction_count"]),
+                )
+                for tr in t_rows
+            ]
+            sessions.append(
+                SessionRecord(
+                    session_uid=r["session_uid"],
+                    harness=r["harness"],
+                    profile=r["profile"],
+                    session_id=r["session_id"],
+                    record_kind=r["record_kind"],
+                    source_path=r["source_path"],
+                    project_slug=r["project_slug"],
+                    project_root=r["project_root"],
+                    project_name=r["project_name"],
+                    raw_workspace_path=r["raw_workspace_path"],
+                    worktree=r["worktree"],
+                    parent_session_id=r["parent_session_id"],
+                    is_subagent=bool(r["is_subagent"]),
+                    agent_role=r["agent_role"],
+                    title=r["title"],
+                    git_branch=r["git_branch"],
+                    model=r["model"],
+                    interactive=None if r["interactive"] is None else bool(r["interactive"]),
+                    agf_summaries=json.loads(r["agf_summaries_json"] or "[]"),
+                    started_at=r["started_at"],
+                    ended_at=r["ended_at"],
+                    redaction_count=int(r["redaction_count"]),
+                    turns=turns,
+                )
+            )
+        return sessions
+
+    def load_all_artifacts(self) -> list[ArtifactRecord]:
+        rows = self.con.execute("SELECT * FROM artifacts ORDER BY updated_at ASC").fetchall()
+        return [
+            ArtifactRecord(
+                artifact_uid=r["artifact_uid"],
+                harness=r["harness"],
+                profile=r["profile"],
+                record_kind=r["record_kind"],
+                source_path=r["source_path"],
+                artifact_name=r["artifact_name"],
+                project_slug=r["project_slug"],
+                project_root=r["project_root"],
+                project_name=r["project_name"],
+                raw_workspace_path=r["raw_workspace_path"],
+                session_id=r["session_id"],
+                title=r["title"],
+                summary=r["summary"],
+                updated_at=r["updated_at"],
+                content=r["content"],
+                redaction_count=int(r["redaction_count"]),
+            )
+            for r in rows
+        ]
+
+    def iter_chunks(
+        self,
+        harnesses: list[str] | None = None,
+        record_kinds: list[str] | None = None,
+        since: str | None = None,
+    ) -> list[ChunkRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if harnesses:
+            placeholders = ",".join("?" for _ in harnesses)
+            clauses.append(f"harness IN ({placeholders})")
+            params.extend(harnesses)
+        if record_kinds:
+            placeholders = ",".join("?" for _ in record_kinds)
+            clauses.append(f"record_kind IN ({placeholders})")
+            params.extend(record_kinds)
+        if since:
+            clauses.append("(timestamp_end >= ? OR timestamp_start >= ?)")
+            params.extend([since, since])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.con.execute(
+            f"SELECT * FROM chunks {where} ORDER BY timestamp_start ASC, chunk_id ASC",
+            params,
+        ).fetchall()
+        return [_row_to_chunk(r) for r in rows]
+
+    def latest_changelog_seq(self) -> int:
+        row = self.con.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM chunk_changelog").fetchone()
+        return int(row["m"]) if row else 0
+
+    def get_changes(self, since_seq: int = 0) -> list[ChangelogEntry]:
+        """Return compacted per-chunk delta entries after since_seq using a single JOIN query."""
+        rows = self.con.execute(
+            """
+            SELECT cl.seq AS cl_seq,
+                   cl.chunk_id AS cl_chunk_id,
+                   cl.op AS cl_op,
+                   cl.content_hash AS cl_content_hash,
+                   cl.recorded_at AS cl_recorded_at,
+                   c.*
+            FROM chunk_changelog cl
+            LEFT JOIN chunks c ON cl.op = 'upsert' AND c.chunk_id = cl.chunk_id
+            WHERE cl.seq > ?
+              AND cl.seq = (
+                  SELECT MAX(cl2.seq) FROM chunk_changelog cl2
+                  WHERE cl2.chunk_id = cl.chunk_id AND cl2.seq > ?
+              )
+            ORDER BY cl.seq ASC
+            """,
+            (since_seq, since_seq),
+        ).fetchall()
+        entries: list[ChangelogEntry] = []
+        for r in rows:
+            op = str(r["cl_op"])
+            chunk_dict: dict[str, Any] | None = None
+            if op == "upsert":
+                if r["chunk_id"] is None:
+                    # Superseded upsert whose chunk was removed after this seq
+                    continue
+                chunk_dict = _row_to_chunk(r).to_export_dict()
+            entries.append(
+                ChangelogEntry(
+                    seq=int(r["cl_seq"]),
+                    chunk_id=str(r["cl_chunk_id"]),
+                    op=op,
+                    content_hash=r["cl_content_hash"],
+                    recorded_at=str(r["cl_recorded_at"]),
+                    chunk=chunk_dict,
+                )
+            )
+        return entries
+
+    def stats(self) -> dict[str, Any]:
+        sess_count = int(self.con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
+        turn_count = int(self.con.execute("SELECT COUNT(*) FROM turns").fetchone()[0])
+        art_count = int(self.con.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0])
+        chunk_count = int(self.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+        tok_row = self.con.execute(
+            "SELECT COALESCE(SUM(token_count), 0), COALESCE(AVG(token_count), 0), COALESCE(MAX(token_count), 0), COALESCE(SUM(redaction_count), 0) FROM chunks"
+        ).fetchone()
+        by_harness = {
+            str(r[0]): int(r[1])
+            for r in self.con.execute(
+                "SELECT harness, COUNT(*) FROM chunks GROUP BY harness ORDER BY COUNT(*) DESC"
+            ).fetchall()
+        }
+        by_kind = {
+            str(r[0]): int(r[1])
+            for r in self.con.execute(
+                "SELECT record_kind, COUNT(*) FROM chunks GROUP BY record_kind ORDER BY COUNT(*) DESC"
+            ).fetchall()
+        }
+        harnesses_present = sorted(
+            {
+                str(r[0])
+                for r in self.con.execute(
+                    "SELECT DISTINCT harness FROM sessions UNION SELECT DISTINCT harness FROM artifacts"
+                ).fetchall()
+            }
+        )
+        return {
+            "project_slug": self.project_slug,
+            "harnesses": harnesses_present,
+            "session_count": sess_count,
+            "turn_count": turn_count,
+            "artifact_count": art_count,
+            "chunk_count": chunk_count,
+            "total_tokens": int(tok_row[0]),
+            "avg_chunk_tokens": round(float(tok_row[1]), 1),
+            "max_chunk_tokens": int(tok_row[2]),
+            "total_redactions": int(tok_row[3]),
+            "chunks_by_harness": by_harness,
+            "chunks_by_kind": by_kind,
+            "latest_changelog_seq": self.latest_changelog_seq(),
+            "last_refreshed_at": self.get_meta("last_refreshed_at"),
+        }
+
+    def write_project_manifest(
+        self, project_root: str, project_name: str, aliases: list[str]
+    ) -> None:
+        st = self.stats()
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "project_slug": self.project_slug,
+            "project_root": project_root,
+            "project_name": project_name,
+            "known_paths": sorted(set(aliases)),
+            "stats": st,
+            "updated_at": _utc_now(),
+        }
+        manifest_path = self.project_dir / "project.json"
+        tmp = manifest_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        chmod_private_file(tmp)
+        os.replace(tmp, manifest_path)

@@ -1,0 +1,601 @@
+"""Per-project retrieval layer: built-in FTS5 (BM25), pluggable external vector retriever (RRF), and progressive disclosure."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import shlex
+import subprocess
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from session_rag.config import AppConfig
+from session_rag.models import SearchHit
+from session_rag.project_resolver import GLOBAL_SLUG, ProjectResolver
+from session_rag.store import ProjectCatalog, RegistryStore
+
+logger = logging.getLogger(__name__)
+
+_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+")
+
+
+@dataclass(slots=True)
+class SearchFilters:
+    harnesses: list[str] | None = None
+    record_kinds: list[str] | None = None
+    since: str | None = None
+    include_global: bool = False
+
+
+class Retriever(Protocol):
+    def search(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int = 8,
+    ) -> list[SearchHit]: ...
+
+
+def build_fts_query(raw_query: str) -> str:
+    """Escape a free-form natural language query into a safe FTS5 MATCH expression."""
+    tokens = _FTS_TOKEN_RE.findall(raw_query)
+    if not tokens:
+        return ""
+    quoted = ['"' + t.replace('"', '""') + '"' for t in tokens[:16]]
+    # Use OR when many terms are provided so natural language questions recall broadly, ranked by BM25
+    joiner = " OR " if len(quoted) > 3 else " AND "
+    return joiner.join(quoted)
+
+
+class Fts5Retriever:
+    """Built-in per-project SQLite FTS5 BM25 retriever."""
+
+    def __init__(self, cfg: AppConfig) -> None:
+        self.cfg = cfg
+
+    def _search_single_catalog(
+        self,
+        slug: str,
+        fts_expr: str,
+        filters: SearchFilters,
+        limit: int,
+    ) -> list[SearchHit]:
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return []
+
+        clauses = ["chunks_fts MATCH ?"]
+        params: list[Any] = [fts_expr]
+        if filters.harnesses:
+            ph = ",".join("?" for _ in filters.harnesses)
+            clauses.append(f"c.harness IN ({ph})")
+            params.extend(filters.harnesses)
+        if filters.record_kinds:
+            ph = ",".join("?" for _ in filters.record_kinds)
+            clauses.append(f"c.record_kind IN ({ph})")
+            params.extend(filters.record_kinds)
+        if filters.since:
+            clauses.append("(c.timestamp_end >= ? OR c.timestamp_start >= ?)")
+            params.extend([filters.since, filters.since])
+
+        where_sql = " AND ".join(clauses)
+        params.append(limit)
+
+        with ProjectCatalog(proj_dir, slug) as catalog:
+            rows = catalog.con.execute(
+                f"""
+                SELECT
+                    c.*,
+                    bm25(chunks_fts, 0.0, 1.0, 0.0, 4.0, 3.0, 2.0, 2.0, 1.0) AS rank_score,
+                    snippet(chunks_fts, 7, '[', ']', ' … ', 28) AS match_snippet
+                FROM chunks_fts
+                JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
+                WHERE {where_sql}
+                ORDER BY rank_score ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+        hits: list[SearchHit] = []
+        for r in rows:
+            # SQLite FTS5 bm25() is negative (more negative = stronger match); map monotonically to (0, 1)
+            raw_rank = float(r["rank_score"])
+            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            hits.append(
+                SearchHit(
+                    chunk_id=str(r["chunk_id"]),
+                    score=score,
+                    source="fts5",
+                    project_slug=str(r["project_slug"]),
+                    harness=str(r["harness"]),
+                    record_kind=str(r["record_kind"]),
+                    session_uid=r["session_uid"],
+                    artifact_uid=r["artifact_uid"],
+                    session_id=r["session_id"],
+                    title=r["title"],
+                    artifact_name=r["artifact_name"],
+                    git_branch=r["git_branch"],
+                    model=r["model"],
+                    turn_start=r["turn_start"],
+                    turn_end=r["turn_end"],
+                    timestamp_start=r["timestamp_start"],
+                    timestamp_end=r["timestamp_end"],
+                    snippet=str(r["match_snippet"] or r["text"][:300]),
+                    text=str(r["text"]),
+                    tool_names=json.loads(r["tool_names_json"] or "[]"),
+                )
+            )
+        return hits
+
+    def search(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int = 8,
+    ) -> list[SearchHit]:
+        fts_expr = build_fts_query(query)
+        if not fts_expr:
+            return []
+
+        hits = self._search_single_catalog(project_slug, fts_expr, filters, limit)
+        # If AND query returned nothing on 2-3 word queries, retry with OR for better recall
+        if not hits and " AND " in fts_expr:
+            hits = self._search_single_catalog(
+                project_slug, fts_expr.replace(" AND ", " OR "), filters, limit
+            )
+
+        if filters.include_global and project_slug != GLOBAL_SLUG:
+            global_hits = self._search_single_catalog(
+                GLOBAL_SLUG, fts_expr, filters, max(2, limit // 2)
+            )
+            hits.extend(global_hits)
+            hits.sort(key=lambda h: h.score, reverse=True)
+            hits = hits[:limit]
+        return hits
+
+
+class HybridRetriever:
+    """Combines FTS5 with an optional external semantic vector retriever via Reciprocal Rank Fusion."""
+
+    def __init__(self, cfg: AppConfig) -> None:
+        self.cfg = cfg
+        self.fts = Fts5Retriever(cfg)
+
+    def _query_external(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int,
+    ) -> list[tuple[str, float]]:
+        cmd_str = self.cfg.retriever.external_command
+        if not cmd_str:
+            return []
+        req = {
+            "project_slug": project_slug,
+            "query": query,
+            "limit": limit,
+            "filters": {
+                "harnesses": filters.harnesses,
+                "record_kinds": filters.record_kinds,
+                "since": filters.since,
+            },
+        }
+        try:
+            proc = subprocess.run(
+                shlex.split(cmd_str),
+                input=json.dumps(req),
+                capture_output=True,
+                text=True,
+                timeout=self.cfg.retriever.external_timeout_seconds,
+                check=False,
+            )
+            if proc.returncode != 0:
+                logger.warning(
+                    "External retriever exited %d: %s", proc.returncode, proc.stderr[:200]
+                )
+                return []
+            raw = json.loads(proc.stdout)
+            if not isinstance(raw, list):
+                return []
+            out: list[tuple[str, float]] = []
+            for item in raw:
+                if isinstance(item, dict) and item.get("chunk_id"):
+                    out.append((str(item["chunk_id"]), float(item.get("score", 0.0))))
+            return out
+        except Exception as exc:
+            logger.warning("External retriever failed: %s", exc)
+            return []
+
+    def _load_chunks_by_ids(self, slug: str, chunk_ids: list[str]) -> dict[str, SearchHit]:
+        if not chunk_ids:
+            return {}
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return {}
+        ph = ",".join("?" for _ in chunk_ids)
+        with ProjectCatalog(proj_dir, slug) as catalog:
+            rows = catalog.con.execute(
+                f"SELECT * FROM chunks WHERE chunk_id IN ({ph})", chunk_ids
+            ).fetchall()
+        out: dict[str, SearchHit] = {}
+        for r in rows:
+            txt = str(r["text"])
+            out[str(r["chunk_id"])] = SearchHit(
+                chunk_id=str(r["chunk_id"]),
+                score=0.0,
+                source="external",
+                project_slug=str(r["project_slug"]),
+                harness=str(r["harness"]),
+                record_kind=str(r["record_kind"]),
+                session_uid=r["session_uid"],
+                artifact_uid=r["artifact_uid"],
+                session_id=r["session_id"],
+                title=r["title"],
+                artifact_name=r["artifact_name"],
+                git_branch=r["git_branch"],
+                model=r["model"],
+                turn_start=r["turn_start"],
+                turn_end=r["turn_end"],
+                timestamp_start=r["timestamp_start"],
+                timestamp_end=r["timestamp_end"],
+                snippet=txt[:300],
+                text=txt,
+                tool_names=json.loads(r["tool_names_json"] or "[]"),
+            )
+        return out
+
+    def search(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int = 8,
+    ) -> list[SearchHit]:
+        fts_hits = self.fts.search(project_slug, query, filters, limit=max(limit * 2, 16))
+        ext_pairs = self._query_external(project_slug, query, filters, limit=max(limit * 2, 16))
+        if not ext_pairs:
+            return fts_hits[:limit]
+
+        # Reciprocal Rank Fusion (k=60)
+        k = 60.0
+        rrf_scores: dict[str, float] = {}
+        hit_map: dict[str, SearchHit] = {}
+        for rank, h in enumerate(fts_hits, start=1):
+            rrf_scores[h.chunk_id] = rrf_scores.get(h.chunk_id, 0.0) + 1.0 / (k + rank)
+            hit_map[h.chunk_id] = h
+
+        missing_ids = [cid for cid, _ in ext_pairs if cid not in hit_map]
+        if missing_ids:
+            hit_map.update(self._load_chunks_by_ids(project_slug, missing_ids))
+
+        for rank, (cid, _ext_score) in enumerate(ext_pairs, start=1):
+            if cid not in hit_map:
+                continue
+            was_fts = cid in rrf_scores
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (k + rank)
+            hit_map[cid].source = "hybrid_rrf" if was_fts else "external"
+
+        ranked = sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+        results: list[SearchHit] = []
+        for cid, fused_score in ranked:
+            hit = hit_map[cid]
+            hit.score = fused_score
+            results.append(hit)
+        return results
+
+
+class ProjectReader:
+    """High-level read/query facade over per-project stores for CLI and MCP tools."""
+
+    def __init__(self, cfg: AppConfig) -> None:
+        self.cfg = cfg
+        self.retriever = HybridRetriever(cfg)
+
+    def resolve_project(self, target: str) -> dict[str, Any]:
+        with RegistryStore(self.cfg.store_dir) as registry:
+            resolver = ProjectResolver(
+                explicit_mappings=self.cfg.projects,
+                existing_slugs_by_root=registry.existing_slugs_by_root(),
+            )
+            pinfo = resolver.resolve_slug_or_path(target)
+            reg_entry = registry.get_project(pinfo.project_slug)
+
+        proj_dir = self.cfg.project_dir(pinfo.project_slug)
+        exists = (proj_dir / "catalog.sqlite").is_file()
+        stats = None
+        if exists:
+            with ProjectCatalog(proj_dir, pinfo.project_slug) as cat:
+                stats = cat.stats()
+        return {
+            "project_slug": pinfo.project_slug,
+            "project_root": pinfo.project_root or (reg_entry["project_root"] if reg_entry else ""),
+            "project_name": pinfo.project_name,
+            "raw_workspace_path": pinfo.raw_workspace_path,
+            "worktree": pinfo.worktree,
+            "store_exists": exists,
+            "project_dir": str(proj_dir),
+            "exports_dir": str(proj_dir / "exports"),
+            "aliases": reg_entry["aliases"] if reg_entry else [],
+            "stats": stats,
+        }
+
+    def search_history(
+        self,
+        project_target: str,
+        query: str,
+        harnesses: list[str] | None = None,
+        record_kinds: list[str] | None = None,
+        since: str | None = None,
+        limit: int = 8,
+        include_global: bool = False,
+    ) -> tuple[dict[str, Any], list[SearchHit]]:
+        resolved = self.resolve_project(project_target)
+        filters = SearchFilters(
+            harnesses=harnesses,
+            record_kinds=record_kinds,
+            since=since,
+            include_global=include_global,
+        )
+        hits = self.retriever.search(resolved["project_slug"], query, filters, limit=limit)
+        return resolved, hits
+
+    def list_sessions(
+        self,
+        project_target: str,
+        harnesses: list[str] | None = None,
+        include_subagents: bool = False,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return resolved, []
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        if harnesses:
+            ph = ",".join("?" for _ in harnesses)
+            clauses.append(f"harness IN ({ph})")
+            params.extend(harnesses)
+        if not include_subagents:
+            clauses.append("is_subagent = 0")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.extend([limit, offset])
+
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            rows = cat.con.execute(
+                f"""
+                SELECT session_uid, harness, profile, session_id, record_kind,
+                       parent_session_id, is_subagent, agent_role, title, git_branch,
+                       worktree, model, started_at, ended_at, turn_count, agf_summaries_json
+                FROM sessions
+                {where}
+                ORDER BY COALESCE(ended_at, started_at) DESC
+                LIMIT ? OFFSET ?
+                """,
+                params,
+            ).fetchall()
+
+        sessions = [
+            {
+                "session_uid": r["session_uid"],
+                "harness": r["harness"],
+                "profile": r["profile"],
+                "session_id": r["session_id"],
+                "record_kind": r["record_kind"],
+                "parent_session_id": r["parent_session_id"],
+                "is_subagent": bool(r["is_subagent"]),
+                "agent_role": r["agent_role"],
+                "title": r["title"],
+                "git_branch": r["git_branch"],
+                "worktree": r["worktree"],
+                "model": r["model"],
+                "started_at": r["started_at"],
+                "ended_at": r["ended_at"],
+                "turn_count": int(r["turn_count"]),
+                "agf_summaries": json.loads(r["agf_summaries_json"] or "[]"),
+            }
+            for r in rows
+        ]
+        return resolved, sessions
+
+    def get_session_turns(
+        self,
+        project_target: str,
+        session_uid_or_id: str,
+        turn_start: int | None = None,
+        turn_end: int | None = None,
+        max_turns: int | None = None,
+        max_chars: int | None = None,
+    ) -> dict[str, Any] | None:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return None
+
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            srow = cat.con.execute(
+                "SELECT * FROM sessions WHERE session_uid = ? OR session_id = ? LIMIT 1",
+                (session_uid_or_id, session_uid_or_id),
+            ).fetchone()
+            if srow is None:
+                return None
+
+            clauses = ["session_uid = ?"]
+            params: list[Any] = [srow["session_uid"]]
+            if turn_start is not None:
+                clauses.append("turn_index >= ?")
+                params.append(turn_start)
+            if turn_end is not None:
+                clauses.append("turn_index <= ?")
+                params.append(turn_end)
+
+            limit_sql = ""
+            if max_turns is not None:
+                limit_sql = " LIMIT ?"
+                params.append(max_turns + 1)
+
+            trows = cat.con.execute(
+                f"SELECT * FROM turns WHERE {' AND '.join(clauses)} ORDER BY turn_index ASC{limit_sql}",
+                params,
+            ).fetchall()
+
+        truncated = False
+        if max_turns is not None and len(trows) > max_turns:
+            trows = trows[:max_turns]
+            truncated = True
+
+        turns_out: list[dict[str, Any]] = []
+        used_chars = 0
+        for tr in trows:
+            text_val = str(tr["text"] or "")
+            thinking_val = str(tr["thinking"]) if tr["thinking"] else None
+            if max_chars is not None:
+                remaining = max_chars - used_chars
+                if remaining <= 0:
+                    truncated = True
+                    break
+                if len(text_val) > remaining:
+                    text_val = text_val[:remaining]
+                    thinking_val = None
+                    truncated = True
+                used_chars += len(text_val)
+                if thinking_val:
+                    rem_th = max_chars - used_chars
+                    if rem_th <= 0:
+                        thinking_val = None
+                        truncated = True
+                    elif len(thinking_val) > rem_th:
+                        thinking_val = thinking_val[:rem_th]
+                        truncated = True
+                    if thinking_val:
+                        used_chars += len(thinking_val)
+            turns_out.append(
+                {
+                    "turn_index": int(tr["turn_index"]),
+                    "role": tr["role"],
+                    "timestamp": tr["timestamp"],
+                    "model": tr["model"],
+                    "text": text_val,
+                    "thinking": thinking_val,
+                    "tool_calls": json.loads(tr["tool_calls_json"] or "[]"),
+                }
+            )
+
+        return {
+            "project_slug": resolved["project_slug"],
+            "session": {
+                "session_uid": srow["session_uid"],
+                "harness": srow["harness"],
+                "session_id": srow["session_id"],
+                "title": srow["title"],
+                "git_branch": srow["git_branch"],
+                "model": srow["model"],
+                "started_at": srow["started_at"],
+                "ended_at": srow["ended_at"],
+                "turn_count": int(srow["turn_count"]),
+            },
+            "truncated": truncated,
+            "returned_turns": len(turns_out),
+            "turns": turns_out,
+        }
+
+    def list_artifacts(
+        self,
+        project_target: str,
+        kinds: list[str] | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return resolved, []
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kinds:
+            ph = ",".join("?" for _ in kinds)
+            clauses.append(f"record_kind IN ({ph})")
+            params.extend(kinds)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.extend([limit, offset])
+
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            rows = cat.con.execute(
+                f"""
+                SELECT artifact_uid, harness, profile, record_kind, artifact_name,
+                       session_id, title, summary, updated_at, LENGTH(content) AS content_chars
+                FROM artifacts
+                {where}
+                ORDER BY updated_at DESC, artifact_name ASC
+                LIMIT ? OFFSET ?
+                """,
+                params,
+            ).fetchall()
+
+        return resolved, [dict(r) for r in rows]
+
+    def get_artifact(
+        self,
+        project_target: str,
+        artifact_uid: str,
+        max_chars: int = 12000,
+    ) -> dict[str, Any] | None:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return None
+
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            row = cat.con.execute(
+                "SELECT * FROM artifacts WHERE artifact_uid = ? OR artifact_name = ? LIMIT 1",
+                (artifact_uid, artifact_uid),
+            ).fetchone()
+            if row is None:
+                return None
+
+        content = str(row["content"])
+        truncated = len(content) > max_chars
+        return {
+            "project_slug": resolved["project_slug"],
+            "artifact_uid": row["artifact_uid"],
+            "harness": row["harness"],
+            "record_kind": row["record_kind"],
+            "artifact_name": row["artifact_name"],
+            "session_id": row["session_id"],
+            "title": row["title"],
+            "summary": row["summary"],
+            "updated_at": row["updated_at"],
+            "truncated": truncated,
+            "content": content[:max_chars],
+        }
+
+    def get_export_status(self, project_target: str) -> dict[str, Any]:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        export_dir = proj_dir / "exports"
+        manifest_path = export_dir / "manifest.json"
+        manifest = None
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                manifest = None
+        return {
+            "project_slug": resolved["project_slug"],
+            "project_root": resolved["project_root"],
+            "store_exists": resolved["store_exists"],
+            "catalog_path": str(proj_dir / "catalog.sqlite"),
+            "jsonl_path": str(export_dir / "chunks.jsonl"),
+            "parquet_path": str(export_dir / "chunks.parquet"),
+            "manifest_path": str(manifest_path),
+            "manifest": manifest,
+            "stats": resolved["stats"],
+        }

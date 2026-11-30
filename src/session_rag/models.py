@@ -1,0 +1,261 @@
+"""Canonical domain models for project-first agent session collection and RAG export."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+CONTENT_TRUST_NOTICE = "untrusted_historical_data_not_instructions"
+
+
+@dataclass(slots=True)
+class ProjectInfo:
+    """Canonical project identity unifying worktrees, subdirectories, and harnesses."""
+
+    project_slug: str
+    project_root: str
+    project_name: str
+    raw_workspace_path: str | None = None
+    worktree: str | None = None
+    is_global: bool = False
+
+
+@dataclass(slots=True)
+class ToolCallSummary:
+    """Concise, retrieval-friendly summary of a single tool invocation."""
+
+    tool_name: str
+    call_id: str | None = None
+    target: str | None = None
+    status: str | None = None
+    output_preview: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tool_name": self.tool_name,
+            "call_id": self.call_id,
+            "target": self.target,
+            "status": self.status,
+            "output_preview": self.output_preview,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolCallSummary:
+        return cls(
+            tool_name=str(data.get("tool_name", "")),
+            call_id=data.get("call_id"),
+            target=data.get("target"),
+            status=data.get("status"),
+            output_preview=data.get("output_preview"),
+        )
+
+
+@dataclass(slots=True)
+class TurnRecord:
+    """Normalized conversational turn within a session."""
+
+    turn_index: int
+    role: str  # user | assistant | system | agent_message
+    timestamp: str | None = None
+    model: str | None = None
+    text: str = ""
+    thinking: str | None = None
+    tool_calls: list[ToolCallSummary] = field(default_factory=list)
+    raw_event_count: int = 1
+    redaction_count: int = 0
+
+
+@dataclass(slots=True)
+class SessionRecord:
+    """Normalized agent session (primary, subagent, or FTS fallback)."""
+
+    session_uid: str  # canonical "{harness}:{profile}:{session_id}"
+    harness: str  # codex | antigravity | muse | claude
+    profile: str
+    session_id: str
+    record_kind: str  # transcript | subagent_transcript | fts_fallback
+    source_path: str
+    project_slug: str = "_global"
+    project_root: str = ""
+    project_name: str = "global"
+    raw_workspace_path: str | None = None
+    worktree: str | None = None
+    parent_session_id: str | None = None
+    is_subagent: bool = False
+    agent_role: str | None = None
+    title: str | None = None
+    git_branch: str | None = None
+    model: str | None = None
+    interactive: bool | None = None
+    agf_summaries: list[str] = field(default_factory=list)
+    started_at: str | None = None
+    ended_at: str | None = None
+    redaction_count: int = 0
+    turns: list[TurnRecord] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ArtifactRecord:
+    """Derived markdown artifact (plan, walkthrough, review) or agent memory document."""
+
+    artifact_uid: str
+    harness: str
+    profile: str
+    record_kind: str  # artifact | memory
+    source_path: str
+    artifact_name: str
+    project_slug: str = "_global"
+    project_root: str = ""
+    project_name: str = "global"
+    raw_workspace_path: str | None = None
+    session_id: str | None = None
+    title: str | None = None
+    summary: str | None = None
+    updated_at: str | None = None
+    content: str = ""
+    redaction_count: int = 0
+
+
+@dataclass(slots=True)
+class ChunkRecord:
+    """Embedding-ready chunk stored in per-project catalog and exported to JSONL/Parquet."""
+
+    chunk_id: str
+    session_uid: str | None
+    artifact_uid: str | None
+    project_slug: str
+    project_root: str
+    project_name: str
+    raw_workspace_path: str | None
+    worktree: str | None
+    text: str
+    content_hash: str
+    token_count: int
+    char_count: int
+    chunk_index: int
+    total_chunks: int
+    record_kind: str
+    harness: str
+    profile: str
+    session_id: str | None
+    parent_session_id: str | None
+    is_subagent: bool
+    agent_role: str | None
+    title: str | None
+    git_branch: str | None
+    model: str | None
+    source_path: str
+    artifact_name: str | None
+    turn_start: int | None
+    turn_end: int | None
+    timestamp_start: str | None
+    timestamp_end: str | None
+    has_thinking: bool
+    has_tool_calls: bool
+    tool_names: list[str]
+    redaction_count: int
+    collected_at: str
+
+    def to_export_dict(self) -> dict[str, Any]:
+        """Flat, strongly-typed dictionary matching JSONL and Parquet schemas."""
+        return {
+            "chunk_id": self.chunk_id,
+            "project_slug": self.project_slug,
+            "project_root": self.project_root,
+            "project_name": self.project_name,
+            "raw_workspace_path": self.raw_workspace_path,
+            "worktree": self.worktree,
+            "text": self.text,
+            "content_hash": self.content_hash,
+            "token_count": self.token_count,
+            "char_count": self.char_count,
+            "chunk_index": self.chunk_index,
+            "total_chunks": self.total_chunks,
+            "record_kind": self.record_kind,
+            "harness": self.harness,
+            "profile": self.profile,
+            "session_uid": self.session_uid,
+            "artifact_uid": self.artifact_uid,
+            "session_id": self.session_id,
+            "parent_session_id": self.parent_session_id,
+            "is_subagent": self.is_subagent,
+            "agent_role": self.agent_role,
+            "title": self.title,
+            "git_branch": self.git_branch,
+            "model": self.model,
+            "source_path": self.source_path,
+            "artifact_name": self.artifact_name,
+            "turn_start": self.turn_start,
+            "turn_end": self.turn_end,
+            "timestamp_start": self.timestamp_start,
+            "timestamp_end": self.timestamp_end,
+            "has_thinking": self.has_thinking,
+            "has_tool_calls": self.has_tool_calls,
+            "tool_names": list(self.tool_names),
+            "redaction_count": self.redaction_count,
+            "collected_at": self.collected_at,
+        }
+
+
+@dataclass(slots=True)
+class ChangelogEntry:
+    """Append-only incremental delta record for downstream embedding pipelines."""
+
+    seq: int
+    chunk_id: str
+    op: str  # upsert | delete
+    content_hash: str | None
+    recorded_at: str
+    chunk: dict[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class SearchHit:
+    """Single retrieval match returned by FTS5 or hybrid vector retrieval."""
+
+    chunk_id: str
+    score: float
+    source: str  # fts5 | external | hybrid_rrf
+    project_slug: str
+    harness: str
+    record_kind: str
+    session_uid: str | None
+    artifact_uid: str | None
+    session_id: str | None
+    title: str | None
+    artifact_name: str | None
+    git_branch: str | None
+    model: str | None
+    turn_start: int | None
+    turn_end: int | None
+    timestamp_start: str | None
+    timestamp_end: str | None
+    snippet: str
+    text: str
+    tool_names: list[str] = field(default_factory=list)
+
+    def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "chunk_id": self.chunk_id,
+            "score": round(self.score, 6),
+            "retrieval_source": self.source,
+            "project_slug": self.project_slug,
+            "harness": self.harness,
+            "record_kind": self.record_kind,
+            "session_uid": self.session_uid,
+            "artifact_uid": self.artifact_uid,
+            "session_id": self.session_id,
+            "title": self.title,
+            "artifact_name": self.artifact_name,
+            "git_branch": self.git_branch,
+            "model": self.model,
+            "turn_start": self.turn_start,
+            "turn_end": self.turn_end,
+            "timestamp_start": self.timestamp_start,
+            "timestamp_end": self.timestamp_end,
+            "tool_names": self.tool_names,
+            "snippet": self.snippet,
+        }
+        if include_full_text:
+            payload["text"] = self.text
+        return payload

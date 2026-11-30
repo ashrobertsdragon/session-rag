@@ -1,0 +1,87 @@
+# session-rag configuration template
+# Default location: ~/.config/session-rag/config.toml (respects $XDG_CONFIG_HOME)
+
+# Root directory for registry.sqlite and per-project stores:
+#   <store_dir>/projects/<project_slug>/{project.json, catalog.sqlite, exports/}
+# Defaults to $XDG_DATA_HOME/session-rag (or ~/.local/share/session-rag).
+# store_dir = "~/.local/share/session-rag"
+
+[harnesses]
+codex = true
+antigravity = true
+muse = true
+claude = true
+
+[harnesses.codex_roots]
+default = "~/.codex"
+# calvin = "~/.profiles/calvin/.codex"
+
+[harnesses.antigravity_roots]
+default = "~/.gemini/antigravity-cli"
+
+[harnesses.muse_roots]
+default = "~/.local/share/muse"
+
+[harnesses.claude_roots]
+# When omitted, auto-discovers ~/.claude and ~/.profiles/*/.claude.
+# default = "~/.claude"
+# meredith = "~/.profiles/meredith/.claude"
+
+[collection]
+include_subagents = true
+include_artifacts = true
+include_memories = true
+include_codex_archives = true
+include_antigravity_fts_fallback = true
+exclude_empty_sessions = true
+
+[agf]
+enabled = true
+# Defaults to ./agf if present, otherwise `agf` on PATH.
+# binary = "./agf"
+timeout_seconds = 30
+
+[content]
+include_thinking = true
+include_tool_summaries = true
+max_tool_arg_chars = 200
+max_tool_output_chars = 300
+max_thinking_chars = 4000
+
+[chunking]
+target_tokens = 1800
+max_tokens = 2000
+min_tokens = 200
+overlap_tokens = 150
+
+[filters]
+# Optional glob/prefix/slug filters. Empty include_projects means allow all.
+include_projects = []
+exclude_projects = []
+
+[redaction]
+enabled = true
+# Additional regex patterns to redact as [REDACTED:CUSTOM]
+extra_patterns = []
+
+[mcp]
+auto_refresh = true
+refresh_cooldown_seconds = 10
+
+[hooks]
+# Optional command executed after a project sync produces changed chunks.
+# Supported placeholders: {project_slug}, {project_dir}, {export_dir}, {changed_chunks}
+# post_sync_command = ""
+
+[retriever]
+# Optional external semantic vector retriever command receiving JSON on stdin:
+#   {"project_slug": "...", "query": "...", "limit": 8, "filters": {...}}
+# and returning JSON list of {"chunk_id": "...", "score": 0.92} on stdout for RRF fusion.
+# external_command = ""
+
+# Explicit project groupings and path/glob aliases (always take precedence):
+# [projects.prosepal-monorepo]
+# root = "/home/ashlynn/projects/ProsePal/monorepo"
+# name = "ProsePal Monorepo"
+# aliases = ["/home/ashlynn/ChatGPT/Lorebinders"]
+# globs = ["/tmp/prosepal-*"]

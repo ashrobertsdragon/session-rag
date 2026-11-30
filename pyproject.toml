@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "session-rag"
+version = "0.1.0"
+description = "Project-first AI agent session collector, per-project SQLite/FTS5 store, MCP server, and RAG embedding exporter."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.6",
+    "pyarrow>=18.0",
+    "tiktoken>=0.8",
+    "zstandard>=0.23",
+]
+
+[project.scripts]
+session-rag = "session_rag.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.9",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/session_rag"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
