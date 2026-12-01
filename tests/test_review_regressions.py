@@ -401,3 +401,48 @@ def test_mtime_bump_with_same_hash_updates_watermark_and_avoids_rehash(synthetic
             row = reg.get_source_state(str(f))
             assert row is not None
             assert int(row["mtime_ns"]) == f.stat().st_mtime_ns
+
+
+def test_detached_ingest_hook_places_root_flags_before_subcommand(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    from session_rag.cli import build_parser
+
+    spawned: list[list[str]] = []
+
+    def fake_popen(cmd, **kwargs):
+        spawned.append(list(cmd))
+
+        class _DummyProc:
+            pid = 12345
+
+        return _DummyProc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    cfg = AppConfig(store_dir=tmp_path / "store", config_path=tmp_path / "from_cfg.toml")
+    res = run_ingest_hook(
+        cfg=cfg,
+        harness="codex",
+        raw_stdin=json.dumps({"cwd": str(tmp_path / "repo")}),
+        foreground=False,
+        config_path="/tmp/c.toml",
+    )
+    assert res is None
+    assert len(spawned) == 1
+    cmd = spawned[0]
+    sub_idx = cmd.index("ingest-hook")
+    assert cmd.index("--store-dir") < sub_idx
+    assert cmd.index("--config") < sub_idx
+    assert cmd[cmd.index("--config") + 1] == "/tmp/c.toml"
+
+    parsed = build_parser().parse_args(cmd[3:])
+    assert parsed.command == "ingest-hook"
+    assert parsed.harness == "codex"
+    assert parsed.foreground is True
+    assert parsed.config == "/tmp/c.toml"
+    assert parsed.store_dir == str(tmp_path / "store")
+

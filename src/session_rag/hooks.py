@@ -69,19 +69,24 @@ def run_ingest_hook(
     cwd, transcript_path = extract_hook_context(payload, cwd_override, transcript_override)
 
     if not foreground:
+        effective_config = config_path or (str(cfg.config_path) if cfg.config_path else None)
         cmd = [
             sys.executable,
             "-m",
             "session_rag.cli",
-            "ingest-hook",
-            "--harness",
-            harness,
-            "--foreground",
             "--store-dir",
             str(cfg.store_dir),
         ]
-        if config_path:
-            cmd.extend(["--config", config_path])
+        if effective_config:
+            cmd.extend(["--config", effective_config])
+        cmd.extend(
+            [
+                "ingest-hook",
+                "--harness",
+                harness,
+                "--foreground",
+            ]
+        )
         if cwd:
             cmd.extend(["--cwd", cwd])
         if transcript_path:
