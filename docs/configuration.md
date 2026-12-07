@@ -136,7 +136,7 @@ Controls on-read auto-refresh behavior in `session-rag mcp`.
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `auto_refresh` | bool | `true` | Refresh the queried project's store on read when stale (bypassed by `--no-auto-refresh`). |
-| `refresh_cooldown_seconds` | int | `10` | Minimum seconds between on-demand refreshes of the same project. |
+| `refresh_cooldown_seconds` | int | `60` | Minimum seconds between on-demand refreshes of the same project. |
 
 ## `[hooks]`
 

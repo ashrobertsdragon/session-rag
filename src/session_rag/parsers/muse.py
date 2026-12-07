@@ -314,6 +314,14 @@ def parse_muse_session(
     if collection_cfg.exclude_empty_sessions and not turns:
         return None
 
+    if started_at is None and ended_at is None:
+        try:
+            mtime_iso = parse_timestamp(source.path.stat().st_mtime)
+        except OSError:
+            mtime_iso = None
+        started_at = mtime_iso
+        ended_at = mtime_iso
+
     if not title:
         for t in turns:
             if t.role == "user" and t.text.strip():

@@ -217,6 +217,13 @@ class SearchFilters:
     record_kinds: list[str] | None = None
     since: str | None = None
     include_global: bool = False
+    include_subagents: bool = False
+
+    def excludes_subagents(self) -> bool:
+        """Return True when subagent_transcript chunks should be excluded."""
+        if self.include_subagents:
+            return False
+        return not (self.record_kinds and "subagent_transcript" in self.record_kinds)
 
 
 @dataclass(slots=True)

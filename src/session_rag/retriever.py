@@ -9,6 +9,7 @@ import shlex
 import subprocess
 from typing import Any, Protocol
 
+from session_rag.chunking import extract_body_snippet
 from session_rag.config import VALID_RETRIEVER_MODES, AppConfig
 from session_rag.embedding_sync import read_project_embedding_status
 from session_rag.embeddings import EmbeddingError, EmbeddingProvider, create_embedder
@@ -55,6 +56,7 @@ class Fts5Retriever:
         fts_expr: str,
         filters: SearchFilters,
         limit: int,
+        raw_query: str = "",
     ) -> list[SearchHit]:
         proj_dir = self.cfg.project_dir(slug)
         if not (proj_dir / "catalog.sqlite").is_file():
@@ -70,6 +72,8 @@ class Fts5Retriever:
             ph = ",".join("?" for _ in filters.record_kinds)
             clauses.append(f"c.record_kind IN ({ph})")
             params.extend(filters.record_kinds)
+        if filters.excludes_subagents():
+            clauses.append("c.record_kind != 'subagent_transcript'")
         if filters.since:
             clauses.append("(c.timestamp_end >= ? OR c.timestamp_start >= ?)")
             params.extend([filters.since, filters.since])
@@ -117,7 +121,9 @@ class Fts5Retriever:
                     turn_end=r["turn_end"],
                     timestamp_start=r["timestamp_start"],
                     timestamp_end=r["timestamp_end"],
-                    snippet=str(r["match_snippet"] or r["text"][:300]),
+                    snippet=str(
+                        r["match_snippet"] or extract_body_snippet(str(r["text"]), query=raw_query)
+                    ),
                     text=str(r["text"]),
                     tool_names=json.loads(r["tool_names_json"] or "[]"),
                 )
@@ -135,16 +141,20 @@ class Fts5Retriever:
         if not fts_expr:
             return []
 
-        hits = self._search_single_catalog(project_slug, fts_expr, filters, limit)
+        hits = self._search_single_catalog(project_slug, fts_expr, filters, limit, raw_query=query)
         # If AND query returned nothing on 2-3 word queries, retry with OR for better recall
         if not hits and " AND " in fts_expr:
             hits = self._search_single_catalog(
-                project_slug, fts_expr.replace(" AND ", " OR "), filters, limit
+                project_slug,
+                fts_expr.replace(" AND ", " OR "),
+                filters,
+                limit,
+                raw_query=query,
             )
 
         if filters.include_global and project_slug != GLOBAL_SLUG:
             global_hits = self._search_single_catalog(
-                GLOBAL_SLUG, fts_expr, filters, max(2, limit // 2)
+                GLOBAL_SLUG, fts_expr, filters, max(2, limit // 2), raw_query=query
             )
             hits.extend(global_hits)
             hits.sort(key=lambda h: h.score, reverse=True)
@@ -226,6 +236,7 @@ class HybridRetriever:
                 "harnesses": filters.harnesses,
                 "record_kinds": filters.record_kinds,
                 "since": filters.since,
+                "include_subagents": filters.include_subagents,
             },
         }
         try:
@@ -259,6 +270,7 @@ class HybridRetriever:
         pairs: list[tuple[str, str]],
         *,
         default_source: str = "external",
+        query: str = "",
     ) -> dict[str, SearchHit]:
         if not pairs:
             return {}
@@ -298,14 +310,16 @@ class HybridRetriever:
                     turn_end=r["turn_end"],
                     timestamp_start=r["timestamp_start"],
                     timestamp_end=r["timestamp_end"],
-                    snippet=txt[:300],
+                    snippet=extract_body_snippet(txt, query=query),
                     text=txt,
                     tool_names=json.loads(r["tool_names_json"] or "[]"),
                 )
         return out
 
-    def _load_chunks_by_ids(self, slug: str, chunk_ids: list[str]) -> dict[str, SearchHit]:
-        return self._load_chunks_by_pairs([(slug, cid) for cid in chunk_ids])
+    def _load_chunks_by_ids(
+        self, slug: str, chunk_ids: list[str], *, query: str = ""
+    ) -> dict[str, SearchHit]:
+        return self._load_chunks_by_pairs([(slug, cid) for cid in chunk_ids], query=query)
 
     def search(
         self,
@@ -339,11 +353,14 @@ class HybridRetriever:
                 hit_map = self._load_chunks_by_pairs(
                     [(slug, cid) for cid, slug, _ in qdrant_triples],
                     default_source="qdrant",
+                    query=query,
                 )
                 results: list[SearchHit] = []
                 for cid, _slug, score in qdrant_triples:
                     hit = hit_map.get(cid)
                     if hit is None:
+                        continue
+                    if filters.excludes_subagents() and hit.record_kind == "subagent_transcript":
                         continue
                     hit.score = score
                     hit.source = "qdrant"
@@ -354,11 +371,14 @@ class HybridRetriever:
                 hit_map = self._load_chunks_by_pairs(
                     [(project_slug, cid) for cid, _ in ext_pairs],
                     default_source="external",
+                    query=query,
                 )
                 results = []
                 for cid, score in ext_pairs:
                     hit = hit_map.get(cid)
                     if hit is None:
+                        continue
+                    if filters.excludes_subagents() and hit.record_kind == "subagent_transcript":
                         continue
                     hit.score = score
                     hit.source = "external"
@@ -393,7 +413,12 @@ class HybridRetriever:
             if cid not in hit_map:
                 missing_pairs.append((project_slug, cid))
         if missing_pairs:
-            hit_map.update(self._load_chunks_by_pairs(missing_pairs, default_source="qdrant"))
+            loaded = self._load_chunks_by_pairs(missing_pairs, default_source="qdrant", query=query)
+            if filters.excludes_subagents():
+                loaded = {
+                    cid: h for cid, h in loaded.items() if h.record_kind != "subagent_transcript"
+                }
+            hit_map.update(loaded)
 
         for rank, (cid, _slug, _vec_score) in enumerate(qdrant_triples, start=1):
             if cid not in hit_map:
@@ -464,6 +489,7 @@ class ProjectReader:
         since: str | None = None,
         limit: int = 8,
         include_global: bool = False,
+        include_subagents: bool = False,
         mode: str | None = None,
     ) -> tuple[dict[str, Any], list[SearchHit]]:
         resolved = self.resolve_project(project_target)
@@ -472,6 +498,7 @@ class ProjectReader:
             record_kinds=record_kinds,
             since=since,
             include_global=include_global,
+            include_subagents=include_subagents,
         )
         hits = self.retriever.search(
             resolved["project_slug"], query, filters, limit=limit, mode=mode
@@ -483,6 +510,7 @@ class ProjectReader:
         project_target: str,
         harnesses: list[str] | None = None,
         include_subagents: bool = False,
+        include_summaries: bool = False,
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -516,27 +544,30 @@ class ProjectReader:
                 params,
             ).fetchall()
 
-        sessions = [
-            {
-                "session_uid": r["session_uid"],
-                "harness": r["harness"],
-                "profile": r["profile"],
-                "session_id": r["session_id"],
-                "record_kind": r["record_kind"],
-                "parent_session_id": r["parent_session_id"],
-                "is_subagent": bool(r["is_subagent"]),
-                "agent_role": r["agent_role"],
-                "title": r["title"],
-                "git_branch": r["git_branch"],
-                "worktree": r["worktree"],
-                "model": r["model"],
-                "started_at": r["started_at"],
-                "ended_at": r["ended_at"],
-                "turn_count": int(r["turn_count"]),
-                "agf_summaries": json.loads(r["agf_summaries_json"] or "[]"),
-            }
-            for r in rows
-        ]
+        sessions: list[dict[str, Any]] = []
+        for r in rows:
+            raw_summaries = json.loads(r["agf_summaries_json"] or "[]")
+            sessions.append(
+                {
+                    "session_uid": r["session_uid"],
+                    "harness": r["harness"],
+                    "profile": r["profile"],
+                    "session_id": r["session_id"],
+                    "record_kind": r["record_kind"],
+                    "parent_session_id": r["parent_session_id"],
+                    "is_subagent": bool(r["is_subagent"]),
+                    "agent_role": r["agent_role"],
+                    "title": r["title"],
+                    "git_branch": r["git_branch"],
+                    "worktree": r["worktree"],
+                    "model": r["model"],
+                    "started_at": r["started_at"],
+                    "ended_at": r["ended_at"],
+                    "turn_count": int(r["turn_count"]),
+                    "agf_summary_count": len(raw_summaries),
+                    "agf_summaries": raw_summaries if include_summaries else [],
+                }
+            )
         return resolved, sessions
 
     def get_session_turns(
@@ -644,6 +675,7 @@ class ProjectReader:
         self,
         project_target: str,
         kinds: list[str] | None = None,
+        include_full_summary: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -674,7 +706,26 @@ class ProjectReader:
                 params,
             ).fetchall()
 
-        return resolved, [dict(r) for r in rows]
+        max_summary_chars = 200
+        artifacts: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            raw_summary = item.get("summary")
+            if (
+                isinstance(raw_summary, str)
+                and not include_full_summary
+                and len(raw_summary) > max_summary_chars
+            ):
+                cut = max_summary_chars
+                ws = raw_summary.rfind(" ", max_summary_chars // 2, cut)
+                if ws != -1:
+                    cut = ws
+                item["summary"] = raw_summary[:cut].rstrip() + "…"
+                item["summary_truncated"] = True
+            else:
+                item["summary_truncated"] = False
+            artifacts.append(item)
+        return resolved, artifacts
 
     def get_artifact(
         self,

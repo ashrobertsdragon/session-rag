@@ -196,7 +196,9 @@ Every MCP tool is annotated with `readOnlyHint=True`, `destructiveHint=False`, `
 }
 ```
 
-When `mcp.auto_refresh = true` (and `--no-auto-refresh` is not passed), all query/inspection tools except `resolve_project` trigger `refresh_project_if_stale(target)` subject to `mcp.refresh_cooldown_seconds`.
+When `mcp.auto_refresh = true` (and `--no-auto-refresh` is not passed), search and listing tools (`search_project_history`, `list_project_sessions`, `list_project_artifacts`, `get_project_export_status`) trigger `refresh_project_if_stale(target)` subject to `mcp.refresh_cooldown_seconds` (default `60`s). ID-based point lookups (`get_artifact`, `get_session_turns`) read directly from SQLite without refreshing on a cache hit, and retry once after a stale refresh only on a cache miss.
+
+All constrained parameters (`mode`, `harnesses`, `record_kinds`, `kinds`) expose JSON Schema `enum`s and descriptions and raise `ToolError` listing valid values on mismatch.
 
 ### Tools
 
@@ -206,36 +208,39 @@ Resolve any directory, subdirectory, or Git worktree path to its canonical proje
 - **Returns**: `project_slug`, `project_root`, `project_name`, `raw_workspace_path`, `worktree`, `store_exists`, `project_dir`, `exports_dir`, `aliases`, `stats`.
 
 #### 2. `search_project_history`
-Search unified multi-harness memory and session history (FTS5 BM25 + optional external RRF).
+Search unified multi-harness memory and session history (FTS5 BM25 + optional Qdrant/external RRF).
+- **Subagent default (recall note)**: `subagent_transcript` chunks are excluded by default (`include_subagents=False`). Precedence: `include_subagents=False` + `record_kinds=None` excludes subagents; `include_subagents=False` + `"subagent_transcript"` explicitly in `record_kinds` includes them; `include_subagents=True` includes them.
 - **Parameters**:
   - `query: str` *(required)*
   - `project_path: str | None = None`
-  - `harnesses: list[str] | None = None`
-  - `record_kinds: list[str] | None = None`
-  - `since: str | None = None`
+  - `harnesses: list[Literal["codex", "antigravity", "muse", "claude"]] | None = None`
+  - `record_kinds: list[Literal["transcript", "subagent_transcript", "fts_fallback", "artifact", "memory"]] | None = None`
+  - `since: str | None = None` *(ISO-8601 UTC timestamp)*
   - `limit: int = 8` *(clamped to `1..25`)*
   - `include_global: bool = False`
+  - `include_subagents: bool = False`
   - `include_full_text: bool = False`
-  - `mode: str | None = None` *(optional override: `"hybrid"`, `"fts5"`, or `"vector"`)*
+  - `mode: Literal["hybrid", "fts5", "vector"] | None = None`
 - **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`.
 
 #### 3. `list_project_sessions`
 List chronological sessions across all harnesses (most recent first).
 - **Parameters**:
   - `project_path: str | None = None`
-  - `harnesses: list[str] | None = None`
+  - `harnesses: list[Literal["codex", "antigravity", "muse", "claude"]] | None = None`
   - `include_subagents: bool = False`
+  - `include_summaries: bool = False` *(default `False` returns `agf_summaries: []` plus `agf_summary_count` to keep payloads compact)*
   - `limit: int = 20` *(clamped to `1..100`)*
   - `offset: int = 0`
 - **Returns**: `project_slug`, `project_root`, `session_count`, `sessions`.
 
 #### 4. `get_session_turns`
-Progressive-disclosure drill-down for a bounded turn range in one session.
+Progressive-disclosure drill-down for a bounded range of **0-indexed** turns in one session (`turn_index: 0` is the opening prompt, matching `### Turn 0` in chunk text and `turn_start`/`turn_end` on search hits).
 - **Parameters**:
   - `session_uid: str` *(required; accepts `session_uid` or `session_id`)*
   - `project_path: str | None = None`
-  - `turn_start: int | None = None`
-  - `turn_end: int | None = None`
+  - `turn_start: int | None = None` *(0-indexed inclusive start turn)*
+  - `turn_end: int | None = None` *(0-indexed inclusive end turn)*
   - `max_turns: int = 20` *(clamped to `1..50`)*
   - `max_chars: int = 24000` *(clamped to `1000..100000`)*
 - **Returns**: `found`, `project_slug`, `session`, `truncated`, `returned_turns`, `turns` (or `{"found": false, "session_uid": ...}`).
@@ -244,7 +249,8 @@ Progressive-disclosure drill-down for a bounded turn range in one session.
 List derived plans, walkthroughs, reviews, and memories across all harnesses.
 - **Parameters**:
   - `project_path: str | None = None`
-  - `kinds: list[str] | None = None` *(e.g. `["artifact", "memory"]`)*
+  - `kinds: list[Literal["artifact", "memory"]] | None = None`
+  - `include_full_summary: bool = False` *(default `False` truncates `summary` at 200 chars and sets `summary_truncated: true`)*
   - `limit: int = 50` *(clamped to `1..200`)*
   - `offset: int = 0`
 - **Returns**: `project_slug`, `project_root`, `artifact_count`, `artifacts`.

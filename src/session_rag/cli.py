@@ -169,6 +169,7 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         since=args.since,
         limit=args.limit,
         include_global=args.include_global,
+        include_subagents=args.include_subagents,
         mode=args.mode,
     )
     if args.format == "json":
@@ -208,6 +209,7 @@ def _cmd_timeline(args: argparse.Namespace, cfg: AppConfig) -> int:
         project_target=args.project,
         harnesses=_parse_csv(args.harness),
         include_subagents=args.include_subagents,
+        include_summaries=args.include_summaries,
         limit=args.limit,
         offset=args.offset,
     )
@@ -230,6 +232,7 @@ def _cmd_artifacts(args: argparse.Namespace, cfg: AppConfig) -> int:
     resolved, artifacts = reader.list_artifacts(
         project_target=args.project,
         kinds=_parse_csv(args.kind),
+        include_full_summary=args.full_summary,
     )
     if args.json:
         print(json.dumps({"project": resolved, "artifacts": artifacts}, indent=2))
@@ -662,6 +665,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_q.add_argument("--since", default=None, help="ISO timestamp filter")
     p_q.add_argument("--limit", type=int, default=5)
     p_q.add_argument("--include-global", action="store_true")
+    p_q.add_argument(
+        "--include-subagents",
+        action="store_true",
+        help="Include subagent_transcript chunks (excluded by default)",
+    )
     p_q.add_argument("--full-text", action="store_true")
     p_q.add_argument(
         "--mode",
@@ -678,6 +686,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tl.add_argument("--project", default=".", help="Project path or slug")
     p_tl.add_argument("--harness", default=None)
     p_tl.add_argument("--include-subagents", action="store_true")
+    p_tl.add_argument(
+        "--include-summaries",
+        action="store_true",
+        help="Include full agf_summaries arrays in JSON output",
+    )
     p_tl.add_argument("--limit", type=int, default=20)
     p_tl.add_argument("--offset", type=int, default=0)
     p_tl.add_argument("--json", action="store_true")
@@ -686,6 +699,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_art = sub.add_parser("artifacts", help="List plans, walkthroughs, and memories for a project")
     p_art.add_argument("--project", default=".", help="Project path or slug")
     p_art.add_argument("--kind", default=None, help="Comma-separated kinds: artifact,memory")
+    p_art.add_argument(
+        "--full-summary",
+        action="store_true",
+        help="Return untruncated artifact summaries in JSON output",
+    )
     p_art.add_argument("--json", action="store_true")
 
     # session

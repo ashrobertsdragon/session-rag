@@ -664,6 +664,7 @@ class SyncPipeline:
     def refresh_project_if_stale(self, project_path_or_slug: str) -> SyncReport | None:
         """Called on MCP read when auto_refresh is enabled; respects cooldown to stay snappy."""
         if not self.cfg.mcp.auto_refresh:
+            logger.debug("Skipping refresh for %s: auto_refresh disabled", project_path_or_slug)
             return None
         cooldown = max(0, self.cfg.mcp.refresh_cooldown_seconds)
         with RegistryStore(self.cfg.store_dir) as registry:
@@ -673,6 +674,12 @@ class SyncPipeline:
         now_mono = time.monotonic()
         last_mono = self._last_refresh_monotonic.get(slug)
         if last_mono is not None and (now_mono - last_mono) < cooldown:
+            logger.debug(
+                "Skipping refresh for %s: in-memory cooldown (%.1fs < %ds)",
+                slug,
+                now_mono - last_mono,
+                cooldown,
+            )
             return None
 
         proj_dir = self.cfg.project_dir(slug)
@@ -683,18 +690,33 @@ class SyncPipeline:
                 age = (datetime.now(tz=UTC) - last).total_seconds()
                 if age < cooldown:
                     self._last_refresh_monotonic[slug] = now_mono
+                    logger.debug(
+                        "Skipping refresh for %s: catalog cooldown (%.1fs < %ds)",
+                        slug,
+                        age,
+                        cooldown,
+                    )
                     return None
 
+        t0 = time.monotonic()
         report = self.sync(
             target_project=project_path_or_slug,
             use_agf=False,  # keep on-read refresh ultra-fast
             export_formats=("jsonl", "parquet"),
             embed=False,
         )
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
         self._last_refresh_monotonic[slug] = time.monotonic()
         if (proj_dir / "catalog.sqlite").is_file():
             with project_lock(proj_dir), ProjectCatalog(proj_dir, slug) as cat:
                 cat.set_meta("last_refreshed_at", _utc_now())
+        logger.debug(
+            "Refreshed project %s in %.1fms (scanned=%d, changed_chunks=%d)",
+            slug,
+            elapsed_ms,
+            report.files_scanned,
+            report.chunks_changed,
+        )
         return report
 
     # --- Per-harness discovery & staging helpers ---

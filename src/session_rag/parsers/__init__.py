@@ -116,16 +116,20 @@ def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def parse_timestamp(value: Any) -> str | None:
-    """Normalize ISO-8601 strings or Unix timestamps (s or ms) into UTC ISO-8601."""
+    """Normalize ISO-8601 strings or Unix timestamps (s, ms, us, ns) into UTC ISO-8601."""
     if value is None or value == "":
         return None
     if isinstance(value, (int, float)):
         ts = float(value)
         if ts <= 0:
             return None
-        # Distinguish milliseconds vs seconds (timestamps after 2001 in ms are > 1e12)
-        if ts > 1e12:
-            ts /= 1000.0
+        # Distinguish ns (>=1e17), us (>=1e14), ms (>=1e11), and seconds
+        if ts >= 1e17:
+            ts /= 1e9
+        elif ts >= 1e14:
+            ts /= 1e6
+        elif ts >= 1e11:
+            ts /= 1e3
         try:
             return datetime.fromtimestamp(ts, tz=UTC).isoformat().replace("+00:00", "Z")
         except (OSError, OverflowError, ValueError):

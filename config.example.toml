@@ -67,7 +67,7 @@ extra_patterns = []
 
 [mcp]
 auto_refresh = true
-refresh_cooldown_seconds = 10
+refresh_cooldown_seconds = 60
 
 [hooks]
 # Optional command executed after a project sync produces changed chunks.

@@ -336,6 +336,39 @@ def parse_codex_session(
     )
 
 
+_HEADER_KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.+)$")
+
+
+def _parse_leading_kv_header(content: str) -> dict[str, str]:
+    """Parse a leading contiguous key: value header block (with optional --- YAML fences)."""
+    lines = content.splitlines()
+    if not lines:
+        return {}
+    idx = 0
+    fenced = False
+    if lines[0].strip() == "---":
+        fenced = True
+        idx = 1
+
+    header: dict[str, str] = {}
+    while idx < len(lines):
+        raw = lines[idx]
+        stripped = raw.strip()
+        if fenced and stripped == "---":
+            break
+        if not stripped:
+            break
+        m = _HEADER_KV_RE.match(stripped)
+        if not m:
+            break
+        key = m.group(1).strip().lower()
+        val = m.group(2).strip().strip("\"'")
+        if val:
+            header[key] = val
+        idx += 1
+    return header
+
+
 def parse_codex_memory(path: Path, profile: str, root: Path) -> ArtifactRecord | None:
     """Parse a Codex markdown memory or rollout summary file."""
     try:
@@ -349,14 +382,35 @@ def parse_codex_memory(path: Path, profile: str, root: Path) -> ArtifactRecord |
     rel = str(path.relative_to(root))
     mtime_iso = parse_timestamp(path.stat().st_mtime)
     title = extract_markdown_title(content, path.stem)
+    header = _parse_leading_kv_header(content)
 
-    # Best-effort extraction of an explicit workspace path mentioned near the top of rollout summaries
+    # Prefer frontmatter/header updated_at over file mtime when valid ISO-8601/epoch
+    updated_at = mtime_iso
+    raw_updated = header.get("updated_at")
+    if raw_updated:
+        parsed_updated = parse_timestamp(raw_updated)
+        if (
+            parsed_updated
+            and parsed_updated != raw_updated
+            or (parsed_updated and re.match(r"^\d{4}-\d{2}-\d{2}T", parsed_updated))
+        ):
+            updated_at = parsed_updated
+
+    session_id = header.get("thread_id") or None
+
+    # Best-effort extraction of an explicit workspace path from header or top of rollout summaries
     raw_workspace: str | None = None
-    for line in content.splitlines()[:25]:
-        m = re.search(r"(?:cwd|workspace|repo|project)\s*[:=]\s*`?(/[^\s`]+)`?", line, re.I)
-        if m:
-            raw_workspace = m.group(1).rstrip(".,;:)]}>\"'")
+    for key in ("cwd", "workspace", "repo", "project"):
+        val = header.get(key)
+        if val and val.startswith("/"):
+            raw_workspace = val.rstrip(".,;:)]}>\"'")
             break
+    if raw_workspace is None:
+        for line in content.splitlines()[:25]:
+            m = re.search(r"(?:cwd|workspace|repo|project)\s*[:=]\s*`?(/[^\s`]+)`?", line, re.I)
+            if m:
+                raw_workspace = m.group(1).rstrip(".,;:)]}>\"'")
+                break
 
     return ArtifactRecord(
         artifact_uid=f"codex:{profile}:memory:{rel}",
@@ -366,7 +420,8 @@ def parse_codex_memory(path: Path, profile: str, root: Path) -> ArtifactRecord |
         source_path=str(path),
         artifact_name=rel,
         raw_workspace_path=raw_workspace,
+        session_id=session_id,
         title=title,
-        updated_at=mtime_iso,
+        updated_at=updated_at,
         content=content,
     )

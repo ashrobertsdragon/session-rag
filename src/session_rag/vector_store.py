@@ -92,7 +92,10 @@ def build_qdrant_filter(project_slug: str, filters: SearchFilters) -> dict[str, 
                 ]
             }
         )
-    return {"must": must}
+    out: dict[str, Any] = {"must": must}
+    if filters.excludes_subagents():
+        out["must_not"] = [{"key": "record_kind", "match": {"value": "subagent_transcript"}}]
+    return out
 
 
 class QdrantVectorStore:

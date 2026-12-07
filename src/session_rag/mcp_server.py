@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -14,12 +15,23 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
 
 from session_rag import __version__
-from session_rag.config import VALID_RETRIEVER_MODES, AppConfig
+from session_rag.config import (
+    VALID_ARTIFACT_KINDS,
+    VALID_HARNESSES,
+    VALID_RECORD_KINDS,
+    VALID_RETRIEVER_MODES,
+    AppConfig,
+)
 from session_rag.models import CONTENT_TRUST_NOTICE
 from session_rag.pipeline import SyncPipeline
 from session_rag.retriever import ProjectReader
 
 logger = logging.getLogger(__name__)
+
+HarnessName = Literal["codex", "antigravity", "muse", "claude"]
+RecordKind = Literal["transcript", "subagent_transcript", "fts_fallback", "artifact", "memory"]
+ArtifactKind = Literal["artifact", "memory"]
+RetrieverMode = Literal["hybrid", "fts5", "vector"]
 
 _READONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
@@ -35,6 +47,19 @@ def _envelope(data: dict[str, Any]) -> dict[str, Any]:
         "schema_version": 1,
         "data": data,
     }
+
+
+def _validate_choice_list(
+    values: list[str] | None,
+    valid: tuple[str, ...],
+    param_name: str,
+) -> list[str] | None:
+    if values is None:
+        return None
+    invalid = [v for v in values if v not in valid]
+    if invalid:
+        raise ValueError(f"Invalid {param_name} {invalid!r}; valid values: {list(valid)}")
+    return list(values)
 
 
 def create_mcp_server(
@@ -58,13 +83,19 @@ def create_mcp_server(
     pipeline = SyncPipeline(cfg)
     do_refresh = cfg.mcp.auto_refresh if auto_refresh is None else auto_refresh
 
-    def _effective_project(project_path: str | None) -> str:
-        target = project_path or default_project or "."
+    def _target_project(project_path: str | None) -> str:
+        return project_path or default_project or "."
+
+    def _maybe_refresh(target: str) -> None:
         if do_refresh:
             try:
                 pipeline.refresh_project_if_stale(target)
             except Exception as exc:
                 logger.warning("On-demand project refresh failed for %s: %s", target, exc)
+
+    def _effective_project(project_path: str | None) -> str:
+        target = _target_project(project_path)
+        _maybe_refresh(target)
         return target
 
     @server.tool(
@@ -74,41 +105,95 @@ def create_mcp_server(
         ),
         annotations=_READONLY_ANNOTATIONS,
     )
-    def resolve_project(path: str | None = None) -> dict[str, Any]:
-        target = path or default_project or "."
+    def resolve_project(
+        path: Annotated[
+            str | None,
+            Field(description="Directory, subdirectory, worktree path, or project slug."),
+        ] = None,
+    ) -> dict[str, Any]:
+        target = _target_project(path)
         return _envelope(reader.resolve_project(target))
 
     @server.tool(
         description=(
             "Search a project's unified multi-harness memory and session history (Codex, "
-            "Antigravity CLI, Muse Code, Claude Code) including transcripts, subagents, "
-            "plans, walkthroughs, and memories."
+            "Antigravity CLI, Muse Code, Claude Code) including transcripts, plans, "
+            "walkthroughs, and memories. Excludes subagent_transcript by default unless "
+            "include_subagents=True or 'subagent_transcript' is explicitly in record_kinds."
         ),
         annotations=_READONLY_ANNOTATIONS,
     )
     def search_project_history(
-        query: str,
-        project_path: str | None = None,
-        harnesses: list[str] | None = None,
-        record_kinds: list[str] | None = None,
-        since: str | None = None,
-        limit: int = 8,
-        include_global: bool = False,
-        include_full_text: bool = False,
-        mode: str | None = None,
+        query: Annotated[str, Field(description="Natural language or keyword search query.")],
+        project_path: Annotated[
+            str | None,
+            Field(description="Project directory, worktree path, or canonical slug."),
+        ] = None,
+        harnesses: Annotated[
+            list[HarnessName] | None,
+            Field(description="Optional harness filter (codex, antigravity, muse, claude)."),
+        ] = None,
+        record_kinds: Annotated[
+            list[RecordKind] | None,
+            Field(
+                description=(
+                    "Optional record kind filter (transcript, subagent_transcript, "
+                    "fts_fallback, artifact, memory). Explicitly including "
+                    "'subagent_transcript' overrides include_subagents=False."
+                )
+            ),
+        ] = None,
+        since: Annotated[
+            str | None,
+            Field(description="ISO-8601 UTC timestamp lower bound (e.g. '2026-11-01T00:00:00Z')."),
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(description="Maximum hits to return (clamped to 1..25)."),
+        ] = 8,
+        include_global: Annotated[
+            bool,
+            Field(description="Also search the _global cross-project store."),
+        ] = False,
+        include_subagents: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Include subagent_transcript chunks (default False). Precedence: "
+                    "False + record_kinds=None excludes subagents; False + "
+                    "'subagent_transcript' in record_kinds includes them; True includes them."
+                )
+            ),
+        ] = False,
+        include_full_text: Annotated[
+            bool,
+            Field(description="Include full chunk text in addition to snippet."),
+        ] = False,
+        mode: Annotated[
+            RetrieverMode | None,
+            Field(
+                description=(
+                    "Retrieval mode override: 'hybrid' (FTS5 + Qdrant RRF), "
+                    "'fts5' (lexical BM25 only), or 'vector' (semantic only)."
+                )
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         if mode is not None and mode not in VALID_RETRIEVER_MODES:
-            raise ValueError(f"Invalid mode {mode!r}; expected one of {VALID_RETRIEVER_MODES}")
+            raise ValueError(f"Invalid mode {mode!r}; valid values: {list(VALID_RETRIEVER_MODES)}")
+        checked_harnesses = _validate_choice_list(harnesses, VALID_HARNESSES, "harnesses")
+        checked_kinds = _validate_choice_list(record_kinds, VALID_RECORD_KINDS, "record_kinds")
         target = _effective_project(project_path)
         clamped_limit = max(1, min(int(limit), 25))
         resolved, hits = reader.search_history(
             project_target=target,
             query=query,
-            harnesses=harnesses,
-            record_kinds=record_kinds,
+            harnesses=checked_harnesses,
+            record_kinds=checked_kinds,
             since=since,
             limit=clamped_limit,
             include_global=include_global,
+            include_subagents=include_subagents,
             mode=mode,
         )
         return _envelope(
@@ -129,18 +214,44 @@ def create_mcp_server(
         annotations=_READONLY_ANNOTATIONS,
     )
     def list_project_sessions(
-        project_path: str | None = None,
-        harnesses: list[str] | None = None,
-        include_subagents: bool = False,
-        limit: int = 20,
-        offset: int = 0,
+        project_path: Annotated[
+            str | None,
+            Field(description="Project directory, worktree path, or canonical slug."),
+        ] = None,
+        harnesses: Annotated[
+            list[HarnessName] | None,
+            Field(description="Optional harness filter (codex, antigravity, muse, claude)."),
+        ] = None,
+        include_subagents: Annotated[
+            bool,
+            Field(description="Include subagent sessions (default False)."),
+        ] = False,
+        include_summaries: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Include full agf_summaries arrays (default False; agf_summary_count "
+                    "is always returned and agf_summaries is [] when False)."
+                )
+            ),
+        ] = False,
+        limit: Annotated[
+            int,
+            Field(description="Maximum sessions to return (clamped to 1..100)."),
+        ] = 20,
+        offset: Annotated[
+            int,
+            Field(description="Pagination offset (>= 0)."),
+        ] = 0,
     ) -> dict[str, Any]:
+        checked_harnesses = _validate_choice_list(harnesses, VALID_HARNESSES, "harnesses")
         target = _effective_project(project_path)
         clamped_limit = max(1, min(int(limit), 100))
         resolved, sessions = reader.list_sessions(
             project_target=target,
-            harnesses=harnesses,
+            harnesses=checked_harnesses,
             include_subagents=include_subagents,
+            include_summaries=include_summaries,
             limit=clamped_limit,
             offset=max(0, int(offset)),
         )
@@ -155,20 +266,40 @@ def create_mcp_server(
 
     @server.tool(
         description=(
-            "Progressive-disclosure drill-down: fetch a bounded range of normalized turns "
+            "Progressive-disclosure drill-down: fetch a bounded range of 0-indexed normalized turns "
             "(prompts, responses, thinking, and concise tool summaries) for a specific session."
         ),
         annotations=_READONLY_ANNOTATIONS,
     )
     def get_session_turns(
-        session_uid: str,
-        project_path: str | None = None,
-        turn_start: int | None = None,
-        turn_end: int | None = None,
-        max_turns: int = 20,
-        max_chars: int = 24000,
+        session_uid: Annotated[
+            str,
+            Field(
+                description="Canonical session_uid (e.g. 'codex:default:<id>') or raw session_id."
+            ),
+        ],
+        project_path: Annotated[
+            str | None,
+            Field(description="Project directory, worktree path, or canonical slug."),
+        ] = None,
+        turn_start: Annotated[
+            int | None,
+            Field(description="0-indexed inclusive start turn (0 is the opening prompt)."),
+        ] = None,
+        turn_end: Annotated[
+            int | None,
+            Field(description="0-indexed inclusive end turn."),
+        ] = None,
+        max_turns: Annotated[
+            int,
+            Field(description="Maximum turns to return (clamped to 1..50)."),
+        ] = 20,
+        max_chars: Annotated[
+            int,
+            Field(description="Character budget across returned turns (clamped to 1000..100000)."),
+        ] = 24000,
     ) -> dict[str, Any]:
-        target = _effective_project(project_path)
+        target = _target_project(project_path)
         clamped_turns = max(1, min(int(max_turns), 50))
         clamped_chars = max(1000, min(int(max_chars), 100000))
         result = reader.get_session_turns(
@@ -179,6 +310,16 @@ def create_mcp_server(
             max_turns=clamped_turns,
             max_chars=clamped_chars,
         )
+        if result is None and do_refresh:
+            _maybe_refresh(target)
+            result = reader.get_session_turns(
+                project_target=target,
+                session_uid_or_id=session_uid,
+                turn_start=turn_start,
+                turn_end=turn_end,
+                max_turns=clamped_turns,
+                max_chars=clamped_chars,
+            )
         if result is None:
             return _envelope({"found": False, "session_uid": session_uid})
         return _envelope({"found": True, **result})
@@ -191,16 +332,39 @@ def create_mcp_server(
         annotations=_READONLY_ANNOTATIONS,
     )
     def list_project_artifacts(
-        project_path: str | None = None,
-        kinds: list[str] | None = None,
-        limit: int = 50,
-        offset: int = 0,
+        project_path: Annotated[
+            str | None,
+            Field(description="Project directory, worktree path, or canonical slug."),
+        ] = None,
+        kinds: Annotated[
+            list[ArtifactKind] | None,
+            Field(description="Optional artifact kind filter ('artifact', 'memory')."),
+        ] = None,
+        include_full_summary: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Return untruncated artifact summaries (default False truncates "
+                    "summaries at 200 chars and sets summary_truncated=True)."
+                )
+            ),
+        ] = False,
+        limit: Annotated[
+            int,
+            Field(description="Maximum artifacts to return (clamped to 1..200)."),
+        ] = 50,
+        offset: Annotated[
+            int,
+            Field(description="Pagination offset (>= 0)."),
+        ] = 0,
     ) -> dict[str, Any]:
+        checked_kinds = _validate_choice_list(kinds, VALID_ARTIFACT_KINDS, "kinds")
         target = _effective_project(project_path)
         clamped_limit = max(1, min(int(limit), 200))
         resolved, artifacts = reader.list_artifacts(
             project_target=target,
-            kinds=kinds,
+            kinds=checked_kinds,
+            include_full_summary=include_full_summary,
             limit=clamped_limit,
             offset=max(0, int(offset)),
         )
@@ -218,16 +382,33 @@ def create_mcp_server(
         annotations=_READONLY_ANNOTATIONS,
     )
     def get_artifact(
-        artifact_uid: str,
-        project_path: str | None = None,
-        max_chars: int = 12000,
+        artifact_uid: Annotated[
+            str,
+            Field(description="Canonical artifact_uid or artifact_name."),
+        ],
+        project_path: Annotated[
+            str | None,
+            Field(description="Project directory, worktree path, or canonical slug."),
+        ] = None,
+        max_chars: Annotated[
+            int,
+            Field(description="Maximum characters of content to return (clamped to 500..50000)."),
+        ] = 12000,
     ) -> dict[str, Any]:
-        target = _effective_project(project_path)
+        target = _target_project(project_path)
+        clamped_chars = max(500, min(int(max_chars), 50000))
         art = reader.get_artifact(
             project_target=target,
             artifact_uid=artifact_uid,
-            max_chars=max(500, min(int(max_chars), 50000)),
+            max_chars=clamped_chars,
         )
+        if art is None and do_refresh:
+            _maybe_refresh(target)
+            art = reader.get_artifact(
+                project_target=target,
+                artifact_uid=artifact_uid,
+                max_chars=clamped_chars,
+            )
         if art is None:
             return _envelope({"found": False, "artifact_uid": artifact_uid})
         return _envelope({"found": True, **art})
@@ -239,7 +420,12 @@ def create_mcp_server(
         ),
         annotations=_READONLY_ANNOTATIONS,
     )
-    def get_project_export_status(project_path: str | None = None) -> dict[str, Any]:
+    def get_project_export_status(
+        project_path: Annotated[
+            str | None,
+            Field(description="Project directory, worktree path, or canonical slug."),
+        ] = None,
+    ) -> dict[str, Any]:
         target = _effective_project(project_path)
         return _envelope(reader.get_export_status(target))
 

@@ -14,6 +14,9 @@ from session_rag.models import ArtifactRecord, ChunkRecord, SessionRecord, TurnR
 logger = logging.getLogger(__name__)
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+_SYNTHETIC_HEADER_RE = re.compile(r"^\[Project:[^\n]*\]\n+")
+_SECTION_LINE_RE = re.compile(r"^Section:[^\n]*\n+")
+_SNIPPET_TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+")
 
 
 class TokenCounter:
@@ -112,7 +115,7 @@ def render_turn(turn: TurnRecord, content_cfg: ContentConfig) -> str:
         meta_bits.append(turn.timestamp)
     meta_suffix = f" ({', '.join(meta_bits)})" if meta_bits else ""
 
-    lines: list[str] = [f"### Turn {turn.turn_index + 1} — {role_label}{meta_suffix}"]
+    lines: list[str] = [f"### Turn {turn.turn_index} — {role_label}{meta_suffix}"]
 
     if content_cfg.include_thinking and turn.thinking:
         thinking = _truncate_text(turn.thinking.strip(), content_cfg.max_thinking_chars)
@@ -232,6 +235,53 @@ def _session_header(session: SessionRecord) -> str:
     if session.title:
         bits.append(f"Title: {session.title[:100]}")
     return "[" + " | ".join(bits) + "]"
+
+
+def strip_chunk_header(text: str) -> str:
+    """Remove the leading synthetic [Project: ...] header and optional Section: line from chunk text."""
+    body = _SYNTHETIC_HEADER_RE.sub("", text, count=1)
+    body = _SECTION_LINE_RE.sub("", body, count=1)
+    return body.lstrip("\n")
+
+
+def extract_body_snippet(text: str, query: str = "", max_chars: int = 300) -> str:
+    """Return a clean body excerpt without synthetic metadata headers, centered on a query match if found."""
+    body = strip_chunk_header(text).strip()
+    if not body:
+        body = text.strip()
+    if len(body) <= max_chars:
+        return body
+
+    if query:
+        tokens = [t for t in _SNIPPET_TOKEN_RE.findall(query) if len(t) >= 3]
+        lower_body = body.lower()
+        best_pos: int | None = None
+        for tok in tokens:
+            pos = lower_body.find(tok.lower())
+            if pos != -1 and (best_pos is None or pos < best_pos):
+                best_pos = pos
+        if best_pos is not None:
+            half = max_chars // 3
+            start = max(0, best_pos - half)
+            if start > 0:
+                ws = body.find(" ", start, best_pos)
+                if ws != -1 and ws < best_pos:
+                    start = ws + 1
+            end = min(len(body), start + max_chars)
+            if end < len(body):
+                ws = body.rfind(" ", start + max_chars // 2, end)
+                if ws != -1:
+                    end = ws
+            excerpt = body[start:end].strip()
+            prefix = "… " if start > 0 else ""
+            suffix = " …" if end < len(body) else ""
+            return f"{prefix}{excerpt}{suffix}"
+
+    end = max_chars
+    ws = body.rfind(" ", max_chars // 2, end)
+    if ws != -1:
+        end = ws
+    return body[:end].rstrip() + " …"
 
 
 def _make_chunk_id(owner_uid: str, record_kind: str, chunk_index: int, content_hash: str) -> str:

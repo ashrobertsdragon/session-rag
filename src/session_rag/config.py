@@ -13,6 +13,9 @@ from typing import Any
 
 VALID_EMBEDDING_PROVIDERS = ("llama_cpp", "openai_compatible")
 VALID_RETRIEVER_MODES = ("hybrid", "fts5", "vector")
+VALID_HARNESSES = ("codex", "antigravity", "muse", "claude")
+VALID_RECORD_KINDS = ("transcript", "subagent_transcript", "fts_fallback", "artifact", "memory")
+VALID_ARTIFACT_KINDS = ("artifact", "memory")
 
 
 def default_store_dir() -> Path:
@@ -165,7 +168,7 @@ class RedactionConfig:
 @dataclass(slots=True)
 class McpConfig:
     auto_refresh: bool = True
-    refresh_cooldown_seconds: int = 10
+    refresh_cooldown_seconds: int = 60
 
 
 @dataclass(slots=True)
