@@ -207,6 +207,7 @@ def test_mcp_templates_registered_and_readable(tmp_path: Path) -> None:
     assert sorted(t.uri_template for t in templates) == [
         "session-rag://{slug}/artifacts/{artifact_uid}",
         "session-rag://{slug}/chunks/{chunk_id}",
+        "session-rag://{slug}/entities/{entity_id}",
         "session-rag://{slug}/sessions/{session_uid}",
         "session-rag://{slug}/sessions/{session_uid}/turns/{turn_range}",
         "session-rag://{slug}/topics/{branch}",

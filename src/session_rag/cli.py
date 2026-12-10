@@ -140,6 +140,29 @@ def _cmd_export(args: argparse.Namespace, cfg: AppConfig) -> int:
     return 0
 
 
+def _cmd_project_fs(args: argparse.Namespace, cfg: AppConfig) -> int:
+    from session_rag.projection import project_filesystem
+
+    sections = _parse_csv(args.sections) or None
+    try:
+        summary = project_filesystem(
+            cfg,
+            args.project,
+            args.output_dir,
+            sections=sections,
+            turns_per_file=args.turns_per_file,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        parts = ", ".join(f"{name}={stat['count']}" for name, stat in summary["sections"].items())
+        print(f"{summary['project_slug']}: {parts} -> {summary['project_root']}")
+    return 0
+
+
 def _cmd_changes(args: argparse.Namespace, cfg: AppConfig) -> int:
     reader = ProjectReader(cfg)
     resolved = reader.resolve_project(args.project)
@@ -771,6 +794,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--since", default=None, help="Filter chunks with timestamp >= ISO date")
     p_exp.add_argument("--json", action="store_true")
 
+    p_fs = sub.add_parser(
+        "project-fs", help="Materialize a read-only filesystem projection of a project"
+    )
+    p_fs.add_argument("--project", required=True, help="Project path or slug")
+    p_fs.add_argument("--output-dir", required=True, help="Base directory for the <slug> tree")
+    p_fs.add_argument(
+        "--sections",
+        default=None,
+        help="Comma-separated subset of: sessions,artifacts,topics,entities,claims",
+    )
+    p_fs.add_argument(
+        "--turns-per-file", type=int, default=50, help="Max turns per turn-range file"
+    )
+    p_fs.add_argument("--json", action="store_true")
+
     p_chg = sub.add_parser(
         "changes", help="Emit incremental per-project chunk deltas (JSONL) for embedding pipelines"
     )
@@ -1005,6 +1043,7 @@ def main(argv: list[str] | None = None) -> int:
         "sync": _cmd_sync,
         "ingest-hook": _cmd_ingest_hook,
         "export": _cmd_export,
+        "project-fs": _cmd_project_fs,
         "changes": _cmd_changes,
         "mcp": _cmd_mcp,
         "query": _cmd_query,

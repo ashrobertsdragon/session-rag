@@ -143,6 +143,22 @@ uv run session-rag changes --project TARGET [--since-seq N]
 
 Outputs compacted JSONL lines for `chunk_changelog` entries with `seq > N` (see [RAG Exports & Retrieval Integration](exports-and-rag.md)).
 
+### `project-fs` — Materialize a read-only filesystem projection
+
+```bash
+uv run session-rag project-fs --project TARGET --output-dir DIR [--sections LIST] [--turns-per-file N] [--json]
+```
+
+Renders a Stash-style navigable snapshot of one project under `<output_dir>/<slug>/`: `README.md` plus `index.json` at the root and in each section, per-session `meta.json` / `summary.md` / `turns/NNNN-MMMM.md` files, full-text artifact pages, topic pages with member links, and single-file `entities` / `claims` indexes. Filenames are percent-encoded record ids; every file cites its canonical `session-rag://` URI. Re-running replaces the `<slug>` tree; the catalog itself is never modified.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--project TARGET` | *(required)* | Project path or slug. |
+| `--output-dir DIR` | *(required)* | Base directory; writes into `<output_dir>/<slug>/`. |
+| `--sections LIST` | all | Comma-separated subset of `sessions,artifacts,topics,entities,claims`. |
+| `--turns-per-file N` | `50` | Max turns per turn-range file. |
+| `--json` | `false` | Emit the JSON projection summary. |
+
 ### `projects` & `stats` — Inspect registry and statistics
 
 ```bash
@@ -325,4 +341,4 @@ Search hits, session/artifact listings, and detail payloads carry a canonical `u
 - `session-rag://{slug}/topics/{branch}` — workstream topic summary with member sessions.
 - `session-rag://{slug}/entities/{entity_id}` — extracted entity with description, mention count, and relations.
 
-Path segments are percent-encoded (`/` → `%2F`); `:` stays literal. Passage hits append `#passage_id` as a client-side fragment. All five shapes are also MCP resource templates (`mime_type: application/json`) returning the standard envelope with `found: true/false`. Chunk reads include the chunk `content_hash` as revision information; a URI is not promised to resolve after its source is removed.
+Path segments are percent-encoded (`/` → `%2F`); `:` stays literal. Passage hits append `#passage_id` as a client-side fragment. All six shapes are also MCP resource templates (`mime_type: application/json`) returning the standard envelope with `found: true/false`. Chunk reads include the chunk `content_hash` as revision information; a URI is not promised to resolve after its source is removed.

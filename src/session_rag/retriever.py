@@ -33,6 +33,7 @@ from session_rag.store import ProjectCatalog, RegistryStore
 from session_rag.uris import (
     artifact_uri,
     chunk_uri,
+    entities_uri,
     parse_evidence_uri,
     session_turns_uri,
     topics_uri,
@@ -1879,6 +1880,11 @@ class ProjectReader:
                 project_target=ref.project_slug,
                 branch=ref.branch,
             )
+        if ref.kind == "entity" and ref.entity_id:
+            return self.get_entity(
+                project_target=ref.project_slug,
+                entity_id=ref.entity_id,
+            )
         return None
 
     def search_claims(
@@ -2115,6 +2121,7 @@ class ProjectReader:
             out.append(
                 {
                     "entity_id": eid,
+                    "uri": entities_uri(resolved["project_slug"], eid),
                     "score": round(score, 6),
                     "entity_type": str(r["entity_type"]),
                     "name": str(r["name"]),
@@ -2129,6 +2136,73 @@ class ProjectReader:
                 }
             )
         return resolved, out
+
+    def get_entity(
+        self,
+        project_target: str,
+        entity_id: str,
+    ) -> dict[str, Any] | None:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return None
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            row = cat.con.execute(
+                "SELECT * FROM entities WHERE entity_id = ? LIMIT 1",
+                (entity_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            mention_rows = cat.con.execute(
+                """
+                SELECT chunk_id FROM entity_mentions
+                WHERE entity_id = ?
+                ORDER BY chunk_id ASC
+                """,
+                (entity_id,),
+            ).fetchall()
+            rel_rows = cat.con.execute(
+                """
+                SELECT * FROM entity_relations
+                WHERE source_entity_id = ? OR target_entity_id = ?
+                ORDER BY relation_id ASC
+                """,
+                (entity_id, entity_id),
+            ).fetchall()
+        relations: list[dict[str, Any]] = []
+        for rel in rel_rows:
+            if str(rel["source_entity_id"]) == entity_id:
+                relations.append(
+                    {
+                        "direction": "out",
+                        "relation": str(rel["relation"]),
+                        "entity_id": str(rel["target_entity_id"]),
+                        "strength": rel["strength"],
+                    }
+                )
+            else:
+                relations.append(
+                    {
+                        "direction": "in",
+                        "relation": str(rel["relation"]),
+                        "entity_id": str(rel["source_entity_id"]),
+                        "strength": rel["strength"],
+                    }
+                )
+        return {
+            "project_slug": resolved["project_slug"],
+            "uri": entities_uri(resolved["project_slug"], entity_id),
+            "entity_id": entity_id,
+            "entity_type": str(row["entity_type"]),
+            "name": str(row["name"]),
+            "description": str(row["description"]),
+            "mention_count": int(row["mention_count"]),
+            "mention_uris": [
+                chunk_uri(resolved["project_slug"], str(m["chunk_id"])) for m in mention_rows
+            ],
+            "relations": relations,
+            "extractor_version": row["extractor_version"],
+        }
 
     def get_export_status(self, project_target: str) -> dict[str, Any]:
         resolved = self.resolve_project(project_target)

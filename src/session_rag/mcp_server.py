@@ -41,6 +41,7 @@ from session_rag.retriever import ProjectReader
 from session_rag.uris import (
     artifact_uri,
     chunk_uri,
+    entities_uri,
     parse_evidence_uri,
     session_turns_uri,
     topics_uri,
@@ -771,6 +772,14 @@ def create_mcp_server(
     def read_topic_evidence(slug: str, branch: str) -> dict[str, Any]:
         """Workstream topic summary with member sessions."""
         return _read_uri(topics_uri(slug, branch))
+
+    @server.resource(
+        "session-rag://{slug}/entities/{entity_id}",
+        mime_type="application/json",
+    )
+    def read_entity_evidence(slug: str, entity_id: str) -> dict[str, Any]:
+        """Extracted entity with description, mentions, and relations."""
+        return _read_uri(entities_uri(slug, entity_id))
 
     return server
 
