@@ -148,6 +148,19 @@ candidate_multiplier = 2
 # external_command = ""
 # external_timeout_seconds = 10
 
+[rerank]
+# Optional cross-encoder reranking of the fused shortlist (all modes). Off by default.
+enabled = false
+# provider = "llama_cpp"  # or "cohere_compatible"
+# model = "rerank-v3.5"  # required for cohere_compatible; optional for llama_cpp
+# base_url = "http://127.0.0.1:8080"  # llama-server --reranking endpoint (note: different model/port than [embeddings.llama_cpp])
+# api_key_env = "COHERE_API_KEY"
+# api_key = ""
+max_candidates = 20
+max_input_tokens = 512
+timeout_seconds = 15.0
+max_retries = 1
+
 # Explicit project groupings and path/glob aliases (always take precedence):
 # [projects.prosepal-monorepo]
 # root = "/home/ashlynn/projects/ProsePal/monorepo"

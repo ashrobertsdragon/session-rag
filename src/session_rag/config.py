@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 VALID_EMBEDDING_PROVIDERS = ("llama_cpp", "openai_compatible")
+VALID_RERANK_PROVIDERS = ("llama_cpp", "cohere_compatible")
 VALID_RETRIEVER_MODES = ("hybrid", "fts5", "vector")
 VALID_HARNESSES = ("codex", "antigravity", "muse", "claude")
 VALID_RECORD_KINDS = ("transcript", "subagent_transcript", "fts_fallback", "artifact", "memory")
@@ -286,6 +287,38 @@ class RetrieverConfig:
 
 
 @dataclass(slots=True)
+class RerankConfig:
+    enabled: bool = False
+    provider: str = "llama_cpp"
+    model: str | None = None
+    base_url: str | None = None
+    api_key_env: str | None = "COHERE_API_KEY"
+    api_key: str | None = None
+    max_candidates: int = 20
+    max_input_tokens: int = 512
+    timeout_seconds: float = 15.0
+    max_retries: int = 1
+
+    def effective_base_url(self) -> str:
+        if self.base_url:
+            return self.base_url.rstrip("/")
+        if self.provider == "llama_cpp":
+            return "http://127.0.0.1:8080"
+        return "https://api.cohere.com/v2"
+
+    def resolve_api_key(self) -> str | None:
+        if self.api_key_env:
+            env_val = os.environ.get(self.api_key_env, "").strip()
+            if env_val:
+                return env_val
+        if self.api_key:
+            stripped = self.api_key.strip()
+            if stripped:
+                return stripped
+        return None
+
+
+@dataclass(slots=True)
 class AppConfig:
     store_dir: Path = field(default_factory=default_store_dir)
     config_path: Path | None = None
@@ -301,6 +334,7 @@ class AppConfig:
     embeddings: EmbeddingsConfig = field(default_factory=EmbeddingsConfig)
     qdrant: QdrantConfig = field(default_factory=QdrantConfig)
     retriever: RetrieverConfig = field(default_factory=RetrieverConfig)
+    rerank: RerankConfig = field(default_factory=RerankConfig)
     projects: list[ProjectMappingConfig] = field(default_factory=list)
 
     @property
@@ -525,6 +559,21 @@ def load_config(
         if "candidate_multiplier" in rt:
             cfg.retriever.candidate_multiplier = int(rt["candidate_multiplier"])
 
+    rr = data.get("rerank") or {}
+    if isinstance(rr, dict):
+        if "enabled" in rr:
+            cfg.rerank.enabled = bool(rr["enabled"])
+        if "provider" in rr and rr["provider"]:
+            cfg.rerank.provider = str(rr["provider"])
+        for key in ("model", "base_url", "api_key_env", "api_key"):
+            if key in rr:
+                setattr(cfg.rerank, key, str(rr[key]) if rr[key] else None)
+        for key in ("max_candidates", "max_input_tokens", "max_retries"):
+            if key in rr:
+                setattr(cfg.rerank, key, int(rr[key]))
+        if "timeout_seconds" in rr:
+            cfg.rerank.timeout_seconds = float(rr["timeout_seconds"])
+
     raw_projects = data.get("projects") or {}
     if isinstance(raw_projects, dict):
         for slug, pdata in raw_projects.items():
@@ -547,6 +596,14 @@ def load_config(
         raise ValueError(
             f"Invalid retriever.mode {cfg.retriever.mode!r}; expected one of {VALID_RETRIEVER_MODES}"
         )
+    if cfg.rerank.provider not in VALID_RERANK_PROVIDERS:
+        raise ValueError(
+            f"Invalid rerank.provider {cfg.rerank.provider!r}; expected one of {VALID_RERANK_PROVIDERS}"
+        )
+    if cfg.rerank.max_candidates < 1:
+        raise ValueError("rerank.max_candidates must be >= 1")
+    if cfg.rerank.max_input_tokens < 1:
+        raise ValueError("rerank.max_input_tokens must be >= 1")
     if cfg.embeddings.batch_size < 1:
         raise ValueError("embeddings.batch_size must be >= 1")
     if cfg.embeddings.max_input_tokens < 1:

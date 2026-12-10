@@ -12,9 +12,15 @@ from typing import Any, Protocol
 from session_rag.chunking import extract_body_snippet
 from session_rag.config import VALID_RETRIEVER_MODES, AppConfig
 from session_rag.embedding_sync import read_project_embedding_status
-from session_rag.embeddings import EmbeddingError, EmbeddingProvider, create_embedder
+from session_rag.embeddings import (
+    EmbeddingError,
+    EmbeddingProvider,
+    create_embedder,
+    prepare_text_for_embedding,
+)
 from session_rag.models import SearchFilters, SearchHit
 from session_rag.project_resolver import GLOBAL_SLUG, ProjectResolver
+from session_rag.rerank import Reranker, create_reranker
 from session_rag.store import ProjectCatalog, RegistryStore
 from session_rag.vector_store import QdrantVectorStore, VectorStoreError
 
@@ -39,7 +45,7 @@ def build_fts_query(raw_query: str) -> str:
     if not tokens:
         return ""
     quoted = ['"' + t.replace('"', '""') + '"' for t in tokens[:16]]
-    # Use OR when many terms are provided so natural language questions recall broadly, ranked by BM25
+
     joiner = " OR " if len(quoted) > 3 else " AND "
     return joiner.join(quoted)
 
@@ -99,7 +105,6 @@ class Fts5Retriever:
 
         hits: list[SearchHit] = []
         for r in rows:
-            # SQLite FTS5 bm25() is negative (more negative = stronger match); map monotonically to (0, 1)
             raw_rank = float(r["rank_score"])
             score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
             hits.append(
@@ -142,7 +147,7 @@ class Fts5Retriever:
             return []
 
         hits = self._search_single_catalog(project_slug, fts_expr, filters, limit, raw_query=query)
-        # If AND query returned nothing on 2-3 word queries, retry with OR for better recall
+
         if not hits and " AND " in fts_expr:
             hits = self._search_single_catalog(
                 project_slug,
@@ -171,11 +176,13 @@ class HybridRetriever:
         *,
         embedder: EmbeddingProvider | None = None,
         vector_store: QdrantVectorStore | None = None,
+        reranker: Reranker | None = None,
     ) -> None:
         self.cfg = cfg
         self.fts = Fts5Retriever(cfg)
         self._injected_embedder = embedder
         self._injected_store = vector_store
+        self._injected_reranker = reranker
 
     def _query_qdrant(
         self,
@@ -321,7 +328,59 @@ class HybridRetriever:
     ) -> dict[str, SearchHit]:
         return self._load_chunks_by_pairs([(slug, cid) for cid in chunk_ids], query=query)
 
+    def _maybe_rerank(self, query: str, hits: list[SearchHit], limit: int) -> list[SearchHit]:
+        """Reorder the shortlist with the configured cross-encoder, if any.
+
+        Reranking refines an existing ranking; any failure degrades to the
+        input order so search never loses results to a refinement stage.
+        """
+        reranker = self._injected_reranker
+        owns_reranker = reranker is None
+        try:
+            if reranker is None:
+                reranker = create_reranker(self.cfg)
+            if reranker is None or len(hits) <= 1:
+                return hits[:limit]
+            pool_size = max(1, min(self.cfg.rerank.max_candidates, len(hits)))
+            pool = hits[:pool_size]
+            documents = [
+                prepare_text_for_embedding(h.text, "", self.cfg.rerank.max_input_tokens)[0]
+                for h in pool
+            ]
+            try:
+                scored = reranker.rerank(query, documents)
+            except Exception as exc:
+                logger.warning("Reranking failed; keeping fusion order: %s", exc)
+                return hits[:limit]
+            by_index = {h.index: h.score for h in scored if 0 <= h.index < len(pool)}
+            ranked = sorted(by_index.items(), key=lambda kv: kv[1], reverse=True)
+            ordered: list[SearchHit] = []
+            for idx, score in ranked:
+                hit = pool[idx]
+                hit.score = score
+                if "+rerank" not in hit.source:
+                    hit.source = f"{hit.source}+rerank"
+                ordered.append(hit)
+            seen = set(by_index)
+            ordered.extend(h for i, h in enumerate(pool) if i not in seen)
+            ordered.extend(hits[pool_size:])
+            return ordered[:limit]
+        finally:
+            if owns_reranker and reranker is not None:
+                reranker.close()
+
     def search(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int = 8,
+        mode: str | None = None,
+    ) -> list[SearchHit]:
+        hits = self._search_inner(project_slug, query, filters, limit=limit, mode=mode)
+        return self._maybe_rerank(query, hits, limit)
+
+    def _search_inner(
         self,
         project_slug: str,
         query: str,
@@ -385,14 +444,12 @@ class HybridRetriever:
                     results.append(hit)
                 return results[:limit]
 
-            # Fuse Qdrant + external when both are active in vector mode
             fts_hits: list[SearchHit] = []
         else:
             fts_hits = self.fts.search(project_slug, query, filters, limit=cand_limit)
             if not qdrant_triples and not ext_pairs:
                 return fts_hits[:limit]
 
-        # Weighted Reciprocal Rank Fusion
         k = self.cfg.retriever.rrf_k
         w_fts = self.cfg.retriever.fts_weight
         w_vec = self.cfg.retriever.vector_weight

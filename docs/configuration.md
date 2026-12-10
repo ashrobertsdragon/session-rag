@@ -212,6 +212,24 @@ Controls built-in FTS5 + Qdrant Reciprocal Rank Fusion and optional external sem
 | `external_command` | string or unset | `None` | Command invoked via `shlex.split` on each search. |
 | `external_timeout_seconds` | int | `10` | Subprocess timeout in seconds for the external retriever. |
 
+## `[rerank]`
+
+Optional cross-encoder reranking applied to the candidate shortlist after FTS5/vector fusion, in every retrieval mode. Disabled by default; any rerank failure degrades to the unranked fusion order. Reranked hits carry a `+rerank` source suffix and the cross-encoder score.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Turn reranking on. |
+| `provider` | string | `"llama_cpp"` | `"llama_cpp"` (local `llama-server --reranking`) or `"cohere_compatible"` (`POST /rerank`). |
+| `model` | string or unset | `None` | Model id sent to the endpoint (required for `cohere_compatible`). |
+| `base_url` | string or unset | `None` | Endpoint override; defaults to `http://127.0.0.1:8080` (`llama_cpp`) or `https://api.cohere.com/v2` (`cohere_compatible`). |
+| `api_key_env` / `api_key` | string or unset | `"COHERE_API_KEY"` / `None` | Credential resolution (env first); required for non-localhost endpoints. |
+| `max_candidates` | int | `20` | Shortlist size sent to the reranker (top `limit` returned after reordering). |
+| `max_input_tokens` | int | `512` | Per-passage truncation budget before scoring. |
+| `timeout_seconds` | float | `15.0` | Per-request HTTP timeout. |
+| `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
+
+The `llama_cpp` provider expects a `llama-server` started with `--reranking` and a GGUF rerank model (e.g. `Qwen3-Reranker-0.6B`); note this is a different model — and usually a different port — than the `[embeddings.llama_cpp]` embedding server.
+
 ## `[projects.<slug>]` (Explicit Project Mappings)
 
 Explicit mappings always take precedence over automatic Git/path resolution. Use them to unify non-Git directories, renamed repos, or extra paths under a single slug:

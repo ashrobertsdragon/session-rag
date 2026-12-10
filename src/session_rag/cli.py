@@ -425,6 +425,14 @@ def _cmd_validate_config(args: argparse.Namespace, cfg: AppConfig) -> int:
             "vector_score_threshold": cfg.retriever.vector_score_threshold,
             "external_command": cfg.retriever.external_command,
         },
+        "rerank": {
+            "enabled": cfg.rerank.enabled,
+            "provider": cfg.rerank.provider,
+            "model": cfg.rerank.model,
+            "base_url": cfg.rerank.effective_base_url(),
+            "api_key_present": bool(cfg.rerank.resolve_api_key()),
+            "max_candidates": cfg.rerank.max_candidates,
+        },
         "explicit_projects": [p.slug for p in cfg.projects],
     }
     print(json.dumps(info, indent=2))
