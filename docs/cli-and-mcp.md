@@ -65,6 +65,7 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--branch/--model/--profile/--agent-role/--role/--tool LIST` | None | Composable view filters (AND-combined). |
 | `--has-tools` / `--no-tools` | None | Only chunks with / without tool calls. |
 | `--exclude-session LIST` | None | Comma-separated `session_uid`/`session_id` exclusion list. |
+| `--graph-expansion` / `--no-graph-expansion` | config | Enable/disable bounded activity-graph expansion for this query. |
 | `--since ISO` | None | Lower bound: chunks overlapping `ISO` from below (`timestamp_end >= ISO` or `timestamp_start >= ISO`). |
 | `--until ISO` | None | Upper bound: chunks overlapping `ISO` from above (`timestamp_start <= ISO` or `timestamp_end <= ISO`). Combine with `--since` for bounded ranges. |
 | `--order` | `relevance` | `relevance` (BM25/RRF), `newest`, or `oldest`. Chronological orders apply order-then-limit over a bounded candidate pool and skip reranking. |
@@ -244,6 +245,7 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `level: Literal["chunk", "session", "passage"] = "chunk"` *(summary hits carry `summary_id`, `level`, and `child_chunks`; passage hits are parent chunks with `passage_id`/`passage_snippet`)*
   - `presentation: Literal["compact", "snippet", "full"] = "snippet"` *(hit fidelity; `include_full_text=True` forces `full`)*
   - `max_tokens: int | None = None` *(response-wide token budget estimate, clamped to `1..100000`; over-budget hits degrade to URI stubs, membership never changes)*
+  - `expand_graph: bool | None = None` *(bounded activity-graph traversal from seed hits fused via RRF; default follows `retriever.graph_expansion`; chunk/passage levels only)*
 - **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`, `presentation` (`mode`, `tokenizer`, `used_tokens_estimate`, plus budget accounting when `max_tokens` is set).
 
 #### 3. `list_project_sessions`

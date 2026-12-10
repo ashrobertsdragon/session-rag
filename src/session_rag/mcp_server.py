@@ -303,6 +303,16 @@ def create_mcp_server(
                 )
             ),
         ] = None,
+        expand_graph: Annotated[
+            bool | None,
+            Field(
+                description=(
+                    "Bounded activity-graph traversal from seed hits, fused via "
+                    "RRF (default follows retriever.graph_expansion; chunk and "
+                    "passage levels only)."
+                )
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         if mode is not None and mode not in VALID_RETRIEVER_MODES:
             raise ValueError(f"Invalid mode {mode!r}; valid values: {list(VALID_RETRIEVER_MODES)}")
@@ -343,6 +353,7 @@ def create_mcp_server(
             tools=tools,
             has_tools=has_tools,
             exclude_sessions=exclude_sessions,
+            expand_graph=expand_graph,
         )
         effective_mode = "full" if include_full_text else presentation
         rendered = [h.to_dict(include_full_text=(effective_mode == "full")) for h in hits]

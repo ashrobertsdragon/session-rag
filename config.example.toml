@@ -145,6 +145,14 @@ vector_weight = 1.0
 candidate_multiplier = 2
 deduplicate = true
 mmr_lambda = 1.0
+graph_expansion = false
+graph_max_hops = 1
+graph_max_seeds = 10
+graph_max_neighbors = 25
+graph_max_nodes = 200
+graph_hop_decay = 0.5
+graph_weight = 0.5
+graph_relation_weights = { spawned_subagent = 1.0, produced_during = 0.8, on_branch = 0.3 }
 # Optional external semantic vector retriever command receiving JSON on stdin:
 #   {"project_slug": "...", "query": "...", "limit": 8, "filters": {...}}
 # and returning JSON list of {"chunk_id": "...", "score": 0.92} on stdout for RRF fusion.

@@ -288,6 +288,16 @@ class RetrieverConfig:
     candidate_multiplier: int = 2
     deduplicate: bool = True
     mmr_lambda: float = 1.0
+    graph_expansion: bool = False
+    graph_max_hops: int = 1
+    graph_max_seeds: int = 10
+    graph_max_neighbors: int = 25
+    graph_max_nodes: int = 200
+    graph_hop_decay: float = 0.5
+    graph_weight: float = 0.5
+    graph_relation_weights: dict[str, float] = field(
+        default_factory=lambda: {"spawned_subagent": 1.0, "produced_during": 0.8, "on_branch": 0.3}
+    )
 
 
 @dataclass(slots=True)
@@ -654,6 +664,24 @@ def load_config(
             cfg.retriever.deduplicate = bool(rt["deduplicate"])
         if "mmr_lambda" in rt:
             cfg.retriever.mmr_lambda = float(rt["mmr_lambda"])
+        if "graph_expansion" in rt:
+            cfg.retriever.graph_expansion = bool(rt["graph_expansion"])
+        for key in (
+            "graph_max_hops",
+            "graph_max_seeds",
+            "graph_max_neighbors",
+            "graph_max_nodes",
+        ):
+            if key in rt:
+                setattr(cfg.retriever, key, int(rt[key]))
+        for key in ("graph_hop_decay", "graph_weight"):
+            if key in rt:
+                setattr(cfg.retriever, key, float(rt[key]))
+        if "graph_relation_weights" in rt and isinstance(rt["graph_relation_weights"], dict):
+            merged = dict(cfg.retriever.graph_relation_weights)
+            for rel, weight in rt["graph_relation_weights"].items():
+                merged[str(rel)] = float(weight)
+            cfg.retriever.graph_relation_weights = merged
 
     rr = data.get("rerank") or {}
     if isinstance(rr, dict):
@@ -748,6 +776,18 @@ def load_config(
         raise ValueError("retriever.rrf_k must be > 0")
     if not 0.0 <= cfg.retriever.mmr_lambda <= 1.0:
         raise ValueError("retriever.mmr_lambda must be in [0, 1]")
+    if cfg.retriever.graph_max_hops not in (1, 2):
+        raise ValueError("retriever.graph_max_hops must be 1 or 2")
+    for key in ("graph_max_seeds", "graph_max_neighbors", "graph_max_nodes"):
+        if getattr(cfg.retriever, key) < 1:
+            raise ValueError(f"retriever.{key} must be >= 1")
+    if not 0.0 <= cfg.retriever.graph_hop_decay <= 1.0:
+        raise ValueError("retriever.graph_hop_decay must be in [0, 1]")
+    if cfg.retriever.graph_weight < 0:
+        raise ValueError("retriever.graph_weight must be >= 0")
+    for rel, weight in cfg.retriever.graph_relation_weights.items():
+        if weight < 0:
+            raise ValueError(f"retriever.graph_relation_weights[{rel}] must be >= 0")
     if cfg.chunking.passage_tokens < 1:
         raise ValueError("chunking.passage_tokens must be >= 1")
 

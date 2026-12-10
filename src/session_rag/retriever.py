@@ -19,6 +19,7 @@ from session_rag.embeddings import (
     create_embedder,
     prepare_text_for_embedding,
 )
+from session_rag.graph import traverse
 from session_rag.models import (
     VALID_SEARCH_LEVELS,
     VALID_TEMPORAL_ORDERS,
@@ -578,6 +579,7 @@ class Fts5Retriever:
         owner_uid: str,
         fts_expr: str,
         raw_query: str = "",
+        filters: SearchFilters | None = None,
     ) -> list[dict[str, Any]]:
         """Top-ranked evidence chunks within one summary owner (parent expansion)."""
         if owner_col not in ("session_uid", "artifact_uid"):
@@ -585,6 +587,13 @@ class Fts5Retriever:
         proj_dir = self.cfg.project_dir(slug)
         if not (proj_dir / "catalog.sqlite").is_file():
             return []
+        predicates = ["chunks_fts MATCH ?", f"c.{owner_col} = ?"]
+        args: list[Any] = [fts_expr, owner_uid]
+        if filters is not None:
+            extra_clauses, extra_params = _chunk_filter_clauses(filters, "c")
+            predicates.extend(extra_clauses)
+            args.extend(extra_params)
+        args.append(_EXPANSION_CHILDREN)
         with ProjectCatalog(proj_dir, slug) as catalog:
             rows = catalog.con.execute(
                 f"""
@@ -594,11 +603,11 @@ class Fts5Retriever:
                     snippet(chunks_fts, 7, '[', ']', ' … ', 24) AS match_snippet
                 FROM chunks_fts
                 JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
-                WHERE chunks_fts MATCH ? AND c.{owner_col} = ?
+                WHERE {" AND ".join(predicates)}
                 ORDER BY bm25(chunks_fts) ASC
                 LIMIT ?
                 """,
-                [fts_expr, owner_uid, _EXPANSION_CHILDREN],
+                args,
             ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -656,7 +665,12 @@ class Fts5Retriever:
             else:
                 continue
             hit.child_chunks = self._rank_owner_children(
-                hit.project_slug, owner_col, owner_uid, effective_expr, raw_query=query
+                hit.project_slug,
+                owner_col,
+                owner_uid,
+                effective_expr,
+                raw_query=query,
+                filters=filters,
             )
         return hits
 
@@ -838,6 +852,143 @@ class HybridRetriever:
     ) -> dict[str, SearchHit]:
         return self._load_chunks_by_pairs([(slug, cid) for cid in chunk_ids], query=query)
 
+    def _fallback_owner_chunks(
+        self, slug: str, owner_col: str, owner_uid: str, filters: SearchFilters
+    ) -> list[str]:
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return []
+        predicates = [f"c.{owner_col} = ?"]
+        args: list[Any] = [owner_uid]
+        extra_clauses, extra_params = _chunk_filter_clauses(filters, "c")
+        predicates.extend(extra_clauses)
+        args.extend(extra_params)
+        with ProjectCatalog(proj_dir, slug) as catalog:
+            rows = catalog.con.execute(
+                f"""
+                SELECT c.chunk_id AS chunk_id FROM chunks c
+                WHERE {" AND ".join(predicates)}
+                ORDER BY c.timestamp_end DESC, c.timestamp_start DESC, c.chunk_id ASC
+                LIMIT ?
+                """,
+                [*args, _EXPANSION_CHILDREN],
+            ).fetchall()
+        return [str(r["chunk_id"]) for r in rows]
+
+    def _expand_with_graph(
+        self,
+        seeds: list[SearchHit],
+        query: str,
+        filters: SearchFilters,
+        fetch_limit: int,
+    ) -> list[SearchHit]:
+        """Fuse seed hits with bounded graph-traversal candidates via RRF.
+
+        Seed chunks map to their owner sessions/artifacts, the deterministic
+        activity graph is traversed for one or two hops, and seed plus
+        reached owners contribute query-matching evidence topped up with
+        their most recent chunks. Graph-only hits carry source "graph".
+        """
+        rcfg = self.cfg.retriever
+        if not seeds or rcfg.graph_max_hops < 1:
+            return seeds
+        seed_nodes: dict[tuple[str, str, str], float] = {}
+        for hit in seeds[: max(rcfg.graph_max_seeds, 1)]:
+            node: tuple[str, str] | None = None
+            if hit.session_uid:
+                node = ("session", hit.session_uid)
+            elif hit.artifact_uid:
+                node = ("artifact", hit.artifact_uid)
+            if node is None:
+                continue
+            key = (hit.project_slug, node[0], node[1])
+            seed_nodes[key] = max(seed_nodes.get(key, float("-inf")), hit.score)
+        if not seed_nodes:
+            return seeds
+        by_slug: dict[str, dict[tuple[str, str], float]] = {}
+        for (slug, ntype, nid), score in seed_nodes.items():
+            by_slug.setdefault(slug, {})[(ntype, nid)] = score
+        reached: dict[tuple[str, str, str], float] = {}
+        for slug, group in by_slug.items():
+            proj_dir = self.cfg.project_dir(slug)
+            if not (proj_dir / "catalog.sqlite").is_file():
+                continue
+            with ProjectCatalog(proj_dir, slug) as catalog:
+                local = traverse(
+                    group,
+                    rcfg.graph_max_hops,
+                    catalog.graph_neighbors,
+                    rcfg.graph_relation_weights,
+                    rcfg.graph_hop_decay,
+                    rcfg.graph_max_neighbors,
+                    rcfg.graph_max_nodes,
+                )
+            for node, score in local.items():
+                key = (slug, node[0], node[1])
+                reached[key] = max(reached.get(key, 0.0), score)
+        fts_expr = build_fts_query(query)
+        if not fts_expr or not reached:
+            return seeds
+        seed_ids = {hit.chunk_id for hit in seeds}
+        queue: list[tuple[float, tuple[str, str, str], bool]] = [
+            (score, key, True) for key, score in seed_nodes.items()
+        ]
+        queue.extend((score, key, False) for key, score in reached.items())
+        queue.sort(key=lambda item: (-item[0], item[1], item[2]))
+        pairs: list[tuple[str, str]] = []
+        child_order: list[str] = []
+        for _, (slug, ntype, nid), is_seed_owner in queue:
+            if ntype == "branch":
+                continue
+            owner_col = "session_uid" if ntype == "session" else "artifact_uid"
+            child_ids = [
+                child["chunk_id"]
+                for child in self.fts._rank_owner_children(
+                    slug, owner_col, nid, fts_expr, raw_query=query, filters=filters
+                )
+            ]
+            if len(child_ids) < _EXPANSION_CHILDREN:
+                for fallback_id in self._fallback_owner_chunks(slug, owner_col, nid, filters):
+                    if fallback_id not in child_ids:
+                        child_ids.append(fallback_id)
+                    if len(child_ids) >= _EXPANSION_CHILDREN:
+                        break
+            for cid in child_ids:
+                if cid in child_order:
+                    continue
+                if is_seed_owner and cid in seed_ids:
+                    continue
+                child_order.append(cid)
+                pairs.append((slug, cid))
+        if not pairs:
+            return seeds
+        loaded = self._load_chunks_by_pairs(
+            pairs, default_source="graph", query=query, filters=filters
+        )
+        k = rcfg.rrf_k
+        scores: dict[str, float] = {}
+        hit_map: dict[str, SearchHit] = {}
+        for rank, hit in enumerate(seeds, start=1):
+            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (k + rank)
+            hit_map[hit.chunk_id] = hit
+        leg_rank = 0
+        for cid in child_order:
+            hit = loaded.get(cid)
+            if hit is None:
+                continue
+            leg_rank += 1
+            scores[cid] = scores.get(cid, 0.0) + rcfg.graph_weight / (k + leg_rank)
+            if cid not in hit_map:
+                hit.source = "graph"
+                hit_map[cid] = hit
+        ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+        out = []
+        for cid, fused in ranked:
+            hit = hit_map[cid]
+            hit.score = fused
+            out.append(hit)
+        return out[:fetch_limit]
+
     def _maybe_rerank(self, query: str, hits: list[SearchHit], limit: int) -> list[SearchHit]:
         """Reorder the shortlist with the configured cross-encoder, if any.
 
@@ -887,6 +1038,7 @@ class HybridRetriever:
         limit: int = 8,
         mode: str | None = None,
         level: str = "chunk",
+        expand_graph: bool | None = None,
     ) -> list[SearchHit] | list[SummaryHit]:
         if filters.order not in VALID_TEMPORAL_ORDERS:
             raise ValueError(
@@ -896,6 +1048,7 @@ class HybridRetriever:
             raise ValueError(
                 f"Invalid search level {level!r}; expected one of {VALID_SEARCH_LEVELS}"
             )
+        expand = self.cfg.retriever.graph_expansion if expand_graph is None else expand_graph
         shaping = self.cfg.retriever.deduplicate or self.cfg.retriever.mmr_lambda < 1.0
         mult = self.cfg.retriever.candidate_multiplier
         fetch_limit = _temporal_pool_limit(limit, mult) if shaping else limit
@@ -904,10 +1057,14 @@ class HybridRetriever:
             return self._shape_results(hits, filters, limit)
         if level == "passage":
             hits = self.fts.search_passages(project_slug, query, filters, limit=fetch_limit)
+            if expand and not filters.is_temporal_order():
+                hits = self._expand_with_graph(hits, query, filters, fetch_limit)
             return self._shape_results(hits, filters, limit)
         hits = self._search_inner(project_slug, query, filters, limit=fetch_limit, mode=mode)
         if filters.is_temporal_order():
             return self._shape_results(hits, filters, limit)
+        if expand:
+            hits = self._expand_with_graph(hits, query, filters, fetch_limit)
         return self._shape_results(self._maybe_rerank(query, hits, fetch_limit), filters, limit)
 
     def _shape_results(
@@ -1105,6 +1262,7 @@ class ProjectReader:
         tools: list[str] | None = None,
         has_tools: bool | None = None,
         exclude_sessions: list[str] | None = None,
+        expand_graph: bool | None = None,
     ) -> tuple[dict[str, Any], list[SearchHit] | list[SummaryHit]]:
         resolved = self.resolve_project(project_target)
         filters = SearchFilters(
@@ -1125,7 +1283,13 @@ class ProjectReader:
             exclude_sessions=exclude_sessions,
         )
         hits = self.retriever.search(
-            resolved["project_slug"], query, filters, limit=limit, mode=mode, level=level
+            resolved["project_slug"],
+            query,
+            filters,
+            limit=limit,
+            mode=mode,
+            level=level,
+            expand_graph=expand_graph,
         )
         return resolved, hits
 

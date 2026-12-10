@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from session_rag.models import (
     VALID_GRAPH_DIRECTIONS,
@@ -124,3 +124,67 @@ def neighbors(
         )
         for r in rows
     ]
+
+
+def _edge_endpoints(edge: GraphEdge, node: tuple[str, str]) -> tuple[str, str] | None:
+    if (edge.source_type, edge.source_id) == node:
+        return (edge.target_type, edge.target_id)
+    if (edge.target_type, edge.target_id) == node:
+        return (edge.source_type, edge.source_id)
+    return None
+
+
+def traverse(
+    seeds: dict[tuple[str, str], float],
+    hops: int,
+    neighbors: Callable[[str, str], list[GraphEdge]],
+    weights: Mapping[str, float],
+    decay: float,
+    max_neighbors: int,
+    max_nodes: int,
+) -> dict[tuple[str, str], float]:
+    """Bounded weighted breadth-first traversal from seed nodes.
+
+    Each reached node scores the maximum over all paths of
+    ``seed_score * relation_weight * decay`` per hop. Seeds are excluded
+    from the result. Neighbor and node caps keep hub nodes from flooding
+    the walk; ordering is fully deterministic.
+    """
+    if hops < 1 or not seeds:
+        return {}
+    scores: dict[tuple[str, str], float] = {}
+    visited = set(seeds)
+    frontier = dict(seeds)
+    for _ in range(max(hops, 0)):
+        if not frontier or len(visited) >= max_nodes:
+            break
+        nxt: dict[tuple[str, str], float] = {}
+        for node in sorted(frontier):
+            if len(visited) >= max_nodes:
+                break
+            node_score = frontier[node]
+            edges = neighbors(node[0], node[1])
+            edges.sort(
+                key=lambda e: (
+                    -weights.get(e.relation, 0.0),
+                    e.relation,
+                    e.source_type,
+                    e.source_id,
+                    e.target_type,
+                    e.target_id,
+                )
+            )
+            for edge in edges[: max(max_neighbors, 0)]:
+                other = _edge_endpoints(edge, node)
+                if other is None or other in visited:
+                    continue
+                if len(visited) >= max_nodes:
+                    break
+                visited.add(other)
+                value = node_score * weights.get(edge.relation, 0.0) * decay
+                if value > scores.get(other, 0.0):
+                    scores[other] = value
+                if value > nxt.get(other, 0.0):
+                    nxt[other] = value
+        frontier = nxt
+    return scores

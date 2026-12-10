@@ -171,6 +171,11 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         has_tools = True
     elif args.no_tools:
         has_tools = False
+    expand_graph: bool | None = None
+    if args.graph_expansion:
+        expand_graph = True
+    elif args.no_graph_expansion:
+        expand_graph = False
     resolved, hits = reader.search_history(
         project_target=args.project,
         query=args.query,
@@ -192,6 +197,7 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         tools=_parse_csv(args.tool),
         has_tools=has_tools,
         exclude_sessions=_parse_csv(args.exclude_session),
+        expand_graph=expand_graph,
     )
     if args.format == "json":
         effective_mode = "full" if args.full_text else args.presentation
@@ -466,6 +472,9 @@ def _cmd_validate_config(args: argparse.Namespace, cfg: AppConfig) -> int:
             "external_command": cfg.retriever.external_command,
             "deduplicate": cfg.retriever.deduplicate,
             "mmr_lambda": cfg.retriever.mmr_lambda,
+            "graph_expansion": cfg.retriever.graph_expansion,
+            "graph_max_hops": cfg.retriever.graph_max_hops,
+            "graph_weight": cfg.retriever.graph_weight,
         },
         "rerank": {
             "enabled": cfg.rerank.enabled,
@@ -791,6 +800,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--exclude-session",
         default=None,
         help="Comma-separated session_uid/session_id exclusion list",
+    )
+    p_q.add_argument(
+        "--graph-expansion",
+        action="store_true",
+        default=None,
+        help="Expand seed hits via bounded activity-graph traversal",
+    )
+    p_q.add_argument(
+        "--no-graph-expansion",
+        action="store_true",
+        help="Disable activity-graph expansion (overrides config)",
     )
     p_q.add_argument("--since", default=None, help="ISO timestamp lower bound (inclusive)")
     p_q.add_argument("--until", default=None, help="ISO timestamp upper bound (inclusive)")

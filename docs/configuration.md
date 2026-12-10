@@ -212,6 +212,14 @@ Controls built-in FTS5 + Qdrant Reciprocal Rank Fusion and optional external sem
 | `candidate_multiplier` | int | `2` | Candidate pool multiplier (`max(limit * multiplier, 16)`) fetched per backend before fusion. |
 | `deduplicate` | bool | `true` | Collapse hits with identical normalized text, keeping the highest-ranked copy. |
 | `mmr_lambda` | float | `1.0` | Maximal Marginal Relevance tradeoff in `[0, 1]`; `1.0` is pure relevance, lower values diversify. |
+| `graph_expansion` | bool | `false` | Expand seed hits via bounded activity-graph traversal, fused with RRF (chunk/passage levels; skipped for chronological orders). |
+| `graph_max_hops` | int | `1` | Traversal depth (`1` or `2`). |
+| `graph_max_seeds` | int | `10` | Seed hits mapped to graph owners. |
+| `graph_max_neighbors` | int | `25` | Per-node neighbor cap (hub control). |
+| `graph_max_nodes` | int | `200` | Total visited-node budget per search. |
+| `graph_hop_decay` | float | `0.5` | Per-hop score decay in `[0, 1]`. |
+| `graph_weight` | float | `0.5` | RRF leg weight for graph candidates. |
+| `graph_relation_weights` | table | `{spawned_subagent = 1.0, produced_during = 0.8, on_branch = 0.3}` | Per-relation traversal weights (partial tables merge over defaults). |
 | `external_command` | string or unset | `None` | Command invoked via `shlex.split` on each search. |
 | `external_timeout_seconds` | int | `10` | Subprocess timeout in seconds for the external retriever. |
 
