@@ -286,6 +286,8 @@ class RetrieverConfig:
     vector_weight: float = 1.0
     vector_score_threshold: float | None = None
     candidate_multiplier: int = 2
+    deduplicate: bool = True
+    mmr_lambda: float = 1.0
 
 
 @dataclass(slots=True)
@@ -607,6 +609,10 @@ def load_config(
             cfg.retriever.vector_score_threshold = float(rt["vector_score_threshold"])
         if "candidate_multiplier" in rt:
             cfg.retriever.candidate_multiplier = int(rt["candidate_multiplier"])
+        if "deduplicate" in rt:
+            cfg.retriever.deduplicate = bool(rt["deduplicate"])
+        if "mmr_lambda" in rt:
+            cfg.retriever.mmr_lambda = float(rt["mmr_lambda"])
 
     rr = data.get("rerank") or {}
     if isinstance(rr, dict):
@@ -680,6 +686,8 @@ def load_config(
         raise ValueError("qdrant.upsert_batch_size must be >= 1")
     if cfg.retriever.rrf_k <= 0:
         raise ValueError("retriever.rrf_k must be > 0")
+    if not 0.0 <= cfg.retriever.mmr_lambda <= 1.0:
+        raise ValueError("retriever.mmr_lambda must be in [0, 1]")
     if cfg.chunking.passage_tokens < 1:
         raise ValueError("chunking.passage_tokens must be >= 1")
 

@@ -34,6 +34,7 @@ from session_rag.vector_store import QdrantVectorStore, VectorStoreError
 logger = logging.getLogger(__name__)
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+")
+_WORD_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 _TEMPORAL_POOL_MIN = 64
 _EXPANSION_CHILDREN = 3
@@ -72,6 +73,53 @@ def _order_temporally(
 
 def _temporal_pool_limit(limit: int, candidate_multiplier: int) -> int:
     return max(limit * max(1, candidate_multiplier), _TEMPORAL_POOL_MIN)
+
+
+def _normalize_text(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _deduplicate_hits[T](hits: list[T]) -> list[T]:
+    seen: set[str] = set()
+    unique: list[T] = []
+    for hit in hits:
+        key = _normalize_text(hit.text)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(hit)
+    return unique
+
+
+def _word_jaccard(first: frozenset[str], second: frozenset[str]) -> float:
+    if not first and not second:
+        return 1.0
+    if not first or not second:
+        return 0.0
+    return len(first & second) / len(first | second)
+
+
+def _mmr_select[T](hits: list[T], mmr_lambda: float, limit: int) -> list[T]:
+    if len(hits) <= 1 or limit <= 1:
+        return hits[:limit]
+    top_score = max(hit.score for hit in hits)
+    relevance = [hit.score / top_score if top_score > 0 else 0.0 for hit in hits]
+    token_sets = [frozenset(_WORD_TOKEN_RE.findall(_normalize_text(hit.text))) for hit in hits]
+    order = sorted(range(len(hits)), key=lambda i: relevance[i], reverse=True)
+    selected = [order[0]]
+    remaining = order[1:]
+    while remaining and len(selected) < limit:
+        best: int | None = None
+        best_value = float("-inf")
+        for i in remaining:
+            novelty = max(_word_jaccard(token_sets[i], token_sets[j]) for j in selected)
+            value = mmr_lambda * relevance[i] - (1.0 - mmr_lambda) * novelty
+            if best is None or value > best_value:
+                best = i
+                best_value = value
+        selected.append(best if best is not None else remaining[0])
+        remaining.remove(selected[-1])
+    return [hits[i] for i in selected]
 
 
 class Retriever(Protocol):
@@ -740,14 +788,30 @@ class HybridRetriever:
             raise ValueError(
                 f"Invalid search level {level!r}; expected one of {VALID_SEARCH_LEVELS}"
             )
+        shaping = self.cfg.retriever.deduplicate or self.cfg.retriever.mmr_lambda < 1.0
+        mult = self.cfg.retriever.candidate_multiplier
+        fetch_limit = _temporal_pool_limit(limit, mult) if shaping else limit
         if level == "session":
-            return self.fts.search_sessions(project_slug, query, filters, limit=limit)
+            hits = self.fts.search_sessions(project_slug, query, filters, limit=fetch_limit)
+            return self._shape_results(hits, filters, limit)
         if level == "passage":
-            return self.fts.search_passages(project_slug, query, filters, limit=limit)
-        hits = self._search_inner(project_slug, query, filters, limit=limit, mode=mode)
+            hits = self.fts.search_passages(project_slug, query, filters, limit=fetch_limit)
+            return self._shape_results(hits, filters, limit)
+        hits = self._search_inner(project_slug, query, filters, limit=fetch_limit, mode=mode)
         if filters.is_temporal_order():
-            return hits
-        return self._maybe_rerank(query, hits, limit)
+            return self._shape_results(hits, filters, limit)
+        return self._shape_results(self._maybe_rerank(query, hits, fetch_limit), filters, limit)
+
+    def _shape_results(
+        self,
+        hits: list[SearchHit] | list[SummaryHit],
+        filters: SearchFilters,
+        limit: int,
+    ) -> list[SearchHit] | list[SummaryHit]:
+        shaped = _deduplicate_hits(hits) if self.cfg.retriever.deduplicate else hits
+        if filters.is_temporal_order() or self.cfg.retriever.mmr_lambda >= 1.0:
+            return shaped[:limit]
+        return _mmr_select(shaped, self.cfg.retriever.mmr_lambda, limit)
 
     def _search_inner(
         self,

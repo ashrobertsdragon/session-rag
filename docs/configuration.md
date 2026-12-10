@@ -210,6 +210,8 @@ Controls built-in FTS5 + Qdrant Reciprocal Rank Fusion and optional external sem
 | `fts_weight` / `vector_weight` | float | `1.0` / `1.0` | Relative weights applied to FTS5 vs vector ranks during RRF. |
 | `vector_score_threshold` | float or unset | `None` | Optional minimum Qdrant cosine similarity score filter. |
 | `candidate_multiplier` | int | `2` | Candidate pool multiplier (`max(limit * multiplier, 16)`) fetched per backend before fusion. |
+| `deduplicate` | bool | `true` | Collapse hits with identical normalized text, keeping the highest-ranked copy. |
+| `mmr_lambda` | float | `1.0` | Maximal Marginal Relevance tradeoff in `[0, 1]`; `1.0` is pure relevance, lower values diversify. |
 | `external_command` | string or unset | `None` | Command invoked via `shlex.split` on each search. |
 | `external_timeout_seconds` | int | `10` | Subprocess timeout in seconds for the external retriever. |
 

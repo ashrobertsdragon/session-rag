@@ -439,6 +439,8 @@ def _cmd_validate_config(args: argparse.Namespace, cfg: AppConfig) -> int:
             "vector_weight": cfg.retriever.vector_weight,
             "vector_score_threshold": cfg.retriever.vector_score_threshold,
             "external_command": cfg.retriever.external_command,
+            "deduplicate": cfg.retriever.deduplicate,
+            "mmr_lambda": cfg.retriever.mmr_lambda,
         },
         "rerank": {
             "enabled": cfg.rerank.enabled,

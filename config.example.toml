@@ -143,6 +143,8 @@ fts_weight = 1.0
 vector_weight = 1.0
 # vector_score_threshold = 0.25
 candidate_multiplier = 2
+deduplicate = true
+mmr_lambda = 1.0
 # Optional external semantic vector retriever command receiving JSON on stdin:
 #   {"project_slug": "...", "query": "...", "limit": 8, "filters": {...}}
 # and returning JSON list of {"chunk_id": "...", "score": 0.92} on stdout for RRF fusion.
