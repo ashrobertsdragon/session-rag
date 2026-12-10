@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from session_rag.chunking import TokenCounter, get_token_counter, split_passages
 from session_rag.hierarchy import (
     SUMMARY_RECIPE_VERSION,
     SummaryDraft,
@@ -28,7 +29,7 @@ from session_rag.models import (
     TurnRecord,
 )
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 
 
 _CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
@@ -308,6 +309,25 @@ CREATE VIRTUAL TABLE IF NOT EXISTS summaries_fts USING fts5(
     summary_id UNINDEXED,
     harness,
     title,
+    text,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS passages (
+    passage_id   TEXT PRIMARY KEY,
+    chunk_id     TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+    session_uid  TEXT,
+    artifact_uid TEXT,
+    project_slug TEXT NOT NULL,
+    harness      TEXT NOT NULL,
+    record_kind  TEXT NOT NULL,
+    passage_index INTEGER NOT NULL,
+    text         TEXT NOT NULL,
+    token_count  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(
+    passage_id UNINDEXED,
     text,
     tokenize = 'unicode61 remove_diacritics 2'
 );
@@ -606,9 +626,13 @@ class ProjectCatalog:
         owner_col: str,
         owner_uid: str,
         new_chunks: list[ChunkRecord],
+        *,
+        passage_tokens: int = 200,
+        counter: TokenCounter | None = None,
     ) -> int:
         """Replace chunks for a session/artifact and record exact deltas in chunk_changelog."""
         now = _utc_now()
+        tc = counter or get_token_counter()
         old_rows = self.con.execute(
             f"SELECT rowid, chunk_id, content_hash, context_text, context_version FROM chunks WHERE {owner_col} = ?",
             (owner_uid,),
@@ -632,6 +656,15 @@ class ProjectCatalog:
             cur = self.con.execute("DELETE FROM chunks_fts WHERE rowid = ?", (int(r["rowid"]),))
             if cur.rowcount == 0:
                 self.con.execute("DELETE FROM chunks_fts WHERE chunk_id = ?", (str(r["chunk_id"]),))
+
+        old_passage_rowids = self.con.execute(
+            f"""SELECT p.rowid FROM passages p
+                JOIN chunks c ON c.chunk_id = p.chunk_id
+                WHERE c.{owner_col} = ?""",
+            (owner_uid,),
+        ).fetchall()
+        for (rid,) in old_passage_rowids:
+            self.con.execute("DELETE FROM passages_fts WHERE rowid = ?", (int(rid),))
         self.con.execute(f"DELETE FROM chunks WHERE {owner_col} = ?", (owner_uid,))
 
         for cid in deleted_ids:
@@ -715,6 +748,35 @@ class ProjectCatalog:
                     c.context_text,
                 ),
             )
+            for pidx, ptext in enumerate(split_passages(c.text, passage_tokens, tc)):
+                passage_id = f"{c.chunk_id}:p{pidx}"
+                cur_p = self.con.execute(
+                    """
+                    INSERT INTO passages (
+                        passage_id, chunk_id, session_uid, artifact_uid, project_slug,
+                        harness, record_kind, passage_index, text, token_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        passage_id,
+                        c.chunk_id,
+                        c.session_uid,
+                        c.artifact_uid,
+                        c.project_slug,
+                        c.harness,
+                        c.record_kind,
+                        pidx,
+                        ptext,
+                        tc.count(ptext),
+                    ),
+                )
+                self.con.execute(
+                    """
+                    INSERT INTO passages_fts (rowid, passage_id, text)
+                    VALUES (?, ?, ?)
+                    """,
+                    (cur_p.lastrowid, passage_id, ptext),
+                )
 
         for c in changed_or_added:
             self.con.execute(
@@ -777,7 +839,14 @@ class ProjectCatalog:
             (cur.lastrowid, draft.summary_id, harness, title or "", draft.text),
         )
 
-    def upsert_session(self, session: SessionRecord, chunks: list[ChunkRecord]) -> int:
+    def upsert_session(
+        self,
+        session: SessionRecord,
+        chunks: list[ChunkRecord],
+        *,
+        passage_tokens: int = 200,
+        counter: TokenCounter | None = None,
+    ) -> int:
         """Transactionally upsert a session, its turns, and its chunks. Returns changed chunk count."""
         now = _utc_now()
         with _write_tx(self.con):
@@ -869,9 +938,22 @@ class ProjectCatalog:
                 title=session.title,
                 collected_at=now,
             )
-            return self._replace_owner_chunks("session_uid", session.session_uid, chunks)
+            return self._replace_owner_chunks(
+                "session_uid",
+                session.session_uid,
+                chunks,
+                passage_tokens=passage_tokens,
+                counter=counter,
+            )
 
-    def upsert_artifact(self, artifact: ArtifactRecord, chunks: list[ChunkRecord]) -> int:
+    def upsert_artifact(
+        self,
+        artifact: ArtifactRecord,
+        chunks: list[ChunkRecord],
+        *,
+        passage_tokens: int = 200,
+        counter: TokenCounter | None = None,
+    ) -> int:
         """Transactionally upsert an artifact/memory and its chunks. Returns changed chunk count."""
         now = _utc_now()
         with _write_tx(self.con):
@@ -925,7 +1007,13 @@ class ProjectCatalog:
                 title=artifact.title,
                 collected_at=now,
             )
-            return self._replace_owner_chunks("artifact_uid", artifact.artifact_uid, chunks)
+            return self._replace_owner_chunks(
+                "artifact_uid",
+                artifact.artifact_uid,
+                chunks,
+                passage_tokens=passage_tokens,
+                counter=counter,
+            )
 
     def load_owner_contexts(
         self, owner_col: str, owner_uid: str

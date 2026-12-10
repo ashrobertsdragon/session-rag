@@ -65,7 +65,7 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--since ISO` | None | Lower bound: chunks overlapping `ISO` from below (`timestamp_end >= ISO` or `timestamp_start >= ISO`). |
 | `--until ISO` | None | Upper bound: chunks overlapping `ISO` from above (`timestamp_start <= ISO` or `timestamp_end <= ISO`). Combine with `--since` for bounded ranges. |
 | `--order` | `relevance` | `relevance` (BM25/RRF), `newest`, or `oldest`. Chronological orders apply order-then-limit over a bounded candidate pool and skip reranking. |
-| `--level` | `chunk` | `chunk` (evidence passages) or `session` (session/artifact summaries with up to 3 expanded evidence children each; FTS-only, ignores `--mode`). |
+| `--level` | `chunk` | `chunk` (evidence passages), `session` (session/artifact summaries with up to 3 expanded evidence children each; FTS-only, ignores `--mode`), or `passage` (focused passages expanded to parent chunks; FTS-only, ignores `--mode`). |
 | `--limit N` | `5` | Maximum hits to return. |
 | `--include-global` | `false` | Also search the `_global` store and merge by score. |
 | `--full-text` | `false` | Include full chunk text instead of snippets. |
@@ -183,7 +183,7 @@ Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:late
 uv run session-rag eval [--eval-set NAME|PATH] [--mode fts5|hybrid|vector] [--level chunk|session] [--k 5,10] [--limit 10] [--strip-context] [--json]
 ```
 
-Builds an isolated temporary catalog from a frozen eval set and reports mean recall@k, nDCG@k, evidence-set recall, MRR, and latency. Bundled sets: `history_retrieval_v1` (10 corpus chunks, 11 queries; FTS5 baseline MRR 1.0, recall@5 0.95, nDCG@5 0.9504), `context_keys_v1` (5 pronoun-heavy chunks with hand-written context keys; enriched recall@5 1.0 vs `--strip-context` 0.25), and `hierarchy_v1` (3 sessions, 3 broad session-level queries; recall@5 1.0). `--level` defaults to the set's declared level. Run before and after retrieval changes to measure the delta; never edits real catalogs.
+Builds an isolated temporary catalog from a frozen eval set and reports mean recall@k, nDCG@k, evidence-set recall, MRR, and latency. Bundled sets: `history_retrieval_v1` (10 corpus chunks, 11 queries; FTS5 baseline MRR 1.0, recall@5 0.95, nDCG@5 0.9504), `context_keys_v1` (5 pronoun-heavy chunks with hand-written context keys; enriched recall@5 1.0 vs `--strip-context` 0.25), `hierarchy_v1` (3 sessions, 3 broad session-level queries; recall@5 1.0), and `passage_v1` (4 chunks incl. one long diluted chunk, 2 queries; passage MRR 1.0 vs chunk-level 0.667). `--level` defaults to the set's declared level. Run before and after retrieval changes to measure the delta; never edits real catalogs.
 
 ### `mcp` — Start the read-only stdio MCP server
 
@@ -234,7 +234,7 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `include_subagents: bool = False`
   - `include_full_text: bool = False`
   - `mode: Literal["hybrid", "fts5", "vector"] | None = None`
-  - `level: Literal["chunk", "session"] = "chunk"` *(summary hits carry `summary_id`, `level`, and `child_chunks`)*
+  - `level: Literal["chunk", "session", "passage"] = "chunk"` *(summary hits carry `summary_id`, `level`, and `child_chunks`; passage hits are parent chunks with `passage_id`/`passage_snippet`)*
 - **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`.
 
 #### 3. `list_project_sessions`

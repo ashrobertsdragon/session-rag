@@ -1,0 +1,77 @@
+{
+  "name": "passage_v1",
+  "version": 1,
+  "level": "passage",
+  "description": "Small-to-big benchmark: a long chunk with one concentrated answer region versus short dense distractors; passage ranking defeats chunk-level term dilution.",
+  "project_slug": "eval-passages",
+  "sessions": [
+    {
+      "session_uid": "muse:default:eval-p-release",
+      "harness": "muse",
+      "profile": "default",
+      "session_id": "eval-p-release",
+      "record_kind": "transcript",
+      "title": "Release train notes",
+      "git_branch": "feat/checkout",
+      "model": "muse-pro",
+      "passages": [
+        {
+          "chunk_id": "eval-sp-a1",
+          "text": "The payment webhook needed a retry backoff with jitter to stop duplicate charges during the incident. We shipped the fix before the evening deploy window closed. Morning deploy checklist for the release train begins with dashboard review. Verify canary dashboards show stable latency before promoting to the next ring. Confirm migration 0042 applied cleanly on staging and production replicas. Check error budgets for the checkout service and the ledger writer. Rotate staging credentials after the deploy window closes tonight. Update the runbook with the new dashboard links and escalation paths. Notify support about the maintenance banner timing and duration. Archive last week's load test results to cold storage. Review open pull requests blocking the release train departure. Confirm feature flags for the new checkout flow are off by default. Snapshot the primary database before running the migration. Verify the certificate renewal landed on every edge node. Check disk usage on the log aggregation hosts across regions. Confirm the feature flag service responds within its latency budget. Review the slow query log for new full table scans. Ensure the backup verification job completed overnight successfully. Update the capacity plan with the holiday traffic forecast numbers. Confirm the incident commander rotation schedule for next week. Check that the staging environment mirrors production configuration. Verify the artifact registry holds the release candidate images. Review access logs for unexpected administrative actions overnight. Confirm the message queue depth is near zero before starting. Check the payment ledger reconciliation report from yesterday evening. Ensure the notification templates render correctly in every locale. Verify the search index rebuild finished before the deploy window. Confirm the cache cluster hit ratio recovered after the flush. Review the on-call handoff notes from the previous shift. Check the status page history for unacknowledged maintenance events. Verify the deploy pipeline agents are healthy in every region. Confirm the database connection pools have headroom for peak load. Review the changelog entries since the last release tag. Ensure the monitoring alerts route to the correct escalation channel. Check the TLS certificate expiry dates across all public endpoints. Verify the object storage lifecycle rules archived old artifacts. Confirm the analytics pipeline consumed yesterday's event backlog. Review the dependency vulnerability scan results from this morning. Ensure the secrets rotation completed for the data warehouse users. Check the CDN cache purge completed for the marketing site deploy. Verify the mobile push notification certificates are still valid. Confirm the data retention job purged expired guest sessions. Review the API rate limit dashboards for anomalous client behavior. Ensure the log sampling rules capture checkout errors at full fidelity. Check the failover drill results from last quarter's game day. Verify the new region serves read traffic within latency targets.",
+          "turn_start": 0,
+          "turn_end": 0,
+          "timestamp_start": "2026-11-26T08:00:00Z",
+          "timestamp_end": "2026-11-26T08:00:00Z"
+        },
+        {
+          "chunk_id": "eval-sp-a2",
+          "text": "Webhook delivery volume spiked during the deploy window and the webhook endpoint started shedding load. Webhook payloads were validated before dispatch and every webhook batch carried a signing header. The status page showed webhook latency recovering through the afternoon. On-call confirmed each webhook endpoint healthy after the signing secrets were rotated as a precaution. Webhook monitoring now pages when queue depth grows too fast. Engineers tuned webhook timeouts after the deploy finished. The webhook dashboard shows green across all regions this afternoon. Dashboards show webhook counts back to baseline this morning. Webhook endpoints scaled horizontally as volume climbed through the evening. The webhook ingress tier absorbed the spike without shedding load. Webhook delivery latency stayed flat while volume tripled overnight. Each webhook shard reported healthy queue depth all night. Webhook audit logs confirmed every batch was signed correctly. The webhook on-call rotation stood down after midnight. Webhook capacity planning covers the holiday surge next quarter. Webhook error budgets stayed green through the entire window. The webhook postmortem praised the quick mitigation work. The endpoint retry queue drained after the rollback completed and each retry attempt was validated before dispatch. Retry volume returned to normal as the retry queue emptied overnight. Engineers tuned retry queues and retry depth alarms after the deploy. Monitoring now pages when retry counts grow too fast. Retry behavior is documented in the runbook with retry budget guidance for on-call.",
+          "turn_start": 1,
+          "turn_end": 1,
+          "timestamp_start": "2026-11-26T08:05:00Z",
+          "timestamp_end": "2026-11-26T08:05:00Z"
+        }
+      ]
+    },
+    {
+      "session_uid": "codex:default:eval-p-oncall",
+      "harness": "codex",
+      "profile": "default",
+      "session_id": "eval-p-oncall",
+      "record_kind": "transcript",
+      "title": "On-call handoff",
+      "model": "gpt-5.4-codex",
+      "passages": [
+        {
+          "chunk_id": "eval-sp-b1",
+          "text": "The queue consumer uses exponential backoff between polls and backoff intervals grew overnight. We tuned the backoff ceiling after the incident review and backoff metrics show healthy spread across the fleet. The consumer backoff curve looks right and backoff floors were adjusted during the review. Backoff dashboards confirm the poll loops are stable now. Backoff settings are documented in the runbook with backoff budget guidance for on-call. Consumer lag recovered once backoff stabilized across every region. Backoff parameters were reviewed line by line in the morning. The backoff schedule held steady through the traffic surge. Backoff telemetry showed no starved workers overnight. Each backoff tier reported healthy poll latency all night. Backoff audit logs confirmed every ceiling was respected. The backoff on-call rotation stood down after midnight. Backoff capacity planning covers the holiday surge next quarter. Backoff error budgets stayed green through the entire window. The backoff postmortem praised the quick mitigation work. Workers add jitter between polls and jitter kept them desynchronized overnight. We tuned the jitter amplitude after the incident review and jitter metrics show healthy spread. Jitter prevents thundering herds and jitter ceilings were adjusted during the review. Jitter dashboards confirm load is spreading evenly now. Jitter settings are documented in the runbook. The fleet recovered once jitter stabilized across every region.",
+          "turn_start": 0,
+          "turn_end": 0,
+          "timestamp_start": "2026-11-26T09:00:00Z",
+          "timestamp_end": "2026-11-26T09:00:00Z"
+        },
+        {
+          "chunk_id": "eval-sp-b2",
+          "text": "The canary percentage controls the traffic shift between rings. We raised the canary percentage after the traffic shift showed no errors. SRE watches the canary percentage during every traffic shift window. Rollback triggers if the canary percentage error rate exceeds the threshold. The traffic shift completed and the canary percentage is now at full production.",
+          "turn_start": 1,
+          "turn_end": 1,
+          "timestamp_start": "2026-11-26T09:05:00Z",
+          "timestamp_end": "2026-11-26T09:05:00Z"
+        }
+      ]
+    }
+  ],
+  "artifacts": [],
+  "queries": [
+    {
+      "query_id": "q-diluted",
+      "query": "webhook retry backoff jitter",
+      "relevant": {"eval-sp-a1": 2}
+    },
+    {
+      "query_id": "q-control",
+      "query": "canary percentage traffic shift",
+      "relevant": {"eval-sp-b2": 2}
+    }
+  ]
+}

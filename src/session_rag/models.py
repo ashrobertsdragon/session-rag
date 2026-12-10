@@ -202,6 +202,22 @@ class ChunkRecord:
 
 
 @dataclass(slots=True)
+class PassageRecord:
+    """Focused search unit derived from a parent chunk (small-to-big retrieval)."""
+
+    passage_id: str
+    chunk_id: str
+    session_uid: str | None
+    artifact_uid: str | None
+    project_slug: str
+    harness: str
+    record_kind: str
+    passage_index: int
+    text: str
+    token_count: int
+
+
+@dataclass(slots=True)
 class ChangelogEntry:
     """Append-only incremental delta record for downstream embedding pipelines."""
 
@@ -214,7 +230,7 @@ class ChangelogEntry:
 
 
 VALID_TEMPORAL_ORDERS = ("relevance", "newest", "oldest")
-VALID_SEARCH_LEVELS = ("chunk", "session")
+VALID_SEARCH_LEVELS = ("chunk", "session", "passage")
 
 
 @dataclass(slots=True)
@@ -264,12 +280,16 @@ class SearchHit:
     snippet: str
     text: str
     tool_names: list[str] = field(default_factory=list)
+    passage_id: str | None = None
+    passage_snippet: str | None = None
 
     def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "chunk_id": self.chunk_id,
             "score": round(self.score, 6),
             "retrieval_source": self.source,
+            "passage_id": self.passage_id,
+            "passage_snippet": self.passage_snippet,
             "project_slug": self.project_slug,
             "harness": self.harness,
             "record_kind": self.record_kind,

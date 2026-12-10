@@ -93,6 +93,21 @@ def _utc_now() -> str:
     return datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
 
 
+def split_passages(
+    text: str, passage_tokens: int, counter: TokenCounter | None = None
+) -> list[str]:
+    """Tile chunk text into focused search passages (no overlap, deterministic).
+
+    Passages are the small retrieval unit in small-to-big search: ranking
+    happens per passage while reading expands to the parent chunk.
+    """
+    if not text.strip() or passage_tokens <= 0:
+        return []
+    tc = counter or get_token_counter()
+    pieces = tc.split_by_tokens(text, passage_tokens, 0)
+    return [p for p in pieces if p.strip()]
+
+
 def _truncate_text(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:
         return text
@@ -151,7 +166,6 @@ def _split_oversized_text(
     if counter.count(text) <= budget_tokens:
         return [text]
 
-    # Split on blank lines first (respecting fenced code blocks as atomic where possible)
     paragraphs: list[str] = []
     buf: list[str] = []
     in_fence = False
@@ -182,7 +196,7 @@ def _split_oversized_text(
         p_toks = counter.count(para)
         if p_toks > budget_tokens:
             flush()
-            # Split oversized paragraph by lines, then tokens
+
             line_buf: list[str] = []
             line_toks = 0
             for ln in para.splitlines():

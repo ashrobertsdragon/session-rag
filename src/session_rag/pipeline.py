@@ -451,7 +451,12 @@ class SyncPipeline:
                             chunks,
                             report,
                         )
-                        proj_changed += catalog.upsert_session(sess, chunks)
+                        proj_changed += catalog.upsert_session(
+                            sess,
+                            chunks,
+                            passage_tokens=self.cfg.chunking.passage_tokens,
+                            counter=self.counter,
+                        )
                         report.sessions_upserted += 1
                         registry.upsert_source_state(
                             smeta[0],
@@ -480,7 +485,12 @@ class SyncPipeline:
                             chunks,
                             report,
                         )
-                        proj_changed += catalog.upsert_artifact(art, chunks)
+                        proj_changed += catalog.upsert_artifact(
+                            art,
+                            chunks,
+                            passage_tokens=self.cfg.chunking.passage_tokens,
+                            counter=self.counter,
+                        )
                         report.artifacts_upserted += 1
                         registry.upsert_source_state(
                             smeta[0],
@@ -515,7 +525,12 @@ class SyncPipeline:
                                 chunks,
                                 report,
                             )
-                            proj_changed += catalog.upsert_session(existing_s, chunks)
+                            proj_changed += catalog.upsert_session(
+                                existing_s,
+                                chunks,
+                                passage_tokens=self.cfg.chunking.passage_tokens,
+                                counter=self.counter,
+                            )
                         for existing_a in catalog.load_all_artifacts():
                             if existing_a.artifact_uid in upserted_aids:
                                 continue
@@ -533,7 +548,12 @@ class SyncPipeline:
                                 chunks,
                                 report,
                             )
-                            proj_changed += catalog.upsert_artifact(existing_a, chunks)
+                            proj_changed += catalog.upsert_artifact(
+                                existing_a,
+                                chunks,
+                                passage_tokens=self.cfg.chunking.passage_tokens,
+                                counter=self.counter,
+                            )
 
                     catalog.set_meta("chunker_fingerprint", chunk_fp)
                     catalog.set_meta("last_refreshed_at", now)
@@ -673,7 +693,12 @@ class SyncPipeline:
                     collected_at=now,
                     counter=self.counter,
                 )
-                changed = catalog.upsert_session(sess, chunks)
+                changed = catalog.upsert_session(
+                    sess,
+                    chunks,
+                    passage_tokens=self.cfg.chunking.passage_tokens,
+                    counter=self.counter,
+                )
                 catalog.set_meta("chunker_fingerprint", chunk_fp)
                 catalog.set_meta("last_refreshed_at", now)
                 st = catalog.stats()

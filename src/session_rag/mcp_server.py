@@ -37,7 +37,7 @@ RecordKind = Literal["transcript", "subagent_transcript", "fts_fallback", "artif
 ArtifactKind = Literal["artifact", "memory"]
 RetrieverMode = Literal["hybrid", "fts5", "vector"]
 TemporalOrder = Literal["relevance", "newest", "oldest"]
-SearchLevel = Literal["chunk", "session"]
+SearchLevel = Literal["chunk", "session", "passage"]
 
 _READONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
@@ -201,8 +201,9 @@ def create_mcp_server(
             SearchLevel,
             Field(
                 description=(
-                    "Search level: 'chunk' (evidence passages) or 'session' "
-                    "(session/artifact summaries with expanded evidence children)."
+                    "Search level: 'chunk' (evidence passages), 'session' "
+                    "(session/artifact summaries with expanded evidence children), "
+                    "or 'passage' (focused passages expanded to parent chunks)."
                 )
             ),
         ] = "chunk",

@@ -770,8 +770,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_q.add_argument(
         "--level",
         default="chunk",
-        choices=["chunk", "session"],
-        help="Search evidence chunks or session/artifact summaries with expansion",
+        choices=["chunk", "session", "passage"],
+        help="Search evidence chunks, session/artifact summaries, or focused passages",
     )
     p_q.add_argument("--format", default="markdown", choices=["markdown", "json"])
 
@@ -895,7 +895,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument(
         "--level",
         default=None,
-        choices=["chunk", "session"],
+        choices=["chunk", "session", "passage"],
         help="Search level under test (default: the eval set's declared level)",
     )
     p_eval.add_argument("--json", action="store_true", help="Emit JSON report")

@@ -155,7 +155,7 @@ def test_legacy_db_without_summary_tables_recovers(tmp_path: Path) -> None:
     raw.close()
 
     with ProjectCatalog(proj_dir, slug) as catalog:
-        assert catalog.get_meta("schema_version") == "3"
+        assert catalog.get_meta("schema_version") == "4"
         count = catalog.con.execute("SELECT COUNT(*) FROM summaries").fetchone()
         assert int(count[0]) == 0
     assert (
@@ -283,7 +283,7 @@ def test_mcp_session_level_search(synthetic_env) -> None:
     async def _run() -> None:
         tools = {t.name: t for t in await server.list_tools()}
         level_schema = tools["search_project_history"].input_schema["properties"]["level"]
-        assert level_schema.get("enum") == ["chunk", "session"]
+        assert level_schema.get("enum") == ["chunk", "session", "passage"]
         result = await server.call_tool(
             "search_project_history",
             {"query": "pyrefly", "level": "session", "mode": "fts5"},

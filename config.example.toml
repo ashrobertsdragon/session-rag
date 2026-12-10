@@ -54,6 +54,7 @@ target_tokens = 1800
 max_tokens = 2000
 min_tokens = 200
 overlap_tokens = 150
+passage_tokens = 200
 
 [filters]
 # Optional glob/prefix/slug filters. Empty include_projects means allow all.

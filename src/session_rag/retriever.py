@@ -221,6 +221,139 @@ class Fts5Retriever:
             return _order_temporally(hits, filters.order, limit)
         return hits
 
+    def _search_passages_catalog(
+        self,
+        slug: str,
+        fts_expr: str,
+        filters: SearchFilters,
+        limit: int,
+        raw_query: str = "",
+    ) -> list[SearchHit]:
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return []
+
+        clauses = ["passages_fts MATCH ?"]
+        params: list[Any] = [fts_expr]
+        if filters.harnesses:
+            ph = ",".join("?" for _ in filters.harnesses)
+            clauses.append(f"c.harness IN ({ph})")
+            params.extend(filters.harnesses)
+        if filters.record_kinds:
+            ph = ",".join("?" for _ in filters.record_kinds)
+            clauses.append(f"c.record_kind IN ({ph})")
+            params.extend(filters.record_kinds)
+        if filters.excludes_subagents():
+            clauses.append("c.record_kind != 'subagent_transcript'")
+        if filters.since:
+            clauses.append("(c.timestamp_end >= ? OR c.timestamp_start >= ?)")
+            params.extend([filters.since, filters.since])
+        if filters.until:
+            clauses.append("(c.timestamp_start <= ? OR c.timestamp_end <= ?)")
+            params.extend([filters.until, filters.until])
+
+        where_sql = " AND ".join(clauses)
+        params.append(limit)
+
+        with ProjectCatalog(proj_dir, slug) as catalog:
+            rows = catalog.con.execute(
+                f"""
+                SELECT
+                    c.*,
+                    p.passage_id AS passage_id,
+                    bm25(passages_fts, 0.0, 1.0) AS rank_score,
+                    snippet(passages_fts, 1, '[', ']', ' … ', 28) AS match_snippet
+                FROM passages_fts
+                JOIN passages p ON p.passage_id = passages_fts.passage_id
+                JOIN chunks c ON c.chunk_id = p.chunk_id
+                WHERE {where_sql}
+                ORDER BY rank_score ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+        hits: list[SearchHit] = []
+        seen: set[str] = set()
+        for r in rows:
+            chunk_id = str(r["chunk_id"])
+            if chunk_id in seen:
+                continue
+            seen.add(chunk_id)
+            raw_rank = float(r["rank_score"])
+            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            passage_snippet = str(r["match_snippet"] or "")
+            hits.append(
+                SearchHit(
+                    chunk_id=chunk_id,
+                    score=score,
+                    source="passages_fts",
+                    project_slug=str(r["project_slug"]),
+                    harness=str(r["harness"]),
+                    record_kind=str(r["record_kind"]),
+                    session_uid=r["session_uid"],
+                    artifact_uid=r["artifact_uid"],
+                    session_id=r["session_id"],
+                    title=r["title"],
+                    artifact_name=r["artifact_name"],
+                    git_branch=r["git_branch"],
+                    model=r["model"],
+                    turn_start=r["turn_start"],
+                    turn_end=r["turn_end"],
+                    timestamp_start=r["timestamp_start"],
+                    timestamp_end=r["timestamp_end"],
+                    snippet=passage_snippet
+                    or extract_body_snippet(str(r["text"]), query=raw_query),
+                    text=str(r["text"]),
+                    tool_names=json.loads(r["tool_names_json"] or "[]"),
+                    passage_id=str(r["passage_id"]),
+                    passage_snippet=passage_snippet or None,
+                )
+            )
+        return hits
+
+    def search_passages(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int = 8,
+    ) -> list[SearchHit]:
+        """Rank focused passages, return deduplicated parent chunks (small-to-big)."""
+        fts_expr = build_fts_query(query)
+        if not fts_expr:
+            return []
+
+        fetch = _temporal_pool_limit(limit, self.cfg.retriever.candidate_multiplier)
+        hits = self._search_passages_catalog(
+            project_slug, fts_expr, filters, fetch, raw_query=query
+        )
+
+        if not hits and " AND " in fts_expr:
+            hits = self._search_passages_catalog(
+                project_slug,
+                fts_expr.replace(" AND ", " OR "),
+                filters,
+                fetch,
+                raw_query=query,
+            )
+
+        if filters.include_global and project_slug != GLOBAL_SLUG:
+            global_hits = self._search_passages_catalog(
+                GLOBAL_SLUG, fts_expr, filters, max(2, fetch // 2), raw_query=query
+            )
+            seen = {h.chunk_id for h in hits}
+            hits.extend(h for h in global_hits if h.chunk_id not in seen)
+            if filters.is_temporal_order():
+                return _order_temporally(hits, filters.order, limit)
+            hits.sort(key=lambda h: h.score, reverse=True)
+            hits = hits[:limit]
+        elif filters.is_temporal_order():
+            return _order_temporally(hits, filters.order, limit)
+        else:
+            hits = hits[:limit]
+        return hits
+
     def _search_summaries_catalog(
         self,
         slug: str,
@@ -609,6 +742,8 @@ class HybridRetriever:
             )
         if level == "session":
             return self.fts.search_sessions(project_slug, query, filters, limit=limit)
+        if level == "passage":
+            return self.fts.search_passages(project_slug, query, filters, limit=limit)
         hits = self._search_inner(project_slug, query, filters, limit=limit, mode=mode)
         if filters.is_temporal_order():
             return hits

@@ -106,6 +106,7 @@ Controls token budgets for `chunk_session` and `chunk_artifact` (counted with `t
 | `max_tokens` | int | `2000` | Maximum body + overlap threshold before splitting. |
 | `min_tokens` | int | `200` | Configured minimum chunk size parameter stored in the chunker config/fingerprint. |
 | `overlap_tokens` | int | `150` | Tail overlap carried between consecutive session chunks (capped at 25% of target body budget). |
+| `passage_tokens` | int | `200` | Search passage tile size; each chunk is split into non-overlapping passages for `passage`-level retrieval. Part of the chunker fingerprint (changes trigger rechunking). |
 
 ## `[filters]`
 

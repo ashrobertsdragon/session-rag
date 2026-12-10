@@ -138,6 +138,7 @@ class ChunkingConfig:
     max_tokens: int = 2000
     min_tokens: int = 200
     overlap_tokens: int = 150
+    passage_tokens: int = 200
 
     def fingerprint(self, content: ContentConfig) -> str:
         payload = {
@@ -145,6 +146,7 @@ class ChunkingConfig:
             "max_tokens": self.max_tokens,
             "min_tokens": self.min_tokens,
             "overlap_tokens": self.overlap_tokens,
+            "passage_tokens": self.passage_tokens,
             "include_thinking": content.include_thinking,
             "include_tool_summaries": content.include_tool_summaries,
             "max_tool_arg_chars": content.max_tool_arg_chars,
@@ -486,7 +488,13 @@ def load_config(
 
     ck = data.get("chunking") or {}
     if isinstance(ck, dict):
-        for key in ("target_tokens", "max_tokens", "min_tokens", "overlap_tokens"):
+        for key in (
+            "target_tokens",
+            "max_tokens",
+            "min_tokens",
+            "overlap_tokens",
+            "passage_tokens",
+        ):
             if key in ck:
                 setattr(cfg.chunking, key, int(ck[key]))
 
@@ -672,5 +680,7 @@ def load_config(
         raise ValueError("qdrant.upsert_batch_size must be >= 1")
     if cfg.retriever.rrf_k <= 0:
         raise ValueError("retriever.rrf_k must be > 0")
+    if cfg.chunking.passage_tokens < 1:
+        raise ValueError("chunking.passage_tokens must be >= 1")
 
     return cfg
