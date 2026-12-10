@@ -1672,6 +1672,31 @@ class ProjectCatalog:
         row = self.con.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM chunk_changelog").fetchone()
         return int(row["m"]) if row else 0
 
+    def owner_chunk_texts(
+        self, session_uid: str | None, artifact_uid: str | None
+    ) -> list[tuple[str, int, str]]:
+        if session_uid:
+            rows = self.con.execute(
+                """
+                SELECT chunk_id, chunk_index, text FROM chunks
+                WHERE session_uid = ?
+                ORDER BY chunk_index ASC, chunk_id ASC
+                """,
+                (session_uid,),
+            ).fetchall()
+        elif artifact_uid:
+            rows = self.con.execute(
+                """
+                SELECT chunk_id, chunk_index, text FROM chunks
+                WHERE artifact_uid = ?
+                ORDER BY chunk_index ASC, chunk_id ASC
+                """,
+                (artifact_uid,),
+            ).fetchall()
+        else:
+            return []
+        return [(str(r["chunk_id"]), int(r["chunk_index"]), str(r["text"])) for r in rows]
+
     def get_changes(self, since_seq: int = 0) -> list[ChangelogEntry]:
         """Return compacted per-chunk delta entries after since_seq using a single JOIN query."""
         rows = self.con.execute(

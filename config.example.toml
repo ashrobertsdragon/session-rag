@@ -94,6 +94,11 @@ normalize = true
 timeout_seconds = 60.0
 query_timeout_seconds = 5.0
 max_retries = 3
+# Experimental late-chunking-style document windowing (re-embeds into a
+# fresh collection when enabled; true token-pooling late chunking needs a
+# token-embedding backend and is not implemented):
+# chunking_strategy = "late_window"
+# late_context_tokens = 512
 
 # --- API Provider Example (OpenAI / OpenRouter / Mistral / Ollama / vLLM) ---
 # provider = "openai_compatible"

@@ -14,6 +14,11 @@ from typing import Any
 from session_rag.config import AppConfig
 from session_rag.embeddings import EmbeddingProvider, LlamaCppServerManager, create_embedder
 from session_rag.enrichment import embed_text
+from session_rag.late_chunking import (
+    STRATEGY_LATE_WINDOW,
+    LateChunkItem,
+    late_window_inputs,
+)
 from session_rag.project_resolver import ProjectResolver
 from session_rag.store import ProjectCatalog, RegistryStore, chmod_private_file, ensure_private_dir
 from session_rag.vector_store import QdrantVectorStore
@@ -44,6 +49,12 @@ def watermark_seq_key(profile_fp: str) -> str:
 
 def watermark_meta_key(profile_fp: str) -> str:
     return f"qdrant_sync_meta:{profile_fp}"
+
+
+def _chunk_field(chunk: Any, name: str) -> Any:
+    if isinstance(chunk, dict):
+        return chunk.get(name)
+    return getattr(chunk, name)
 
 
 def read_project_embedding_status(catalog: ProjectCatalog, cfg: AppConfig) -> dict[str, Any]:
@@ -168,6 +179,31 @@ class EmbeddingSyncer:
             self._injected_store is None,
         )
 
+    def _embed_input_texts(self, chunks: list[Any], cat: ProjectCatalog) -> list[str]:
+        if self.cfg.embeddings.chunking_strategy != STRATEGY_LATE_WINDOW:
+            return [
+                embed_text(_chunk_field(c, "text"), _chunk_field(c, "context_text") or "")
+                for c in chunks
+            ]
+        items = [
+            LateChunkItem(
+                owner=(
+                    _chunk_field(c, "session_uid"),
+                    _chunk_field(c, "artifact_uid"),
+                ),
+                chunk_id=str(_chunk_field(c, "chunk_id")),
+                chunk_index=int(_chunk_field(c, "chunk_index") or 0),
+                text=str(_chunk_field(c, "text")),
+                context_text=str(_chunk_field(c, "context_text") or ""),
+            )
+            for c in chunks
+        ]
+        siblings = {
+            owner: cat.owner_chunk_texts(owner[0], owner[1])
+            for owner in {item.owner for item in items}
+        }
+        return late_window_inputs(items, siblings, self.cfg.embeddings.late_context_tokens)
+
     def _embed_project_with_clients(
         self,
         slug: str,
@@ -242,9 +278,7 @@ class EmbeddingSyncer:
                 total_upserted = 0
                 for start in range(0, len(live_chunks), batch_size):
                     batch = live_chunks[start : start + batch_size]
-                    vectors = embedder.embed_documents(
-                        [embed_text(c.text, c.context_text) for c in batch]
-                    )
+                    vectors = embedder.embed_documents(self._embed_input_texts(batch, cat))
                     if not collection_ready:
                         vec_dim = len(vectors[0])
                         vector_store.ensure_collection(vec_dim)
@@ -327,12 +361,7 @@ class EmbeddingSyncer:
                 deletes = [e.chunk_id for e in window if e.op == "delete"]
 
                 if upserts:
-                    vectors = embedder.embed_documents(
-                        [
-                            embed_text(str(c["text"]), str(c.get("context_text") or ""))
-                            for c in upserts
-                        ]
-                    )
+                    vectors = embedder.embed_documents(self._embed_input_texts(upserts, cat))
                     if not collection_ready:
                         vec_dim = len(vectors[0])
                         vector_store.ensure_collection(vec_dim)

@@ -210,6 +210,8 @@ class EmbeddingsConfig:
     api_key: str | None = None
     batch_size: int = 32
     max_input_tokens: int = 2048
+    chunking_strategy: str = "per_chunk"
+    late_context_tokens: int = 512
     query_prefix: str = ""
     document_prefix: str = ""
     normalize: bool = True
@@ -252,6 +254,9 @@ class EmbeddingsConfig:
             "normalize": self.normalize,
             "llama_model": llama_model,
         }
+        if self.chunking_strategy != "per_chunk":
+            payload["chunking_strategy"] = self.chunking_strategy
+            payload["late_context_tokens"] = self.late_context_tokens
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -629,6 +634,10 @@ def load_config(
         for key in ("provider", "model", "query_prefix", "document_prefix"):
             if key in emb and emb[key] is not None:
                 setattr(cfg.embeddings, key, str(emb[key]))
+        if "chunking_strategy" in emb and emb["chunking_strategy"] is not None:
+            cfg.embeddings.chunking_strategy = str(emb["chunking_strategy"])
+        if "late_context_tokens" in emb:
+            cfg.embeddings.late_context_tokens = int(emb["late_context_tokens"])
         for key in ("base_url", "api_key_env", "api_key"):
             if key in emb:
                 val = emb[key]
@@ -843,6 +852,10 @@ def load_config(
         raise ValueError("embeddings.batch_size must be >= 1")
     if cfg.embeddings.max_input_tokens < 1:
         raise ValueError("embeddings.max_input_tokens must be >= 1")
+    if cfg.embeddings.chunking_strategy not in ("per_chunk", "late_window"):
+        raise ValueError("embeddings.chunking_strategy must be 'per_chunk' or 'late_window'")
+    if cfg.embeddings.late_context_tokens < 0:
+        raise ValueError("embeddings.late_context_tokens must be >= 0")
     if cfg.qdrant.upsert_batch_size < 1:
         raise ValueError("qdrant.upsert_batch_size must be >= 1")
     if cfg.retriever.rrf_k <= 0:

@@ -167,6 +167,8 @@ Configure semantic embeddings using either a local `llama.cpp` server (`llama-se
 | `normalize` | bool | `true` | L2-normalize returned vectors client-side. |
 | `timeout_seconds` / `query_timeout_seconds` | float | `60.0` / `5.0` | Batch indexing timeout vs interactive search timeout. |
 | `max_retries` | int | `3` | Retry attempts on HTTP 429/5xx or transport errors during indexing. |
+| `chunking_strategy` | string | `"per_chunk"` | `"per_chunk"` embeds each chunk alone; `"late_window"` (experimental) prepends a truncated window of sibling chunk text so pooled embeddings carry document context. |
+| `late_context_tokens` | int | `512` | Sibling-context token budget for `late_window`; `0` disables the prefix. Strategy and budget join the profile fingerprint, so switching strategies re-embeds into a fresh collection. |
 
 `[embeddings.llama_cpp]` settings:
 
