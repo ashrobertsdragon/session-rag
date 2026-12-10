@@ -1,0 +1,128 @@
+{
+  "name": "hierarchy_v1",
+  "version": 1,
+  "level": "session",
+  "description": "Hierarchical benchmark: broad discovery queries judged against session summary nodes (summary:session:<uid>), with parent-to-evidence expansion.",
+  "project_slug": "eval-hierarchy",
+  "sessions": [
+    {
+      "session_uid": "muse:default:eval-h-rate",
+      "harness": "muse",
+      "profile": "default",
+      "session_id": "eval-h-rate",
+      "record_kind": "transcript",
+      "title": "Rate limiter tuning",
+      "git_branch": "feat/auth",
+      "model": "muse-pro",
+      "passages": [
+        {
+          "chunk_id": "eval-h-r1",
+          "text": "API gateway request throttling review: current token bucket settings drop legitimate traffic at peak.",
+          "turn_start": 0,
+          "turn_end": 0,
+          "timestamp_start": "2026-11-25T08:00:00Z",
+          "timestamp_end": "2026-11-25T08:00:00Z"
+        },
+        {
+          "chunk_id": "eval-h-r2",
+          "text": "Burst capacity absorbs 10x spikes after the refill tuning in auth/rate_limit.py.",
+          "tool_names": ["edit_file"],
+          "turn_start": 1,
+          "turn_end": 1,
+          "timestamp_start": "2026-11-25T08:05:00Z",
+          "timestamp_end": "2026-11-25T08:05:00Z"
+        },
+        {
+          "chunk_id": "eval-h-r3",
+          "text": "Sustained load holds 400 RPS with short bursts; gateway dashboards confirm recovery.",
+          "turn_start": 2,
+          "turn_end": 2,
+          "timestamp_start": "2026-11-25T08:10:00Z",
+          "timestamp_end": "2026-11-25T08:10:00Z"
+        }
+      ]
+    },
+    {
+      "session_uid": "antigravity:default:eval-h-auth",
+      "harness": "antigravity",
+      "profile": "default",
+      "session_id": "eval-h-auth",
+      "record_kind": "transcript",
+      "title": "Auth middleware refactor",
+      "model": "gemini-4-neon",
+      "passages": [
+        {
+          "chunk_id": "eval-h-a1",
+          "text": "JWT auth middleware rotation strategy design session with the platform team.",
+          "turn_start": 0,
+          "turn_end": 0,
+          "timestamp_start": "2026-11-25T09:00:00Z",
+          "timestamp_end": "2026-11-25T09:00:00Z"
+        },
+        {
+          "chunk_id": "eval-h-a2",
+          "text": "Dual-key JWKS window keeps active tokens valid while signing keys rotate every 24 hours.",
+          "tool_names": ["run_command"],
+          "turn_start": 1,
+          "turn_end": 1,
+          "timestamp_start": "2026-11-25T09:05:00Z",
+          "timestamp_end": "2026-11-25T09:05:00Z"
+        },
+        {
+          "chunk_id": "eval-h-a3",
+          "text": "Overlapping signing keys verified against the rotation window; auth suite reports 12 passed.",
+          "turn_start": 2,
+          "turn_end": 2,
+          "timestamp_start": "2026-11-25T09:10:00Z",
+          "timestamp_end": "2026-11-25T09:10:00Z"
+        }
+      ]
+    },
+    {
+      "session_uid": "codex:default:eval-h-cache",
+      "harness": "codex",
+      "profile": "default",
+      "session_id": "eval-h-cache",
+      "record_kind": "transcript",
+      "title": "Cache typing fix",
+      "model": "gpt-5.4-codex",
+      "passages": [
+        {
+          "chunk_id": "eval-h-c1",
+          "text": "Fix the pyrefly type warnings in core/cache.py before the release branch cuts.",
+          "turn_start": 0,
+          "turn_end": 0,
+          "timestamp_start": "2026-11-25T10:00:00Z",
+          "timestamp_end": "2026-11-25T10:00:00Z"
+        },
+        {
+          "chunk_id": "eval-h-c2",
+          "text": "Fixed the pyrefly generic annotations; the cache loader is clean and tests pass.",
+          "tool_names": ["exec_command"],
+          "turn_start": 1,
+          "turn_end": 1,
+          "timestamp_start": "2026-11-25T10:05:00Z",
+          "timestamp_end": "2026-11-25T10:05:00Z"
+        }
+      ]
+    }
+  ],
+  "artifacts": [],
+  "queries": [
+    {
+      "query_id": "q-broad-ratelimit",
+      "query": "API gateway throttling sustained bursts",
+      "relevant": {"summary:session:muse:default:eval-h-rate": 2}
+    },
+    {
+      "query_id": "q-broad-auth",
+      "query": "JWT signing keys rotation strategy",
+      "relevant": {"summary:session:antigravity:default:eval-h-auth": 2}
+    },
+    {
+      "query_id": "q-broad-cache",
+      "query": "pyrefly generic annotations cache loader",
+      "relevant": {"summary:session:codex:default:eval-h-cache": 2}
+    }
+  ]
+}

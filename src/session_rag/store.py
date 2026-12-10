@@ -12,6 +12,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from session_rag.hierarchy import (
+    SUMMARY_RECIPE_VERSION,
+    SummaryDraft,
+    summarize_artifact,
+    summarize_session,
+)
 from session_rag.models import (
     ArtifactRecord,
     ChangelogEntry,
@@ -22,7 +28,7 @@ from session_rag.models import (
     TurnRecord,
 )
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 
 _CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
@@ -278,6 +284,32 @@ CREATE TABLE IF NOT EXISTS chunk_changelog (
     op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete')),
     content_hash TEXT,
     recorded_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS summaries (
+    summary_id       TEXT PRIMARY KEY,
+    level            TEXT NOT NULL,
+    session_uid      TEXT REFERENCES sessions(session_uid) ON DELETE CASCADE,
+    artifact_uid     TEXT REFERENCES artifacts(artifact_uid) ON DELETE CASCADE,
+    project_slug     TEXT NOT NULL,
+    harness          TEXT NOT NULL,
+    profile          TEXT NOT NULL,
+    record_kind      TEXT NOT NULL,
+    title            TEXT,
+    text             TEXT NOT NULL,
+    token_count      INTEGER NOT NULL DEFAULT 0,
+    timestamp_start  TEXT,
+    timestamp_end    TEXT,
+    recipe_version   TEXT NOT NULL,
+    collected_at     TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS summaries_fts USING fts5(
+    summary_id UNINDEXED,
+    harness,
+    title,
+    text,
+    tokenize = 'unicode61 remove_diacritics 2'
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at DESC);
@@ -692,6 +724,59 @@ class ProjectCatalog:
 
         return len(deleted_ids) + len(changed_or_added)
 
+    def _replace_summary(
+        self,
+        draft: SummaryDraft,
+        *,
+        session_uid: str | None,
+        artifact_uid: str | None,
+        harness: str,
+        profile: str,
+        record_kind: str,
+        title: str | None,
+        collected_at: str,
+    ) -> None:
+        """Replace one summary node and its FTS row (call inside the owner upsert tx)."""
+        row = self.con.execute(
+            "SELECT rowid FROM summaries_fts WHERE summary_id = ?", (draft.summary_id,)
+        ).fetchone()
+        if row is not None:
+            self.con.execute("DELETE FROM summaries_fts WHERE rowid = ?", (int(row[0]),))
+        self.con.execute("DELETE FROM summaries WHERE summary_id = ?", (draft.summary_id,))
+        cur = self.con.execute(
+            """
+            INSERT INTO summaries (
+                summary_id, level, session_uid, artifact_uid, project_slug,
+                harness, profile, record_kind, title, text, token_count,
+                timestamp_start, timestamp_end, recipe_version, collected_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                draft.summary_id,
+                draft.level,
+                session_uid,
+                artifact_uid,
+                self.project_slug,
+                harness,
+                profile,
+                record_kind,
+                title,
+                draft.text,
+                draft.token_count,
+                draft.timestamp_start,
+                draft.timestamp_end,
+                SUMMARY_RECIPE_VERSION,
+                collected_at,
+            ),
+        )
+        self.con.execute(
+            """
+            INSERT INTO summaries_fts (rowid, summary_id, harness, title, text)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (cur.lastrowid, draft.summary_id, harness, title or "", draft.text),
+        )
+
     def upsert_session(self, session: SessionRecord, chunks: list[ChunkRecord]) -> int:
         """Transactionally upsert a session, its turns, and its chunks. Returns changed chunk count."""
         now = _utc_now()
@@ -774,6 +859,16 @@ class ProjectCatalog:
                         t.redaction_count,
                     ),
                 )
+            self._replace_summary(
+                summarize_session(session),
+                session_uid=session.session_uid,
+                artifact_uid=None,
+                harness=session.harness,
+                profile=session.profile,
+                record_kind=session.record_kind,
+                title=session.title,
+                collected_at=now,
+            )
             return self._replace_owner_chunks("session_uid", session.session_uid, chunks)
 
     def upsert_artifact(self, artifact: ArtifactRecord, chunks: list[ChunkRecord]) -> int:
@@ -819,6 +914,16 @@ class ProjectCatalog:
                     artifact.redaction_count,
                     now,
                 ),
+            )
+            self._replace_summary(
+                summarize_artifact(artifact),
+                session_uid=None,
+                artifact_uid=artifact.artifact_uid,
+                harness=artifact.harness,
+                profile=artifact.profile,
+                record_kind=artifact.record_kind,
+                title=artifact.title,
+                collected_at=now,
             )
             return self._replace_owner_chunks("artifact_uid", artifact.artifact_uid, chunks)
 

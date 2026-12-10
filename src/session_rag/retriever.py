@@ -19,7 +19,13 @@ from session_rag.embeddings import (
     create_embedder,
     prepare_text_for_embedding,
 )
-from session_rag.models import VALID_TEMPORAL_ORDERS, SearchFilters, SearchHit
+from session_rag.models import (
+    VALID_SEARCH_LEVELS,
+    VALID_TEMPORAL_ORDERS,
+    SearchFilters,
+    SearchHit,
+    SummaryHit,
+)
 from session_rag.project_resolver import GLOBAL_SLUG, ProjectResolver
 from session_rag.rerank import Reranker, create_reranker
 from session_rag.store import ProjectCatalog, RegistryStore
@@ -30,10 +36,11 @@ logger = logging.getLogger(__name__)
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+")
 
 _TEMPORAL_POOL_MIN = 64
+_EXPANSION_CHILDREN = 3
 
 
-def _chunk_epoch(hit: SearchHit) -> float | None:
-    """Best-effort epoch for ordering; None when the chunk has no usable timestamp."""
+def _chunk_epoch(hit: SearchHit | SummaryHit) -> float | None:
+    """Best-effort epoch for ordering; None when the hit has no usable timestamp."""
     for value in (hit.timestamp_start, hit.timestamp_end):
         if not value:
             continue
@@ -47,10 +54,12 @@ def _chunk_epoch(hit: SearchHit) -> float | None:
     return None
 
 
-def _order_temporally(hits: list[SearchHit], order: str, limit: int) -> list[SearchHit]:
-    """Order-then-limit by chunk timestamp; undated chunks sink last (stable)."""
-    dated: list[tuple[float, SearchHit]] = []
-    undated: list[SearchHit] = []
+def _order_temporally(
+    hits: list[SearchHit] | list[SummaryHit], order: str, limit: int
+) -> list[SearchHit] | list[SummaryHit]:
+    """Order-then-limit by hit timestamp; undated hits sink last (stable)."""
+    dated: list[tuple[float, SearchHit | SummaryHit]] = []
+    undated: list[SearchHit | SummaryHit] = []
     for h in hits:
         epoch = _chunk_epoch(h)
         if epoch is None:
@@ -210,6 +219,171 @@ class Fts5Retriever:
             hits = hits[:limit]
         elif filters.is_temporal_order():
             return _order_temporally(hits, filters.order, limit)
+        return hits
+
+    def _search_summaries_catalog(
+        self,
+        slug: str,
+        fts_expr: str,
+        filters: SearchFilters,
+        limit: int,
+        raw_query: str = "",
+    ) -> list[SummaryHit]:
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return []
+
+        clauses = ["summaries_fts MATCH ?"]
+        params: list[Any] = [fts_expr]
+        if filters.harnesses:
+            ph = ",".join("?" for _ in filters.harnesses)
+            clauses.append(f"s.harness IN ({ph})")
+            params.extend(filters.harnesses)
+        if filters.record_kinds:
+            ph = ",".join("?" for _ in filters.record_kinds)
+            clauses.append(f"s.record_kind IN ({ph})")
+            params.extend(filters.record_kinds)
+        if filters.excludes_subagents():
+            clauses.append("s.record_kind != 'subagent_transcript'")
+        if filters.since:
+            clauses.append("(s.timestamp_end >= ? OR s.timestamp_start >= ?)")
+            params.extend([filters.since, filters.since])
+        if filters.until:
+            clauses.append("(s.timestamp_start <= ? OR s.timestamp_end <= ?)")
+            params.extend([filters.until, filters.until])
+
+        where_sql = " AND ".join(clauses)
+        params.append(limit)
+
+        with ProjectCatalog(proj_dir, slug) as catalog:
+            rows = catalog.con.execute(
+                f"""
+                SELECT
+                    s.*,
+                    bm25(summaries_fts, 0.0, 1.0, 4.0, 1.0) AS rank_score,
+                    snippet(summaries_fts, 3, '[', ']', ' … ', 28) AS match_snippet
+                FROM summaries_fts
+                JOIN summaries s ON s.summary_id = summaries_fts.summary_id
+                WHERE {where_sql}
+                ORDER BY rank_score ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+        hits: list[SummaryHit] = []
+        for r in rows:
+            raw_rank = float(r["rank_score"])
+            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            hits.append(
+                SummaryHit(
+                    summary_id=str(r["summary_id"]),
+                    level=str(r["level"]),
+                    score=score,
+                    source="summaries_fts",
+                    project_slug=str(r["project_slug"]),
+                    harness=str(r["harness"]),
+                    record_kind=str(r["record_kind"]),
+                    session_uid=r["session_uid"],
+                    artifact_uid=r["artifact_uid"],
+                    title=r["title"],
+                    timestamp_start=r["timestamp_start"],
+                    timestamp_end=r["timestamp_end"],
+                    snippet=str(
+                        r["match_snippet"] or extract_body_snippet(str(r["text"]), query=raw_query)
+                    ),
+                    text=str(r["text"]),
+                )
+            )
+        return hits
+
+    def _rank_owner_children(
+        self,
+        slug: str,
+        owner_col: str,
+        owner_uid: str,
+        fts_expr: str,
+        raw_query: str = "",
+    ) -> list[dict[str, Any]]:
+        """Top-ranked evidence chunks within one summary owner (parent expansion)."""
+        if owner_col not in ("session_uid", "artifact_uid"):
+            raise ValueError(f"Invalid owner column {owner_col!r}")
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return []
+        with ProjectCatalog(proj_dir, slug) as catalog:
+            rows = catalog.con.execute(
+                f"""
+                SELECT
+                    c.chunk_id AS chunk_id,
+                    c.text AS text,
+                    snippet(chunks_fts, 7, '[', ']', ' … ', 24) AS match_snippet
+                FROM chunks_fts
+                JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
+                WHERE chunks_fts MATCH ? AND c.{owner_col} = ?
+                ORDER BY bm25(chunks_fts) ASC
+                LIMIT ?
+                """,
+                [fts_expr, owner_uid, _EXPANSION_CHILDREN],
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            fallback = extract_body_snippet(str(r["text"]), query=raw_query)
+            out.append(
+                {"chunk_id": str(r["chunk_id"]), "snippet": str(r["match_snippet"] or fallback)}
+            )
+        return out
+
+    def search_sessions(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int = 8,
+    ) -> list[SummaryHit]:
+        """Search the summary level and expand each hit to its evidence chunks."""
+        fts_expr = build_fts_query(query)
+        if not fts_expr:
+            return []
+
+        fetch = limit
+        if filters.is_temporal_order():
+            fetch = _temporal_pool_limit(limit, self.cfg.retriever.candidate_multiplier)
+        hits = self._search_summaries_catalog(
+            project_slug, fts_expr, filters, fetch, raw_query=query
+        )
+        effective_expr = fts_expr
+        if not hits and " AND " in fts_expr:
+            effective_expr = fts_expr.replace(" AND ", " OR ")
+            hits = self._search_summaries_catalog(
+                project_slug, effective_expr, filters, fetch, raw_query=query
+            )
+
+        if filters.include_global and project_slug != GLOBAL_SLUG:
+            global_hits = self._search_summaries_catalog(
+                GLOBAL_SLUG, effective_expr, filters, max(2, fetch // 2), raw_query=query
+            )
+            hits.extend(global_hits)
+            if filters.is_temporal_order():
+                hits = _order_temporally(hits, filters.order, limit)
+            else:
+                hits.sort(key=lambda h: h.score, reverse=True)
+                hits = hits[:limit]
+        elif filters.is_temporal_order():
+            hits = _order_temporally(hits, filters.order, limit)
+        else:
+            hits = hits[:limit]
+
+        for hit in hits:
+            if hit.session_uid:
+                owner_col, owner_uid = "session_uid", hit.session_uid
+            elif hit.artifact_uid:
+                owner_col, owner_uid = "artifact_uid", hit.artifact_uid
+            else:
+                continue
+            hit.child_chunks = self._rank_owner_children(
+                hit.project_slug, owner_col, owner_uid, effective_expr, raw_query=query
+            )
         return hits
 
 
@@ -423,11 +597,18 @@ class HybridRetriever:
         filters: SearchFilters,
         limit: int = 8,
         mode: str | None = None,
-    ) -> list[SearchHit]:
+        level: str = "chunk",
+    ) -> list[SearchHit] | list[SummaryHit]:
         if filters.order not in VALID_TEMPORAL_ORDERS:
             raise ValueError(
                 f"Invalid temporal order {filters.order!r}; expected one of {VALID_TEMPORAL_ORDERS}"
             )
+        if level not in VALID_SEARCH_LEVELS:
+            raise ValueError(
+                f"Invalid search level {level!r}; expected one of {VALID_SEARCH_LEVELS}"
+            )
+        if level == "session":
+            return self.fts.search_sessions(project_slug, query, filters, limit=limit)
         hits = self._search_inner(project_slug, query, filters, limit=limit, mode=mode)
         if filters.is_temporal_order():
             return hits
@@ -609,7 +790,8 @@ class ProjectReader:
         include_subagents: bool = False,
         mode: str | None = None,
         order: str = "relevance",
-    ) -> tuple[dict[str, Any], list[SearchHit]]:
+        level: str = "chunk",
+    ) -> tuple[dict[str, Any], list[SearchHit] | list[SummaryHit]]:
         resolved = self.resolve_project(project_target)
         filters = SearchFilters(
             harnesses=harnesses,
@@ -621,7 +803,7 @@ class ProjectReader:
             include_subagents=include_subagents,
         )
         hits = self.retriever.search(
-            resolved["project_slug"], query, filters, limit=limit, mode=mode
+            resolved["project_slug"], query, filters, limit=limit, mode=mode, level=level
         )
         return resolved, hits
 

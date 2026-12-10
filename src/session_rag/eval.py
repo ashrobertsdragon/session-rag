@@ -29,7 +29,14 @@ from typing import Any
 
 from session_rag.chunking import get_token_counter
 from session_rag.config import AppConfig
-from session_rag.models import ArtifactRecord, ChunkRecord, SearchFilters, SessionRecord
+from session_rag.models import (
+    ArtifactRecord,
+    ChunkRecord,
+    SearchFilters,
+    SessionRecord,
+    ToolCallSummary,
+    TurnRecord,
+)
 from session_rag.store import ProjectCatalog, ensure_private_dir
 
 logger = logging.getLogger(__name__)
@@ -88,6 +95,7 @@ class EvalSet:
     version: int
     description: str
     project_slug: str
+    level: str
     sessions: list[dict[str, Any]]
     artifacts: list[dict[str, Any]]
     queries: list[EvalQuery]
@@ -99,6 +107,7 @@ class EvalSet:
             version=int(data.get("version", 1)),
             description=str(data.get("description", "")),
             project_slug=str(data.get("project_slug", "eval-history")),
+            level=str(data.get("level", "chunk")),
             sessions=list(data.get("sessions", [])),
             artifacts=list(data.get("artifacts", [])),
             queries=[EvalQuery.from_dict(q) for q in data.get("queries", [])],
@@ -208,6 +217,7 @@ def build_eval_catalog(eval_set: EvalSet, cfg: AppConfig, *, include_context: bo
             version=eval_set.version,
             description=eval_set.description,
             project_slug=eval_set.project_slug,
+            level=eval_set.level,
             sessions=stripped_sessions,
             artifacts=stripped_artifacts,
             queries=eval_set.queries,
@@ -229,6 +239,24 @@ def build_eval_catalog(eval_set: EvalSet, cfg: AppConfig, *, include_context: bo
                 model=owner.get("model"),
             )
             passages = list(owner.get("passages", []))
+            starts = sorted(p.get("timestamp_start") for p in passages if p.get("timestamp_start"))
+            ends = sorted(p.get("timestamp_end") for p in passages if p.get("timestamp_end"))
+            if starts:
+                session.started_at = starts[0]
+            if ends:
+                session.ended_at = ends[-1]
+            session.turns = [
+                TurnRecord(
+                    turn_index=idx,
+                    role="user" if idx % 2 == 0 else "assistant",
+                    timestamp=p.get("timestamp_start"),
+                    text=str(p.get("text", "")),
+                    tool_calls=[
+                        ToolCallSummary(tool_name=name) for name in p.get("tool_names", [])
+                    ],
+                )
+                for idx, p in enumerate(passages)
+            ]
             chunks = [
                 _passage_chunk(
                     p,

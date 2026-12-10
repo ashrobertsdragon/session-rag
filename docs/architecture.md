@@ -76,6 +76,7 @@ On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip
 - `chunks`: Materialized chunks with provenance, turn range, timestamps, `content_hash`, `token_count`, `char_count`, and tool metadata.
 - `chunks_fts`: FTS5 virtual table (`tokenize = 'unicode61 remove_diacritics 2'`) indexing `harness`, `record_kind` (unindexed), `chunk_id` (unindexed), `title`, `artifact_name`, `git_branch`, `tool_names`, `text`, and generated `context` keys (Contextual BM25; BM25 weight `2.0`).
 - `chunk_changelog`: Append-only `seq`-ordered log of `upsert` and `delete` events per `chunk_id`.
+- `summaries` + `summaries_fts`: One extractive summary node per session/artifact (`summary:{level}:{uid}`) built from titles, AGF summaries, tool names, and first/last turn excerpts (`extractive-v1` recipe). Powers session-level discovery with parent-to-evidence expansion; backfills on the next sync for pre-v3 catalogs.
 
 ## Redaction & Chunking Pipeline
 

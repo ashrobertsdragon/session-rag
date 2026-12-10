@@ -214,6 +214,7 @@ class ChangelogEntry:
 
 
 VALID_TEMPORAL_ORDERS = ("relevance", "newest", "oldest")
+VALID_SEARCH_LEVELS = ("chunk", "session")
 
 
 @dataclass(slots=True)
@@ -284,6 +285,48 @@ class SearchHit:
             "timestamp_start": self.timestamp_start,
             "timestamp_end": self.timestamp_end,
             "tool_names": self.tool_names,
+            "snippet": self.snippet,
+        }
+        if include_full_text:
+            payload["text"] = self.text
+        return payload
+
+
+@dataclass(slots=True)
+class SummaryHit:
+    """Session/artifact-level match with parent-to-evidence expansion children."""
+
+    summary_id: str
+    level: str
+    score: float
+    source: str
+    project_slug: str
+    harness: str
+    record_kind: str
+    session_uid: str | None
+    artifact_uid: str | None
+    title: str | None
+    timestamp_start: str | None
+    timestamp_end: str | None
+    snippet: str
+    text: str
+    child_chunks: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "summary_id": self.summary_id,
+            "level": self.level,
+            "score": round(self.score, 6),
+            "retrieval_source": self.source,
+            "project_slug": self.project_slug,
+            "harness": self.harness,
+            "record_kind": self.record_kind,
+            "session_uid": self.session_uid,
+            "artifact_uid": self.artifact_uid,
+            "title": self.title,
+            "timestamp_start": self.timestamp_start,
+            "timestamp_end": self.timestamp_end,
+            "child_chunks": self.child_chunks,
             "snippet": self.snippet,
         }
         if include_full_text:

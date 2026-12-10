@@ -18,7 +18,7 @@ from session_rag.eval import build_eval_catalog, load_eval_set, run_eval
 from session_rag.exporters import export_project, serialize_changelog_entries
 from session_rag.hooks import render_integration_snippets, run_ingest_hook
 from session_rag.mcp_server import run_mcp_stdio
-from session_rag.models import SearchFilters
+from session_rag.models import SearchFilters, SummaryHit
 from session_rag.pipeline import SyncPipeline
 from session_rag.project_resolver import ProjectResolver
 from session_rag.qdrant_container import qdrant_down, qdrant_logs, qdrant_status, qdrant_up
@@ -176,6 +176,7 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         include_subagents=args.include_subagents,
         mode=args.mode,
         order=args.order,
+        level=args.level,
     )
     if args.format == "json":
         print(
@@ -195,6 +196,18 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         print("No matching history chunks found.")
         return 0
     for idx, h in enumerate(hits, start=1):
+        if isinstance(h, SummaryHit):
+            print(
+                f"## {idx}. [{h.harness}/{h.record_kind}] {h.title or h.summary_id} "
+                f"(score={h.score:.4f}, source={h.source})"
+            )
+            owner = h.session_uid or h.artifact_uid or h.summary_id
+            print(f"- {h.level}: `{owner}` | time: `{h.timestamp_start}`")
+            print(f"\n{h.text if args.full_text else h.snippet}\n")
+            for child in h.child_chunks:
+                print(f"  - evidence `{child['chunk_id']}`: {child['snippet']}")
+            print()
+            continue
         label = h.title or h.artifact_name or h.session_id or h.chunk_id
         turns = f" turns {h.turn_start}-{h.turn_end}" if h.turn_start is not None else ""
         print(
@@ -586,9 +599,13 @@ def _cmd_eval(args: argparse.Namespace, _cfg: AppConfig) -> int:
         build_eval_catalog(eval_set, eval_cfg, include_context=not args.strip_context)
         retriever = HybridRetriever(eval_cfg)
 
+        eval_level = args.level or eval_set.level
+
         def retrieve(query: str, filters: SearchFilters, limit: int, mode: str | None) -> list[str]:
-            hits = retriever.search(eval_set.project_slug, query, filters, limit=limit, mode=mode)
-            return [h.chunk_id for h in hits]
+            hits = retriever.search(
+                eval_set.project_slug, query, filters, limit=limit, mode=mode, level=eval_level
+            )
+            return [h.summary_id if eval_level == "session" else h.chunk_id for h in hits]
 
         report = run_eval(
             retrieve, eval_set, k_values=k_values, limit=args.limit, default_mode=args.mode
@@ -597,7 +614,8 @@ def _cmd_eval(args: argparse.Namespace, _cfg: AppConfig) -> int:
         print(json.dumps(report.to_dict(), indent=2))
         return 0
     print(
-        f"# Eval: {report.eval_set} v{report.eval_version} (mode={report.mode}, limit={report.limit})"
+        f"# Eval: {report.eval_set} v{report.eval_version} "
+        f"(mode={report.mode}, level={args.level or eval_set.level}, limit={report.limit})"
     )
     print(
         f"Judged queries: {report.judged_queries}/{len(report.results)}  "
@@ -749,6 +767,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["hybrid", "fts5", "vector"],
         help="Override retrieval strategy (default: config retriever.mode)",
     )
+    p_q.add_argument(
+        "--level",
+        default="chunk",
+        choices=["chunk", "session"],
+        help="Search evidence chunks or session/artifact summaries with expansion",
+    )
     p_q.add_argument("--format", default="markdown", choices=["markdown", "json"])
 
     p_tl = sub.add_parser(
@@ -867,6 +891,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--strip-context",
         action="store_true",
         help="Drop passage context keys to measure the unenriched baseline",
+    )
+    p_eval.add_argument(
+        "--level",
+        default=None,
+        choices=["chunk", "session"],
+        help="Search level under test (default: the eval set's declared level)",
     )
     p_eval.add_argument("--json", action="store_true", help="Emit JSON report")
 

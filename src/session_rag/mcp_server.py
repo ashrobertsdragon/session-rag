@@ -22,7 +22,11 @@ from session_rag.config import (
     VALID_RETRIEVER_MODES,
     AppConfig,
 )
-from session_rag.models import CONTENT_TRUST_NOTICE, VALID_TEMPORAL_ORDERS
+from session_rag.models import (
+    CONTENT_TRUST_NOTICE,
+    VALID_SEARCH_LEVELS,
+    VALID_TEMPORAL_ORDERS,
+)
 from session_rag.pipeline import SyncPipeline
 from session_rag.retriever import ProjectReader
 
@@ -33,6 +37,7 @@ RecordKind = Literal["transcript", "subagent_transcript", "fts_fallback", "artif
 ArtifactKind = Literal["artifact", "memory"]
 RetrieverMode = Literal["hybrid", "fts5", "vector"]
 TemporalOrder = Literal["relevance", "newest", "oldest"]
+SearchLevel = Literal["chunk", "session"]
 
 _READONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
@@ -192,6 +197,15 @@ def create_mcp_server(
                 )
             ),
         ] = None,
+        level: Annotated[
+            SearchLevel,
+            Field(
+                description=(
+                    "Search level: 'chunk' (evidence passages) or 'session' "
+                    "(session/artifact summaries with expanded evidence children)."
+                )
+            ),
+        ] = "chunk",
     ) -> dict[str, Any]:
         if mode is not None and mode not in VALID_RETRIEVER_MODES:
             raise ValueError(f"Invalid mode {mode!r}; valid values: {list(VALID_RETRIEVER_MODES)}")
@@ -199,6 +213,8 @@ def create_mcp_server(
             raise ValueError(
                 f"Invalid order {order!r}; valid values: {list(VALID_TEMPORAL_ORDERS)}"
             )
+        if level not in VALID_SEARCH_LEVELS:
+            raise ValueError(f"Invalid level {level!r}; valid values: {list(VALID_SEARCH_LEVELS)}")
         checked_harnesses = _validate_choice_list(harnesses, VALID_HARNESSES, "harnesses")
         checked_kinds = _validate_choice_list(record_kinds, VALID_RECORD_KINDS, "record_kinds")
         target = _effective_project(project_path)
@@ -215,6 +231,7 @@ def create_mcp_server(
             include_subagents=include_subagents,
             mode=mode,
             order=order,
+            level=level,
         )
         return _envelope(
             {
