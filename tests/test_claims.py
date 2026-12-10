@@ -247,7 +247,7 @@ def _seed_claims(tmp_path: Path) -> tuple[AppConfig, str]:
     )
     chunk = _chunk()
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "7"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "8"
         catalog.upsert_session(session, [chunk])
         drafts = parse_claims_response(
             json.dumps(

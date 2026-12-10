@@ -80,7 +80,7 @@ def _chunk(cid: str, text: str, uid: str, sid: str, branch: str | None) -> Chunk
 def _seed(tmp_path: Path) -> AppConfig:
     cfg = AppConfig(store_dir=tmp_path / "store")
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "7"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "8"
         catalog.upsert_session(
             _session("muse:default:ta", "ta", BRANCH, "quokka widget checkout flow"),
             [_chunk("ta-c0", "quokka widget checkout flow work", "muse:default:ta", "ta", BRANCH)],

@@ -87,7 +87,7 @@ def test_upsert_builds_passages(tmp_path: Path) -> None:
         collected_at="2026-01-01T00:00:00Z",
     )
     with ProjectCatalog(proj_dir, "eval-p") as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "7"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "8"
         catalog.upsert_session(session, [chunk], passage_tokens=100)
         expected = split_passages(body, 100, get_token_counter())
         assert len(expected) > 1

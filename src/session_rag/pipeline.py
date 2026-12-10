@@ -18,6 +18,7 @@ from session_rag.claims import ClaimExtractor, chunk_speaker_role
 from session_rag.config import AppConfig
 from session_rag.embedding_sync import EmbeddingSyncer
 from session_rag.enrichment import ContextEnricher, OpenAIChatClient
+from session_rag.entities import EntityExtractor
 from session_rag.exporters import export_project
 from session_rag.filters import is_sensitive_filename, project_allowed
 from session_rag.models import (
@@ -88,6 +89,7 @@ class SyncReport:
     chunks_deleted_from_vectors: int = 0
     chunks_enriched: int = 0
     claims_extracted: int = 0
+    entities_extracted: int = 0
     redactions_applied: int = 0
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -107,6 +109,7 @@ class SyncReport:
             "chunks_deleted_from_vectors": self.chunks_deleted_from_vectors,
             "chunks_enriched": self.chunks_enriched,
             "claims_extracted": self.claims_extracted,
+            "entities_extracted": self.entities_extracted,
             "redactions_applied": self.redactions_applied,
             "errors": list(self.errors),
             "warnings": list(self.warnings),
@@ -320,6 +323,45 @@ class SyncPipeline:
                 f"{failed} chunk(s) for {owner_uid} left without claims (generation errors)"
             )
 
+    def _maybe_extract_owner_entities(
+        self,
+        catalog: ProjectCatalog,
+        owner_col: str,
+        owner_uid: str,
+        title: str | None,
+        chunks: list[ChunkRecord],
+        report: SyncReport,
+    ) -> None:
+        """Extract technical entities for fresh chunks (sync path only; hooks stay fast)."""
+        if not self.cfg.entities.enabled or not chunks:
+            return
+        try:
+            with OpenAIChatClient(
+                self.cfg.entities,
+                max_tokens=self.cfg.entities.max_tokens,
+                label="entities",
+            ) as client:
+                extractor = EntityExtractor(self.cfg.entities, client)
+                stored = catalog.load_entity_states(owner_col, owner_uid)
+                entities, mentions, relations, extracted_ids, _, failed = (
+                    extractor.extract_owner_entities(
+                        chunks,
+                        title=title,
+                        stored=stored,
+                        collected_at=_utc_now(),
+                    )
+                )
+                catalog.delete_chunk_entities(extracted_ids)
+                catalog.insert_entities(entities, mentions, relations)
+        except Exception as exc:
+            report.warnings.append(f"entity extraction failed for {owner_uid}: {exc}")
+            return
+        report.entities_extracted += len(mentions)
+        if failed:
+            report.warnings.append(
+                f"{failed} chunk(s) for {owner_uid} left without entities (generation errors)"
+            )
+
     def sync(
         self,
         target_project: str | None = None,
@@ -520,6 +562,14 @@ class SyncPipeline:
                             chunks,
                             report,
                         )
+                        self._maybe_extract_owner_entities(
+                            catalog,
+                            "session_uid",
+                            sess.session_uid,
+                            sess.title,
+                            chunks,
+                            report,
+                        )
                         report.sessions_upserted += 1
                         registry.upsert_source_state(
                             smeta[0],
@@ -559,6 +609,14 @@ class SyncPipeline:
                             "artifact_uid",
                             art.artifact_uid,
                             [],
+                            art.title,
+                            chunks,
+                            report,
+                        )
+                        self._maybe_extract_owner_entities(
+                            catalog,
+                            "artifact_uid",
+                            art.artifact_uid,
                             art.title,
                             chunks,
                             report,
@@ -612,6 +670,14 @@ class SyncPipeline:
                                 chunks,
                                 report,
                             )
+                            self._maybe_extract_owner_entities(
+                                catalog,
+                                "session_uid",
+                                existing_s.session_uid,
+                                existing_s.title,
+                                chunks,
+                                report,
+                            )
                         for existing_a in catalog.load_all_artifacts():
                             if existing_a.artifact_uid in upserted_aids:
                                 continue
@@ -640,6 +706,14 @@ class SyncPipeline:
                                 "artifact_uid",
                                 existing_a.artifact_uid,
                                 [],
+                                existing_a.title,
+                                chunks,
+                                report,
+                            )
+                            self._maybe_extract_owner_entities(
+                                catalog,
+                                "artifact_uid",
+                                existing_a.artifact_uid,
                                 existing_a.title,
                                 chunks,
                                 report,

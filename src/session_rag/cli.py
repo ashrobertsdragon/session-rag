@@ -373,6 +373,7 @@ def _cmd_stats(args: argparse.Namespace, cfg: AppConfig) -> int:
             )
             print(f"  Graph edges: {st['graph_edge_count']}")
             print(f"  Claims: {st['claim_count']} ({st['claim_relation_count']} relations)")
+            print(f"  Entities: {st['entity_count']} ({st['entity_relation_count']} relations)")
             print(f"  Chunks by harness: {st['chunks_by_harness']}")
             print(f"  Chunks by kind: {st['chunks_by_kind']}")
         return 0
@@ -497,6 +498,13 @@ def _cmd_validate_config(args: argparse.Namespace, cfg: AppConfig) -> int:
             "base_url": cfg.claims.effective_base_url(),
             "api_key_present": bool(cfg.claims.resolve_api_key()),
             "max_claims_per_chunk": cfg.claims.max_claims_per_chunk,
+        },
+        "entities": {
+            "enabled": cfg.entities.enabled,
+            "model": cfg.entities.model,
+            "base_url": cfg.entities.effective_base_url(),
+            "api_key_present": bool(cfg.entities.resolve_api_key()),
+            "max_entities_per_chunk": cfg.entities.max_entities_per_chunk,
         },
         "explicit_projects": [p.slug for p in cfg.projects],
     }

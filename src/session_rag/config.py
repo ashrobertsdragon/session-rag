@@ -381,6 +381,48 @@ class ClaimsConfig:
 
 
 @dataclass(slots=True)
+class EntitiesConfig:
+    enabled: bool = False
+    model: str | None = None
+    base_url: str | None = None
+    api_key_env: str | None = "OPENAI_API_KEY"
+    api_key: str | None = None
+    max_entities_per_chunk: int = 8
+    max_relations_per_chunk: int = 10
+    max_tokens: int = 800
+    timeout_seconds: float = 30.0
+    max_retries: int = 1
+
+    def effective_base_url(self) -> str:
+        if self.base_url:
+            return self.base_url.rstrip("/")
+        return "https://api.openai.com/v1"
+
+    def resolve_api_key(self) -> str | None:
+        if self.api_key_env:
+            env_val = os.environ.get(self.api_key_env, "").strip()
+            if env_val:
+                return env_val
+        if self.api_key:
+            stripped = self.api_key.strip()
+            if stripped:
+                return stripped
+        return None
+
+    def extractor_version(self) -> str:
+        """Fingerprint identifying the entity extraction recipe; drift triggers regen."""
+        from session_rag.entities import ENTITY_PROMPT_VERSION
+
+        payload = {
+            "model": self.model,
+            "prompt": ENTITY_PROMPT_VERSION,
+            "max_entities_per_chunk": self.max_entities_per_chunk,
+            "max_relations_per_chunk": self.max_relations_per_chunk,
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
+
+
+@dataclass(slots=True)
 class RerankConfig:
     enabled: bool = False
     provider: str = "llama_cpp"
@@ -431,6 +473,7 @@ class AppConfig:
     rerank: RerankConfig = field(default_factory=RerankConfig)
     enrichment: EnrichmentConfig = field(default_factory=EnrichmentConfig)
     claims: ClaimsConfig = field(default_factory=ClaimsConfig)
+    entities: EntitiesConfig = field(default_factory=EntitiesConfig)
     projects: list[ProjectMappingConfig] = field(default_factory=list)
 
     @property
@@ -724,6 +767,24 @@ def load_config(
         if "timeout_seconds" in cl:
             cfg.claims.timeout_seconds = float(cl["timeout_seconds"])
 
+    nx = data.get("entities") or {}
+    if isinstance(nx, dict):
+        if "enabled" in nx:
+            cfg.entities.enabled = bool(nx["enabled"])
+        for key in ("model", "base_url", "api_key_env", "api_key"):
+            if key in nx:
+                setattr(cfg.entities, key, str(nx[key]) if nx[key] else None)
+        for key in (
+            "max_entities_per_chunk",
+            "max_relations_per_chunk",
+            "max_tokens",
+            "max_retries",
+        ):
+            if key in nx:
+                setattr(cfg.entities, key, int(nx[key]))
+        if "timeout_seconds" in nx:
+            cfg.entities.timeout_seconds = float(nx["timeout_seconds"])
+
     raw_projects = data.get("projects") or {}
     if isinstance(raw_projects, dict):
         for slug, pdata in raw_projects.items():
@@ -766,6 +827,14 @@ def load_config(
         raise ValueError("claims.max_claims_per_chunk must be >= 1")
     if cfg.claims.max_tokens < 1:
         raise ValueError("claims.max_tokens must be >= 1")
+    if cfg.entities.enabled and not cfg.entities.model:
+        raise ValueError("entities.model is required when entities.enabled is true")
+    if cfg.entities.max_entities_per_chunk < 1:
+        raise ValueError("entities.max_entities_per_chunk must be >= 1")
+    if cfg.entities.max_relations_per_chunk < 0:
+        raise ValueError("entities.max_relations_per_chunk must be >= 0")
+    if cfg.entities.max_tokens < 1:
+        raise ValueError("entities.max_tokens must be >= 1")
     if cfg.embeddings.batch_size < 1:
         raise ValueError("embeddings.batch_size must be >= 1")
     if cfg.embeddings.max_input_tokens < 1:

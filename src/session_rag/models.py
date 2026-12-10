@@ -257,6 +257,8 @@ VALID_CLAIM_RELATIONS = (
     "implements",
     "evaluates",
 )
+VALID_ENTITY_TYPES = ("file", "symbol", "tool", "concept")
+VALID_ENTITY_RELATIONS = ("defines", "uses", "depends_on", "related_to")
 
 
 @dataclass(slots=True)
@@ -493,6 +495,65 @@ class ClaimRelation:
             "relation": self.relation,
             "target_claim_id": self.target_claim_id,
             "confidence": self.confidence,
+            "extractor_version": self.extractor_version,
+        }
+
+
+@dataclass(slots=True)
+class EntityRecord:
+    """Canonical technical entity merged across chunk mentions."""
+
+    entity_id: str
+    entity_type: str
+    name: str
+    normalized: str
+    description: str = ""
+    mention_count: int = 0
+    extractor_version: str | None = None
+    collected_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "entity_id": self.entity_id,
+            "entity_type": self.entity_type,
+            "name": self.name,
+            "description": self.description,
+            "mention_count": self.mention_count,
+            "extractor_version": self.extractor_version,
+        }
+
+
+@dataclass(slots=True)
+class EntityMention:
+    """One chunk-level mention of a canonical entity."""
+
+    entity_id: str
+    chunk_id: str
+    session_uid: str | None = None
+    extractor_version: str | None = None
+
+
+@dataclass(slots=True)
+class EntityRelation:
+    """Reported relationship between two entities within one chunk."""
+
+    relation_id: str
+    chunk_id: str
+    source_entity_id: str
+    relation: str
+    target_entity_id: str
+    description: str = ""
+    strength: float | None = None
+    extractor_version: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "relation_id": self.relation_id,
+            "source_entity_id": self.source_entity_id,
+            "relation": self.relation,
+            "target_entity_id": self.target_entity_id,
+            "description": self.description,
+            "strength": self.strength,
             "extractor_version": self.extractor_version,
         }
 

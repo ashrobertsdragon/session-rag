@@ -1,0 +1,288 @@
+"""General technical entity graph: LLM-extracted entities and relations.
+
+Each chunk yields (entity, type, description) triples plus intra-chunk
+entity relations in the GraphRAG style. Entities canonicalize by exact
+normalized (type, name) match only: no fuzzy matching, so near-duplicate
+surface forms stay separate rather than merging incorrectly. Names keep
+their case because code identifiers are case-sensitive. Community
+summaries and global search stay out of scope.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from session_rag.config import EntitiesConfig
+from session_rag.enrichment import ChatClient, EnrichmentError
+from session_rag.models import (
+    VALID_ENTITY_RELATIONS,
+    VALID_ENTITY_TYPES,
+    ChunkRecord,
+    EntityMention,
+    EntityRecord,
+    EntityRelation,
+)
+
+logger = logging.getLogger(__name__)
+
+ENTITY_PROMPT_VERSION = 1
+_ENTITY_DESCRIPTION_CHARS = 300
+
+_ENTITY_SYSTEM_PROMPT = (
+    "You extract technical entities and their relations from AI coding-agent "
+    "session passages for later retrieval. Answer only with the requested JSON and nothing else."
+)
+
+_ENTITY_USER_TEMPLATE = """<session_title>{title}</session_title>
+<passage>{passage}</passage>
+Extract up to {max_entities} technical entities of these types only: {entity_types}.
+Types: file (repository paths), symbol (functions, classes, variables), tool (CLI tools, MCP tools, harnesses), concept (architectures, patterns, features).
+
+Also list up to {max_relations} relations between entities in THIS passage using only: {relations}.
+
+Return JSON: {{"entities": [{{"type": "...", "name": "...", "description": "..."}}], "relations": [{{"source": "0-based entity index", "relation": "...", "target": "0-based entity index", "description": "...", "strength": "0-1 or null"}}]}}
+
+Rules: use canonical code names exactly as written (case-sensitive); one short description each; never invent entities. Prefer fewer, well-supported entities over speculative ones. Empty lists when the passage names nothing technical."""
+
+
+class EntityExtractionError(RuntimeError):
+    """Raised when an entity extraction response cannot be used."""
+
+
+@dataclass(slots=True)
+class EntityDraft:
+    entity_type: str
+    name: str
+    description: str = ""
+
+
+@dataclass(slots=True)
+class EntityRelationDraft:
+    source: int
+    relation: str
+    target: int
+    description: str = ""
+    strength: float | None = None
+
+
+@dataclass(slots=True)
+class ExtractionDraft:
+    entities: list[EntityDraft] = field(default_factory=list)
+    relations: list[EntityRelationDraft] = field(default_factory=list)
+
+
+def normalize_entity_name(name: str) -> str:
+    return " ".join(name.split())
+
+
+def entity_id_for(entity_type: str, normalized: str) -> str:
+    key = "\x1f".join((entity_type, normalized))
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:32]
+
+
+def entity_relation_id_for(source_id: str, relation: str, target_id: str, chunk_id: str) -> str:
+    key = "\x1f".join((source_id, relation, target_id, chunk_id))
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:32]
+
+
+def _clean_strength(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:
+        return None
+    return min(1.0, max(0.0, number))
+
+
+def _clean_description(value: Any) -> str:
+    collapsed = " ".join(str(value or "").split())
+    return collapsed[:_ENTITY_DESCRIPTION_CHARS]
+
+
+def parse_entities_response(text: str, max_entities: int, max_relations: int) -> ExtractionDraft:
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise EntityExtractionError(f"Entity response is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise EntityExtractionError("Entity response must be a JSON object")
+    draft = ExtractionDraft()
+    raw_entities = payload.get("entities") or []
+    if not isinstance(raw_entities, list):
+        raise EntityExtractionError("Entity response has no 'entities' list")
+    for raw in raw_entities[: max(max_entities, 0)]:
+        if not isinstance(raw, dict):
+            continue
+        entity_type = str(raw.get("type", "")).strip()
+        name = normalize_entity_name(str(raw.get("name", "")))
+        if entity_type not in VALID_ENTITY_TYPES or not name:
+            continue
+        if any(e.entity_type == entity_type and e.name == name for e in draft.entities):
+            continue
+        draft.entities.append(
+            EntityDraft(
+                entity_type=entity_type,
+                name=name,
+                description=_clean_description(raw.get("description")),
+            )
+        )
+    raw_relations = payload.get("relations") or []
+    if isinstance(raw_relations, list):
+        for raw in raw_relations[: max(max_relations, 0)]:
+            if not isinstance(raw, dict):
+                continue
+            relation = str(raw.get("relation", "")).strip()
+            source = raw.get("source")
+            target = raw.get("target")
+            if (
+                relation not in VALID_ENTITY_RELATIONS
+                or not isinstance(source, int)
+                or not isinstance(target, int)
+                or source == target
+                or not (0 <= source < len(draft.entities))
+                or not (0 <= target < len(draft.entities))
+            ):
+                continue
+            draft.relations.append(
+                EntityRelationDraft(
+                    source=source,
+                    relation=relation,
+                    target=target,
+                    description=_clean_description(raw.get("description")),
+                    strength=_clean_strength(raw.get("strength")),
+                )
+            )
+    return draft
+
+
+def build_entity_records(
+    draft: ExtractionDraft,
+    chunk: ChunkRecord,
+    extractor_version: str,
+    collected_at: str,
+) -> tuple[list[EntityRecord], list[EntityMention], list[EntityRelation]]:
+    entities: list[EntityRecord] = []
+    for item in draft.entities:
+        normalized = normalize_entity_name(item.name)
+        entities.append(
+            EntityRecord(
+                entity_id=entity_id_for(item.entity_type, normalized),
+                entity_type=item.entity_type,
+                name=item.name,
+                normalized=normalized,
+                description=item.description,
+                mention_count=0,
+                extractor_version=extractor_version,
+                collected_at=collected_at,
+            )
+        )
+    mentions = [
+        EntityMention(
+            entity_id=entity.entity_id,
+            chunk_id=chunk.chunk_id,
+            session_uid=chunk.session_uid,
+            extractor_version=extractor_version,
+        )
+        for entity in entities
+    ]
+    relations = [
+        EntityRelation(
+            relation_id=entity_relation_id_for(
+                entities[rel.source].entity_id,
+                rel.relation,
+                entities[rel.target].entity_id,
+                chunk.chunk_id,
+            ),
+            chunk_id=chunk.chunk_id,
+            source_entity_id=entities[rel.source].entity_id,
+            relation=rel.relation,
+            target_entity_id=entities[rel.target].entity_id,
+            description=rel.description,
+            strength=rel.strength,
+            extractor_version=extractor_version,
+        )
+        for rel in draft.relations
+    ]
+    return entities, mentions, relations
+
+
+def build_entities_prompt(
+    title: str | None, passage: str, max_entities: int, max_relations: int
+) -> str:
+    return _ENTITY_USER_TEMPLATE.format(
+        title=(title or "untitled session").strip(),
+        passage=passage.strip(),
+        max_entities=max_entities,
+        max_relations=max_relations,
+        entity_types=", ".join(VALID_ENTITY_TYPES),
+        relations=", ".join(VALID_ENTITY_RELATIONS),
+    )
+
+
+class EntityExtractor:
+    """Extracts technical entities per chunk, reusing stored rows when valid."""
+
+    def __init__(self, cfg: EntitiesConfig, client: ChatClient) -> None:
+        self.cfg = cfg
+        self.client = client
+
+    @property
+    def version(self) -> str:
+        return self.cfg.extractor_version()
+
+    def extract(self, passage: str, *, title: str | None) -> ExtractionDraft:
+        prompt = build_entities_prompt(
+            title, passage, self.cfg.max_entities_per_chunk, self.cfg.max_relations_per_chunk
+        )
+        raw = self.client.complete(_ENTITY_SYSTEM_PROMPT, prompt).strip()
+        return parse_entities_response(
+            raw, self.cfg.max_entities_per_chunk, self.cfg.max_relations_per_chunk
+        )
+
+    def extract_owner_entities(
+        self,
+        chunks: list[ChunkRecord],
+        *,
+        title: str | None,
+        stored: dict[str, tuple[str, str | None]],
+        collected_at: str,
+    ) -> tuple[list[EntityRecord], list[EntityMention], list[EntityRelation], list[str], int, int]:
+        """Extract entities for changed chunks.
+
+        Returns ``(entities, mentions, relations, extracted_chunk_ids,
+        extracted, failed)``. Chunks whose content hash and extractor version
+        match ``stored`` keep their existing rows; extraction failures leave
+        the chunk entity-free instead of failing the sync.
+        """
+        version = self.version
+        entities: list[EntityRecord] = []
+        mentions: list[EntityMention] = []
+        relations: list[EntityRelation] = []
+        extracted_ids: list[str] = []
+        extracted = 0
+        failed = 0
+        for chunk in chunks:
+            prev = stored.get(chunk.chunk_id)
+            if prev is not None and prev[0] == chunk.content_hash and prev[1] == version:
+                continue
+            try:
+                draft = self.extract(chunk.text, title=title)
+            except (EntityExtractionError, EnrichmentError) as exc:
+                logger.warning("Entity extraction failed for %s: %s", chunk.chunk_id, exc)
+                extracted_ids.append(chunk.chunk_id)
+                failed += 1
+                continue
+            built = build_entity_records(draft, chunk, version, collected_at)
+            entities.extend(built[0])
+            mentions.extend(built[1])
+            relations.extend(built[2])
+            extracted_ids.append(chunk.chunk_id)
+            extracted += 1
+        return entities, mentions, relations, extracted_ids, extracted, failed

@@ -271,6 +271,21 @@ Optional historical claims index (Graphiti-style bi-temporal provenance): each f
 | `timeout_seconds` | float | `30.0` | Per-request HTTP timeout. |
 | `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
 
+## `[entities]`
+
+Optional LLM entity graph (LightRAG/KAG-style open entities with typed relations): each fresh chunk gets up to `max_entities_per_chunk` LLM-extracted entities (closed type vocabulary: file, symbol, tool, concept) plus intra-chunk relations (defines, uses, depends_on, related_to) with confidence. Entity identity is the exact normalized name with observed case preserved; mentions recount on merge so reruns converge. Unchanged chunks reuse stored entities across syncs, and extraction failures leave chunks entity-free with a sync warning instead of failing. Disabled by default; runs on the `sync` path only. Session entity summaries enrich member turn text at chunk build; entity mentions join graph expansion as a semantic leg; `search_entities` returns entities with descriptions, mention counts, and relations.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Turn entity extraction on. |
+| `model` | string or unset | `None` | Chat model id (required when enabled). |
+| `base_url` | string or unset | `None` | OpenAI-compatible `/chat/completions` endpoint; defaults to `https://api.openai.com/v1`. |
+| `api_key_env` / `api_key` | string or unset | `"OPENAI_API_KEY"` / `None` | Credential resolution (env first); required for non-localhost endpoints. |
+| `max_entities_per_chunk` | int | `12` | Maximum entities extracted per chunk (part of the recipe fingerprint). |
+| `max_tokens` | int | `800` | Token budget for the extraction response. |
+| `timeout_seconds` | float | `30.0` | Per-request HTTP timeout. |
+| `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
+
 ## `[projects.<slug>]` (Explicit Project Mappings)
 
 Explicit mappings always take precedence over automatic Git/path resolution. Use them to unify non-Git directories, renamed repos, or extra paths under a single slug:

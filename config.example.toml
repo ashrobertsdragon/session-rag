@@ -198,6 +198,19 @@ max_tokens = 600
 timeout_seconds = 30.0
 max_retries = 1
 
+[entities]
+# Optional LLM entity graph: files, symbols, tools, and concepts with
+# typed relations. Off by default; sync path only.
+enabled = false
+# model = "gpt-4o-mini"  # required when enabled
+# base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+# api_key = ""
+max_entities_per_chunk = 12
+max_tokens = 800
+timeout_seconds = 30.0
+max_retries = 1
+
 # Explicit project groupings and path/glob aliases (always take precedence):
 # [projects.prosepal-monorepo]
 # root = "/home/ashlynn/projects/ProsePal/monorepo"

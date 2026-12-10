@@ -46,6 +46,7 @@ _WORD_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 _TEMPORAL_POOL_MIN = 64
 _EXPANSION_CHILDREN = 3
+_ENTITY_LINKED_PER_SEED = 5
 
 
 def _chunk_epoch(hit: SearchHit | SummaryHit) -> float | None:
@@ -1074,6 +1075,43 @@ class HybridRetriever:
             ).fetchall()
         return [str(r["chunk_id"]) for r in rows]
 
+    def _entity_linked_chunks(
+        self, seeds: list[SearchHit], exclude: list[str]
+    ) -> list[tuple[str, str]]:
+        """Chunks sharing extracted entities with seeds, ranked by shared count."""
+        capped = seeds[: max(self.cfg.retriever.graph_max_seeds, 1)]
+        by_slug: dict[str, list[str]] = {}
+        for hit in capped:
+            by_slug.setdefault(hit.project_slug, []).append(hit.chunk_id)
+        out: list[tuple[str, str]] = []
+        seen = set(exclude) | {hit.chunk_id for hit in seeds}
+        for slug, cids in sorted(by_slug.items()):
+            proj_dir = self.cfg.project_dir(slug)
+            if not (proj_dir / "catalog.sqlite").is_file():
+                continue
+            ph = ",".join("?" for _ in cids)
+            cap = _ENTITY_LINKED_PER_SEED * len(cids)
+            with ProjectCatalog(proj_dir, slug) as catalog:
+                rows = catalog.con.execute(
+                    f"""
+                    SELECT m2.chunk_id AS chunk_id, COUNT(*) AS shared
+                    FROM entity_mentions m1
+                    JOIN entity_mentions m2 ON m2.entity_id = m1.entity_id
+                    WHERE m1.chunk_id IN ({ph}) AND m2.chunk_id NOT IN ({ph})
+                    GROUP BY m2.chunk_id
+                    ORDER BY shared DESC, m2.chunk_id ASC
+                    LIMIT ?
+                    """,
+                    [*cids, *cids, cap],
+                ).fetchall()
+            for r in rows:
+                cid = str(r["chunk_id"])
+                if cid in seen:
+                    continue
+                seen.add(cid)
+                out.append((slug, cid))
+        return out
+
     def _expand_with_graph(
         self,
         seeds: list[SearchHit],
@@ -1086,7 +1124,9 @@ class HybridRetriever:
         Seed chunks map to their owner sessions/artifacts, the deterministic
         activity graph is traversed for one or two hops, and seed plus
         reached owners contribute query-matching evidence topped up with
-        their most recent chunks. Graph-only hits carry source "graph".
+        their most recent chunks; chunks sharing extracted entities with
+        seeds join the same graph leg afterwards. Graph-only hits carry
+        source "graph".
         """
         rcfg = self.cfg.retriever
         if not seeds or rcfg.graph_max_hops < 1:
@@ -1126,8 +1166,6 @@ class HybridRetriever:
                 key = (slug, node[0], node[1])
                 reached[key] = max(reached.get(key, 0.0), score)
         fts_expr = build_fts_query(query)
-        if not fts_expr or not reached:
-            return seeds
         seed_ids = {hit.chunk_id for hit in seeds}
         queue: list[tuple[float, tuple[str, str, str], bool]] = [
             (score, key, True) for key, score in seed_nodes.items()
@@ -1136,6 +1174,8 @@ class HybridRetriever:
         queue.sort(key=lambda item: (-item[0], item[1], item[2]))
         pairs: list[tuple[str, str]] = []
         child_order: list[str] = []
+        if not fts_expr:
+            return seeds
         for _, (slug, ntype, nid), is_seed_owner in queue:
             if ntype == "branch":
                 continue
@@ -1159,6 +1199,9 @@ class HybridRetriever:
                     continue
                 child_order.append(cid)
                 pairs.append((slug, cid))
+        for slug, cid in self._entity_linked_chunks(seeds, child_order):
+            child_order.append(cid)
+            pairs.append((slug, cid))
         if not pairs:
             return seeds
         loaded = self._load_chunks_by_pairs(
@@ -1989,6 +2032,103 @@ class ProjectReader:
                 for m in members
             ],
         }
+
+    def search_entities(
+        self,
+        project_target: str,
+        query: str,
+        entity_types: list[str] | None = None,
+        limit: int = 8,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return resolved, []
+        fts_expr = build_fts_query(query)
+        if not fts_expr:
+            return resolved, []
+        clauses = ["entities_fts MATCH ?"]
+        params: list[Any] = [fts_expr]
+        if entity_types:
+            ph = ",".join("?" for _ in entity_types)
+            clauses.append(f"e.entity_type IN ({ph})")
+            params.extend(entity_types)
+        params.append(limit)
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            rows = cat.con.execute(
+                f"""
+                SELECT
+                    e.*,
+                    bm25(entities_fts) AS rank_score,
+                    snippet(entities_fts, 2, '[', ']', ' … ', 24) AS match_snippet
+                FROM entities_fts
+                JOIN entities e ON e.entity_id = entities_fts.entity_id
+                WHERE {" AND ".join(clauses)}
+                ORDER BY rank_score ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            entity_ids = [str(r["entity_id"]) for r in rows]
+            mentions: dict[str, list[str]] = {eid: [] for eid in entity_ids}
+            relations: dict[str, list[dict[str, Any]]] = {eid: [] for eid in entity_ids}
+            if entity_ids:
+                ph = ",".join("?" for _ in entity_ids)
+                for row in cat.con.execute(
+                    f"""
+                    SELECT entity_id, chunk_id FROM entity_mentions
+                    WHERE entity_id IN ({ph})
+                    ORDER BY entity_id ASC, chunk_id ASC
+                    """,
+                    entity_ids,
+                ).fetchall():
+                    if len(mentions[str(row["entity_id"])]) < 5:
+                        mentions[str(row["entity_id"])].append(str(row["chunk_id"]))
+                for rel in cat.con.execute(
+                    f"""
+                    SELECT * FROM entity_relations
+                    WHERE source_entity_id IN ({ph}) OR target_entity_id IN ({ph})
+                    """,
+                    [*entity_ids, *entity_ids],
+                ).fetchall():
+                    relations.setdefault(str(rel["source_entity_id"]), []).append(
+                        {
+                            "direction": "out",
+                            "relation": str(rel["relation"]),
+                            "entity_id": str(rel["target_entity_id"]),
+                            "strength": rel["strength"],
+                        }
+                    )
+                    relations.setdefault(str(rel["target_entity_id"]), []).append(
+                        {
+                            "direction": "in",
+                            "relation": str(rel["relation"]),
+                            "entity_id": str(rel["source_entity_id"]),
+                            "strength": rel["strength"],
+                        }
+                    )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            raw_rank = float(r["rank_score"])
+            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            eid = str(r["entity_id"])
+            out.append(
+                {
+                    "entity_id": eid,
+                    "score": round(score, 6),
+                    "entity_type": str(r["entity_type"]),
+                    "name": str(r["name"]),
+                    "description": str(r["description"]),
+                    "snippet": str(r["match_snippet"] or r["description"] or r["name"]),
+                    "mention_count": int(r["mention_count"]),
+                    "mention_uris": [
+                        chunk_uri(resolved["project_slug"], cid) for cid in mentions.get(eid, [])
+                    ],
+                    "relations": relations.get(eid, []),
+                    "extractor_version": r["extractor_version"],
+                }
+            )
+        return resolved, out
 
     def get_export_status(self, project_target: str) -> dict[str, Any]:
         resolved = self.resolve_project(project_target)

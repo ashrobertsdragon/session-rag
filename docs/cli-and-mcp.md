@@ -300,7 +300,16 @@ Search the extracted historical claims index (requires `[claims]` extraction dur
   - `limit: int = 8` *(clamped to `1..25`)*
 - **Returns**: `project_slug`, `project_root`, `query`, `claim_count`, `claims` (each with `uri`, `turns_uri`, bi-temporal provenance, `confidence`, and reported `relations`).
 
-#### 8. `get_project_export_status`
+#### 8. `search_entities`
+Search the extracted entity graph (requires `[entities]` extraction during sync).
+- **Parameters**:
+  - `query: str` *(required)*
+  - `project_path: str | None = None`
+  - `entity_types: list[Literal["file", "symbol", "tool", "concept"]] | None = None`
+  - `limit: int = 8` *(clamped to `1..25`)*
+- **Returns**: `project_slug`, `project_root`, `query`, `entity_count`, `entities` (each with `entity_id`, `name`, `uri`, `entity_type`, `description`, `mention_count`, and reported `relations`).
+
+#### 9. `get_project_export_status`
 Inspect RAG export file paths, manifest, and catalog stats.
 - **Parameters**: `project_path: str | None = None`
 - **Returns**: `project_slug`, `project_root`, `store_exists`, `catalog_path`, `jsonl_path`, `parquet_path`, `manifest_path`, `manifest`, `stats`.
@@ -314,5 +323,6 @@ Search hits, session/artifact listings, and detail payloads carry a canonical `u
 - `session-rag://{slug}/chunks/{chunk_id}` — one chunk with provenance and `content_hash`.
 - `session-rag://{slug}/artifacts/{artifact_uid}` — artifact content, bounded like `get_artifact`.
 - `session-rag://{slug}/topics/{branch}` — workstream topic summary with member sessions.
+- `session-rag://{slug}/entities/{entity_id}` — extracted entity with description, mention count, and relations.
 
 Path segments are percent-encoded (`/` → `%2F`); `:` stays literal. Passage hits append `#passage_id` as a client-side fragment. All five shapes are also MCP resource templates (`mime_type: application/json`) returning the standard envelope with `found: true/false`. Chunk reads include the chunk `content_hash` as revision information; a URI is not promised to resolve after its source is removed.

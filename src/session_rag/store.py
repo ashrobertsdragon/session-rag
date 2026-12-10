@@ -35,6 +35,9 @@ from session_rag.models import (
     ChunkRecord,
     ClaimRecord,
     ClaimRelation,
+    EntityMention,
+    EntityRecord,
+    EntityRelation,
     GraphEdge,
     ProjectInfo,
     SessionRecord,
@@ -42,7 +45,7 @@ from session_rag.models import (
     TurnRecord,
 )
 
-SCHEMA_VERSION = "7"
+SCHEMA_VERSION = "8"
 
 
 _CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
@@ -420,6 +423,43 @@ CREATE VIRTUAL TABLE IF NOT EXISTS topics_fts USING fts5(
     tokenize = 'unicode61 remove_diacritics 2'
 );
 
+CREATE TABLE IF NOT EXISTS entities (
+    entity_id         TEXT PRIMARY KEY,
+    entity_type       TEXT NOT NULL,
+    name              TEXT NOT NULL,
+    normalized        TEXT NOT NULL,
+    description       TEXT NOT NULL DEFAULT '',
+    mention_count     INTEGER NOT NULL DEFAULT 0,
+    extractor_version TEXT,
+    collected_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS entity_mentions (
+    entity_id         TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
+    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+    session_uid       TEXT,
+    extractor_version TEXT,
+    PRIMARY KEY (entity_id, chunk_id)
+);
+
+CREATE TABLE IF NOT EXISTS entity_relations (
+    relation_id       TEXT PRIMARY KEY,
+    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+    source_entity_id  TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
+    relation          TEXT NOT NULL,
+    target_entity_id  TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
+    description       TEXT NOT NULL DEFAULT '',
+    strength          REAL,
+    extractor_version TEXT
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(
+    entity_id UNINDEXED,
+    name,
+    description,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
 CREATE INDEX IF NOT EXISTS idx_graph_source ON graph_edges(source_type, source_id);
@@ -431,6 +471,10 @@ CREATE INDEX IF NOT EXISTS idx_claim_relations_source ON claim_relations(source_
 CREATE INDEX IF NOT EXISTS idx_claim_relations_target ON claim_relations(target_claim_id);
 CREATE INDEX IF NOT EXISTS idx_topics_branch ON topics(branch);
 CREATE INDEX IF NOT EXISTS idx_topic_members_session ON topic_members(session_uid);
+CREATE INDEX IF NOT EXISTS idx_entities_normalized ON entities(entity_type, normalized);
+CREATE INDEX IF NOT EXISTS idx_entity_mentions_chunk ON entity_mentions(chunk_id);
+CREATE INDEX IF NOT EXISTS idx_entity_relations_source ON entity_relations(source_entity_id);
+CREATE INDEX IF NOT EXISTS idx_entity_relations_target ON entity_relations(target_entity_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_session ON chunks(session_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_artifact ON chunks(artifact_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_harness ON chunks(harness);
@@ -1324,6 +1368,153 @@ class ProjectCatalog:
                 ],
             )
 
+    def load_entity_states(
+        self, owner_col: str, owner_uid: str
+    ) -> dict[str, tuple[str, str | None]]:
+        """Return stored (content_hash, extractor_version) per chunk_id for entity reuse."""
+        if owner_col not in ("session_uid", "artifact_uid"):
+            raise ValueError(f"Invalid owner column {owner_col!r}")
+        rows = self.con.execute(
+            f"""
+            SELECT c.chunk_id, c.content_hash, MAX(m.extractor_version) AS version
+            FROM chunks c LEFT JOIN entity_mentions m ON m.chunk_id = c.chunk_id
+            WHERE c.{owner_col} = ?
+            GROUP BY c.chunk_id, c.content_hash
+            """,
+            (owner_uid,),
+        ).fetchall()
+        return {str(r["chunk_id"]): (str(r["content_hash"]), r["version"]) for r in rows}
+
+    def delete_chunk_entities(self, chunk_ids: list[str]) -> None:
+        if not chunk_ids:
+            return
+        ph = ",".join("?" for _ in chunk_ids)
+        with _write_tx(self.con):
+            affected = [
+                str(r["entity_id"])
+                for r in self.con.execute(
+                    f"SELECT DISTINCT entity_id FROM entity_mentions WHERE chunk_id IN ({ph})",
+                    chunk_ids,
+                ).fetchall()
+            ]
+            self.con.execute(f"DELETE FROM entity_relations WHERE chunk_id IN ({ph})", chunk_ids)
+            self.con.execute(f"DELETE FROM entity_mentions WHERE chunk_id IN ({ph})", chunk_ids)
+            if affected:
+                aph = ",".join("?" for _ in affected)
+                orphaned = [
+                    str(r["entity_id"])
+                    for r in self.con.execute(
+                        f"""SELECT entity_id FROM entities WHERE entity_id IN ({aph})
+                            AND NOT EXISTS (
+                                SELECT 1 FROM entity_mentions m
+                                WHERE m.entity_id = entities.entity_id
+                            )""",
+                        affected,
+                    ).fetchall()
+                ]
+                if orphaned:
+                    oph = ",".join("?" for _ in orphaned)
+                    self.con.execute(
+                        f"DELETE FROM entities_fts WHERE entity_id IN ({oph})", orphaned
+                    )
+                    self.con.execute(f"DELETE FROM entities WHERE entity_id IN ({oph})", orphaned)
+                self.con.execute(
+                    f"""UPDATE entities SET mention_count = (
+                        SELECT COUNT(*) FROM entity_mentions m
+                        WHERE m.entity_id = entities.entity_id
+                    ) WHERE entity_id IN ({aph})""",
+                    affected,
+                )
+
+    def insert_entities(
+        self,
+        entities: list[EntityRecord],
+        mentions: list[EntityMention],
+        relations: list[EntityRelation],
+    ) -> None:
+        if not entities and not mentions and not relations:
+            return
+        with _write_tx(self.con):
+            self.con.executemany(
+                """
+                INSERT INTO entities (
+                    entity_id, entity_type, name, normalized, description,
+                    mention_count, extractor_version, collected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(entity_id) DO UPDATE SET
+                    name = CASE WHEN length(excluded.name) > length(entities.name)
+                        THEN excluded.name ELSE entities.name END,
+                    description = CASE WHEN length(excluded.description) > length(entities.description)
+                        THEN excluded.description ELSE entities.description END,
+                    extractor_version = excluded.extractor_version
+                """,
+                [
+                    (
+                        e.entity_id,
+                        e.entity_type,
+                        e.name,
+                        e.normalized,
+                        e.description,
+                        0,
+                        e.extractor_version,
+                        e.collected_at,
+                    )
+                    for e in entities
+                ],
+            )
+            self.con.executemany(
+                """
+                INSERT INTO entity_mentions (entity_id, chunk_id, session_uid, extractor_version)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(entity_id, chunk_id) DO UPDATE SET
+                    extractor_version = excluded.extractor_version
+                """,
+                [(m.entity_id, m.chunk_id, m.session_uid, m.extractor_version) for m in mentions],
+            )
+            self.con.executemany(
+                """
+                INSERT INTO entity_relations (
+                    relation_id, chunk_id, source_entity_id, relation,
+                    target_entity_id, description, strength, extractor_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(relation_id) DO UPDATE SET
+                    description = excluded.description,
+                    strength = excluded.strength,
+                    extractor_version = excluded.extractor_version
+                """,
+                [
+                    (
+                        r.relation_id,
+                        r.chunk_id,
+                        r.source_entity_id,
+                        r.relation,
+                        r.target_entity_id,
+                        r.description,
+                        r.strength,
+                        r.extractor_version,
+                    )
+                    for r in relations
+                ],
+            )
+            affected = sorted({e.entity_id for e in entities} | {m.entity_id for m in mentions})
+            if affected:
+                aph = ",".join("?" for _ in affected)
+                self.con.execute(f"DELETE FROM entities_fts WHERE entity_id IN ({aph})", affected)
+                self.con.executemany(
+                    """
+                    INSERT INTO entities_fts (entity_id, name, description)
+                    SELECT entity_id, name, description FROM entities WHERE entity_id = ?
+                    """,
+                    [(eid,) for eid in affected],
+                )
+                self.con.execute(
+                    f"""UPDATE entities SET mention_count = (
+                        SELECT COUNT(*) FROM entity_mentions m
+                        WHERE m.entity_id = entities.entity_id
+                    ) WHERE entity_id IN ({aph})""",
+                    affected,
+                )
+
     def rebuild_topics(self) -> int:
         """Rebuild branch-cohort topics deterministically; returns topic count."""
         from session_rag.topics import TOPIC_RECIPE_VERSION, build_topic_drafts
@@ -1533,6 +1724,10 @@ class ProjectCatalog:
             self.con.execute("SELECT COUNT(*) FROM claim_relations").fetchone()[0]
         )
         topic_count = int(self.con.execute("SELECT COUNT(*) FROM topics").fetchone()[0])
+        entity_count = int(self.con.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
+        entity_rel_count = int(
+            self.con.execute("SELECT COUNT(*) FROM entity_relations").fetchone()[0]
+        )
         tok_row = self.con.execute(
             "SELECT COALESCE(SUM(token_count), 0), COALESCE(AVG(token_count), 0), COALESCE(MAX(token_count), 0), COALESCE(SUM(redaction_count), 0) FROM chunks"
         ).fetchone()
@@ -1567,6 +1762,8 @@ class ProjectCatalog:
             "claim_count": claim_count,
             "claim_relation_count": claim_rel_count,
             "topic_count": topic_count,
+            "entity_count": entity_count,
+            "entity_relation_count": entity_rel_count,
             "total_tokens": int(tok_row[0]),
             "avg_chunk_tokens": round(float(tok_row[1]), 1),
             "max_chunk_tokens": int(tok_row[2]),

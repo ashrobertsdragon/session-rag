@@ -445,4 +445,3 @@ def test_detached_ingest_hook_places_root_flags_before_subcommand(
     assert parsed.foreground is True
     assert parsed.config == "/tmp/c.toml"
     assert parsed.store_dir == str(tmp_path / "store")
-

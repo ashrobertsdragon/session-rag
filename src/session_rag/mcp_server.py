@@ -26,6 +26,7 @@ from session_rag.config import (
 from session_rag.models import (
     CONTENT_TRUST_NOTICE,
     VALID_CLAIM_TYPES,
+    VALID_ENTITY_TYPES,
     VALID_SEARCH_LEVELS,
     VALID_TEMPORAL_ORDERS,
 )
@@ -67,6 +68,7 @@ ClaimType = Literal[
     "attempted_fix",
     "resolution",
 ]
+EntityType = Literal["file", "symbol", "tool", "concept"]
 
 _READONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
@@ -652,6 +654,47 @@ def create_mcp_server(
                 "query": query,
                 "claim_count": len(claims),
                 "claims": claims,
+            }
+        )
+
+    @server.tool(
+        description=(
+            "Search the extracted technical entity graph (files, symbols, tools, "
+            "concepts) with mention evidence URIs and reported entity relations."
+        ),
+        annotations=_READONLY_ANNOTATIONS,
+    )
+    def search_entities(
+        query: Annotated[str, Field(description="Natural language or keyword search query.")],
+        project_path: Annotated[
+            str | None,
+            Field(description="Project directory, worktree path, or canonical slug."),
+        ] = None,
+        entity_types: Annotated[
+            list[EntityType] | None,
+            Field(description="Optional entity type filter."),
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(description="Maximum entities to return (clamped to 1..25)."),
+        ] = 8,
+    ) -> dict[str, Any]:
+        checked_types = _validate_choice_list(entity_types, VALID_ENTITY_TYPES, "entity_types")
+        target = _effective_project(project_path)
+        clamped_limit = max(1, min(int(limit), 25))
+        resolved, entities = reader.search_entities(
+            project_target=target,
+            query=query,
+            entity_types=checked_types,
+            limit=clamped_limit,
+        )
+        return _envelope(
+            {
+                "project_slug": resolved["project_slug"],
+                "project_root": resolved["project_root"],
+                "query": query,
+                "entity_count": len(entities),
+                "entities": entities,
             }
         )
 

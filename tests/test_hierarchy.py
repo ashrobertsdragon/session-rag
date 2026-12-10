@@ -155,7 +155,7 @@ def test_legacy_db_without_summary_tables_recovers(tmp_path: Path) -> None:
     raw.close()
 
     with ProjectCatalog(proj_dir, slug) as catalog:
-        assert catalog.get_meta("schema_version") == "7"
+        assert catalog.get_meta("schema_version") == "8"
         count = catalog.con.execute("SELECT COUNT(*) FROM summaries").fetchone()
         assert int(count[0]) == 0
     assert (

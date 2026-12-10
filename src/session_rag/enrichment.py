@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 import httpx
 
 from session_rag.chunking import get_token_counter
-from session_rag.config import ClaimsConfig, EnrichmentConfig
+from session_rag.config import ClaimsConfig, EnrichmentConfig, EntitiesConfig
 from session_rag.models import ChunkRecord
 
 logger = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ class OpenAIChatClient:
 
     def __init__(
         self,
-        cfg: EnrichmentConfig | ClaimsConfig,
+        cfg: EnrichmentConfig | ClaimsConfig | EntitiesConfig,
         *,
         require_api_key: bool | None = None,
         transport: httpx.BaseTransport | None = None,
