@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from session_rag import __version__
+from session_rag.chunking import get_token_counter
 from session_rag.config import AppConfig, load_config
 from session_rag.embedding_sync import EmbeddingSyncer
 from session_rag.embeddings import EmbeddingError, LlamaCppServerManager
@@ -20,6 +21,7 @@ from session_rag.hooks import render_integration_snippets, run_ingest_hook
 from session_rag.mcp_server import run_mcp_stdio
 from session_rag.models import SearchFilters, SummaryHit
 from session_rag.pipeline import SyncPipeline
+from session_rag.presentation import present_hits
 from session_rag.project_resolver import ProjectResolver
 from session_rag.qdrant_container import qdrant_down, qdrant_logs, qdrant_status, qdrant_up
 from session_rag.retriever import HybridRetriever, ProjectReader
@@ -179,12 +181,19 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         level=args.level,
     )
     if args.format == "json":
+        effective_mode = "full" if args.full_text else args.presentation
+        budget = args.max_tokens
+        if budget is not None:
+            budget = max(1, min(budget, 100000))
+        rendered = [h.to_dict(include_full_text=(effective_mode == "full")) for h in hits]
+        shown, shown_report = present_hits(rendered, effective_mode, budget, get_token_counter())
         print(
             json.dumps(
                 {
                     "project_slug": resolved["project_slug"],
                     "project_root": resolved["project_root"],
-                    "hits": [h.to_dict(include_full_text=args.full_text) for h in hits],
+                    "hits": shown,
+                    "presentation": shown_report,
                 },
                 indent=2,
             )
@@ -764,6 +773,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include subagent_transcript chunks (excluded by default)",
     )
     p_q.add_argument("--full-text", action="store_true")
+    p_q.add_argument(
+        "--presentation",
+        default="snippet",
+        choices=["compact", "snippet", "full"],
+        help="Hit presentation for JSON output (default: snippet; --full-text forces full)",
+    )
+    p_q.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="Response-wide token budget estimate for JSON output; over-budget hits degrade to URI stubs",
+    )
     p_q.add_argument(
         "--mode",
         default=None,

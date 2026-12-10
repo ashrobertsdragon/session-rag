@@ -15,6 +15,7 @@ except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
 
 from session_rag import __version__
+from session_rag.chunking import get_token_counter
 from session_rag.config import (
     VALID_ARTIFACT_KINDS,
     VALID_HARNESSES,
@@ -28,6 +29,12 @@ from session_rag.models import (
     VALID_TEMPORAL_ORDERS,
 )
 from session_rag.pipeline import SyncPipeline
+from session_rag.presentation import (
+    VALID_PRESENTATION_MODES,
+    apply_budget,
+    hit_stub,
+    present_hits,
+)
 from session_rag.retriever import ProjectReader
 from session_rag.uris import (
     artifact_uri,
@@ -44,6 +51,7 @@ ArtifactKind = Literal["artifact", "memory"]
 RetrieverMode = Literal["hybrid", "fts5", "vector"]
 TemporalOrder = Literal["relevance", "newest", "oldest"]
 SearchLevel = Literal["chunk", "session", "passage"]
+PresentationMode = Literal["compact", "snippet", "full"]
 
 _READONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
@@ -94,6 +102,7 @@ def create_mcp_server(
     reader = ProjectReader(cfg)
     pipeline = SyncPipeline(cfg)
     do_refresh = cfg.mcp.auto_refresh if auto_refresh is None else auto_refresh
+    _counter = get_token_counter()
 
     def _target_project(project_path: str | None) -> str:
         return project_path or default_project or "."
@@ -213,6 +222,26 @@ def create_mcp_server(
                 )
             ),
         ] = "chunk",
+        presentation: Annotated[
+            PresentationMode,
+            Field(
+                description=(
+                    "Hit presentation: 'compact' (metadata and URIs, no text), "
+                    "'snippet' (default summary text), or 'full' (complete content). "
+                    "include_full_text=True forces 'full'."
+                )
+            ),
+        ] = "snippet",
+        max_tokens: Annotated[
+            int | None,
+            Field(
+                description=(
+                    "Optional response-wide token budget estimate (clamped to "
+                    "1..100000). Hits beyond the budget degrade to URI stubs; "
+                    "membership never changes."
+                )
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         if mode is not None and mode not in VALID_RETRIEVER_MODES:
             raise ValueError(f"Invalid mode {mode!r}; valid values: {list(VALID_RETRIEVER_MODES)}")
@@ -222,10 +251,16 @@ def create_mcp_server(
             )
         if level not in VALID_SEARCH_LEVELS:
             raise ValueError(f"Invalid level {level!r}; valid values: {list(VALID_SEARCH_LEVELS)}")
+        if presentation not in VALID_PRESENTATION_MODES:
+            raise ValueError(
+                f"Invalid presentation {presentation!r}; "
+                f"valid values: {list(VALID_PRESENTATION_MODES)}"
+            )
         checked_harnesses = _validate_choice_list(harnesses, VALID_HARNESSES, "harnesses")
         checked_kinds = _validate_choice_list(record_kinds, VALID_RECORD_KINDS, "record_kinds")
         target = _effective_project(project_path)
         clamped_limit = max(1, min(int(limit), 25))
+        clamped_budget = None if max_tokens is None else max(1, min(int(max_tokens), 100000))
         resolved, hits = reader.search_history(
             project_target=target,
             query=query,
@@ -240,13 +275,17 @@ def create_mcp_server(
             order=order,
             level=level,
         )
+        effective_mode = "full" if include_full_text else presentation
+        rendered = [h.to_dict(include_full_text=(effective_mode == "full")) for h in hits]
+        shown, shown_report = present_hits(rendered, effective_mode, clamped_budget, _counter)
         return _envelope(
             {
                 "project_slug": resolved["project_slug"],
                 "project_root": resolved["project_root"],
                 "query": query,
-                "hit_count": len(hits),
-                "hits": [h.to_dict(include_full_text=include_full_text) for h in hits],
+                "hit_count": len(shown),
+                "hits": shown,
+                "presentation": shown_report,
             }
         )
 
@@ -342,10 +381,20 @@ def create_mcp_server(
             int,
             Field(description="Character budget across returned turns (clamped to 1000..100000)."),
         ] = 24000,
+        max_tokens: Annotated[
+            int | None,
+            Field(
+                description=(
+                    "Optional response-wide token budget estimate (clamped to "
+                    "1..100000). Turns beyond the budget degrade to URI stubs."
+                )
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         target = _target_project(project_path)
         clamped_turns = max(1, min(int(max_turns), 50))
         clamped_chars = max(1000, min(int(max_chars), 100000))
+        clamped_budget = None if max_tokens is None else max(1, min(int(max_tokens), 100000))
         result = reader.get_session_turns(
             project_target=target,
             session_uid_or_id=session_uid,
@@ -366,7 +415,22 @@ def create_mcp_server(
             )
         if result is None:
             return _envelope({"found": False, "session_uid": session_uid})
-        return _envelope({"found": True, **result})
+        if clamped_budget is None:
+            return _envelope({"found": True, **result})
+        slug = result["project_slug"]
+        uid = result["session"]["session_uid"]
+
+        def _turn_stub(item: dict[str, Any], cost: int) -> dict[str, Any]:
+            stub = hit_stub(item, cost)
+            stub["uri"] = session_turns_uri(slug, uid, item["turn_index"], item["turn_index"])
+            return stub
+
+        shown_turns, budget_report = apply_budget(
+            result["turns"], clamped_budget, _counter, _turn_stub
+        )
+        return _envelope(
+            {"found": True, **result, "turns": shown_turns, "presentation": budget_report}
+        )
 
     @server.tool(
         description=(

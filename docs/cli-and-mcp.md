@@ -69,6 +69,8 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--limit N` | `5` | Maximum hits to return. |
 | `--include-global` | `false` | Also search the `_global` store and merge by score. |
 | `--full-text` | `false` | Include full chunk text instead of snippets. |
+| `--presentation` | `snippet` | JSON hit presentation: `compact` (metadata + URIs), `snippet`, or `full`. `--full-text` forces `full`. |
+| `--max-tokens N` | None | Response-wide token budget estimate for JSON output; over-budget hits degrade to URI stubs. |
 | `--mode` | config | Override retrieval mode: `hybrid`, `fts5`, or `vector`. |
 | `--format` | `markdown` | Output format: `markdown` or `json`. |
 
@@ -235,7 +237,9 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `include_full_text: bool = False`
   - `mode: Literal["hybrid", "fts5", "vector"] | None = None`
   - `level: Literal["chunk", "session", "passage"] = "chunk"` *(summary hits carry `summary_id`, `level`, and `child_chunks`; passage hits are parent chunks with `passage_id`/`passage_snippet`)*
-- **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`.
+  - `presentation: Literal["compact", "snippet", "full"] = "snippet"` *(hit fidelity; `include_full_text=True` forces `full`)*
+  - `max_tokens: int | None = None` *(response-wide token budget estimate, clamped to `1..100000`; over-budget hits degrade to URI stubs, membership never changes)*
+- **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`, `presentation` (`mode`, `tokenizer`, `used_tokens_estimate`, plus budget accounting when `max_tokens` is set).
 
 #### 3. `list_project_sessions`
 List chronological sessions across all harnesses (most recent first).
@@ -257,7 +261,8 @@ Progressive-disclosure drill-down for a bounded range of **0-indexed** turns in 
   - `turn_end: int | None = None` *(0-indexed inclusive end turn)*
   - `max_turns: int = 20` *(clamped to `1..50`)*
   - `max_chars: int = 24000` *(clamped to `1000..100000`)*
-- **Returns**: `found`, `project_slug`, `uri`, `session`, `truncated`, `returned_turns`, `turns` (or `{"found": false, "session_uid": ...}`).
+  - `max_tokens: int | None = None` *(response-wide token budget estimate, clamped to `1..100000`; over-budget turns degrade to single-turn URI stubs)*
+- **Returns**: `found`, `project_slug`, `uri`, `session`, `truncated`, `returned_turns`, `turns`, plus `presentation` budget accounting when `max_tokens` is set (or `{"found": false, "session_uid": ...}`).
 
 #### 5. `list_project_artifacts`
 List derived plans, walkthroughs, reviews, and memories across all harnesses.

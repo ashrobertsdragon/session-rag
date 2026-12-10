@@ -31,6 +31,10 @@ class TokenCounter:
         except Exception as exc:
             logger.debug("tiktoken encoding unavailable (%s); using heuristic token counter", exc)
 
+    @property
+    def name(self) -> str:
+        return "cl100k_base" if self._enc is not None else "heuristic-4char"
+
     def count(self, text: str) -> int:
         if not text:
             return 0
