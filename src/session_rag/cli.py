@@ -170,10 +170,12 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         harnesses=_parse_csv(args.harness),
         record_kinds=_parse_csv(args.record_kind),
         since=args.since,
+        until=args.until,
         limit=args.limit,
         include_global=args.include_global,
         include_subagents=args.include_subagents,
         mode=args.mode,
+        order=args.order,
     )
     if args.format == "json":
         print(
@@ -718,7 +720,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_q.add_argument("--harness", default=None, help="Comma-separated harness filter")
     p_q.add_argument("--record-kind", default=None, help="Comma-separated record_kind filter")
-    p_q.add_argument("--since", default=None, help="ISO timestamp filter")
+    p_q.add_argument("--since", default=None, help="ISO timestamp lower bound (inclusive)")
+    p_q.add_argument("--until", default=None, help="ISO timestamp upper bound (inclusive)")
+    p_q.add_argument(
+        "--order",
+        default="relevance",
+        choices=["relevance", "newest", "oldest"],
+        help="Result ordering (default: relevance)",
+    )
     p_q.add_argument("--limit", type=int, default=5)
     p_q.add_argument("--include-global", action="store_true")
     p_q.add_argument(

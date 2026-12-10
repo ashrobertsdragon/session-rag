@@ -62,7 +62,9 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--project TARGET` | `.` | Project path or slug. |
 | `--harness LIST` | None | Comma-separated harness filter. |
 | `--record-kind LIST` | None | Comma-separated `record_kind` filter (`transcript`, `subagent_transcript`, `fts_fallback`, `artifact`, `memory`). |
-| `--since ISO` | None | Filter chunks with `timestamp_end >= ISO` or `timestamp_start >= ISO`. |
+| `--since ISO` | None | Lower bound: chunks overlapping `ISO` from below (`timestamp_end >= ISO` or `timestamp_start >= ISO`). |
+| `--until ISO` | None | Upper bound: chunks overlapping `ISO` from above (`timestamp_start <= ISO` or `timestamp_end <= ISO`). Combine with `--since` for bounded ranges. |
+| `--order` | `relevance` | `relevance` (BM25/RRF), `newest`, or `oldest`. Chronological orders apply order-then-limit over a bounded candidate pool and skip reranking. |
 | `--limit N` | `5` | Maximum hits to return. |
 | `--include-global` | `false` | Also search the `_global` store and merge by score. |
 | `--full-text` | `false` | Include full chunk text instead of snippets. |
@@ -223,7 +225,9 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `project_path: str | None = None`
   - `harnesses: list[Literal["codex", "antigravity", "muse", "claude"]] | None = None`
   - `record_kinds: list[Literal["transcript", "subagent_transcript", "fts_fallback", "artifact", "memory"]] | None = None`
-  - `since: str | None = None` *(ISO-8601 UTC timestamp)*
+  - `since: str | None = None` *(ISO-8601 UTC timestamp lower bound)*
+  - `until: str | None = None` *(ISO-8601 UTC timestamp upper bound; combine with `since` for ranges)*
+  - `order: Literal["relevance", "newest", "oldest"] = "relevance"` *(chronological orders skip reranking)*
   - `limit: int = 8` *(clamped to `1..25`)*
   - `include_global: bool = False`
   - `include_subagents: bool = False`

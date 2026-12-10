@@ -55,7 +55,7 @@ class TurnRecord:
     """Normalized conversational turn within a session."""
 
     turn_index: int
-    role: str  # user | assistant | system | agent_message
+    role: str
     timestamp: str | None = None
     model: str | None = None
     text: str = ""
@@ -69,11 +69,11 @@ class TurnRecord:
 class SessionRecord:
     """Normalized agent session (primary, subagent, or FTS fallback)."""
 
-    session_uid: str  # canonical "{harness}:{profile}:{session_id}"
-    harness: str  # codex | antigravity | muse | claude
+    session_uid: str
+    harness: str
     profile: str
     session_id: str
-    record_kind: str  # transcript | subagent_transcript | fts_fallback
+    record_kind: str
     source_path: str
     project_slug: str = "_global"
     project_root: str = ""
@@ -101,7 +101,7 @@ class ArtifactRecord:
     artifact_uid: str
     harness: str
     profile: str
-    record_kind: str  # artifact | memory
+    record_kind: str
     source_path: str
     artifact_name: str
     project_slug: str = "_global"
@@ -203,10 +203,13 @@ class ChangelogEntry:
 
     seq: int
     chunk_id: str
-    op: str  # upsert | delete
+    op: str
     content_hash: str | None
     recorded_at: str
     chunk: dict[str, Any] | None = None
+
+
+VALID_TEMPORAL_ORDERS = ("relevance", "newest", "oldest")
 
 
 @dataclass(slots=True)
@@ -216,6 +219,8 @@ class SearchFilters:
     harnesses: list[str] | None = None
     record_kinds: list[str] | None = None
     since: str | None = None
+    until: str | None = None
+    order: str = "relevance"
     include_global: bool = False
     include_subagents: bool = False
 
@@ -225,6 +230,10 @@ class SearchFilters:
             return False
         return not (self.record_kinds and "subagent_transcript" in self.record_kinds)
 
+    def is_temporal_order(self) -> bool:
+        """Return True when results must be ordered chronologically, not by score."""
+        return self.order in ("newest", "oldest")
+
 
 @dataclass(slots=True)
 class SearchHit:
@@ -232,7 +241,7 @@ class SearchHit:
 
     chunk_id: str
     score: float
-    source: str  # fts5 | external | hybrid_rrf
+    source: str
     project_slug: str
     harness: str
     record_kind: str

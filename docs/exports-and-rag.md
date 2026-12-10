@@ -133,7 +133,9 @@ external_timeout_seconds = 10
      "filters": {
        "harnesses": ["claude", "codex"],
        "record_kinds": null,
-       "since": "2026-11-01T00:00:00Z"
+       "since": "2026-11-01T00:00:00Z",
+       "until": null,
+       "include_subagents": false
      }
    }
    ```

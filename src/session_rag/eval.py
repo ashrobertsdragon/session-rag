@@ -66,6 +66,8 @@ class EvalQuery:
                 harnesses=raw_filters.get("harnesses"),
                 record_kinds=raw_filters.get("record_kinds"),
                 since=raw_filters.get("since"),
+                until=raw_filters.get("until"),
+                order=str(raw_filters.get("order", "relevance")),
                 include_global=bool(raw_filters.get("include_global", False)),
                 include_subagents=bool(raw_filters.get("include_subagents", False)),
             )

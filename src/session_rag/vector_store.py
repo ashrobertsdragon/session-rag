@@ -92,6 +92,15 @@ def build_qdrant_filter(project_slug: str, filters: SearchFilters) -> dict[str, 
                 ]
             }
         )
+    if filters.until:
+        must.append(
+            {
+                "should": [
+                    {"key": "timestamp_start", "range": {"lte": filters.until}},
+                    {"key": "timestamp_end", "range": {"lte": filters.until}},
+                ]
+            }
+        )
     out: dict[str, Any] = {"must": must}
     if filters.excludes_subagents():
         out["must_not"] = [{"key": "record_kind", "match": {"value": "subagent_transcript"}}]

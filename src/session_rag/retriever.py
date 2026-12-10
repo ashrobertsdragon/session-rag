@@ -7,6 +7,7 @@ import logging
 import re
 import shlex
 import subprocess
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from session_rag.chunking import extract_body_snippet
@@ -18,7 +19,7 @@ from session_rag.embeddings import (
     create_embedder,
     prepare_text_for_embedding,
 )
-from session_rag.models import SearchFilters, SearchHit
+from session_rag.models import VALID_TEMPORAL_ORDERS, SearchFilters, SearchHit
 from session_rag.project_resolver import GLOBAL_SLUG, ProjectResolver
 from session_rag.rerank import Reranker, create_reranker
 from session_rag.store import ProjectCatalog, RegistryStore
@@ -27,6 +28,41 @@ from session_rag.vector_store import QdrantVectorStore, VectorStoreError
 logger = logging.getLogger(__name__)
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+")
+
+_TEMPORAL_POOL_MIN = 64
+
+
+def _chunk_epoch(hit: SearchHit) -> float | None:
+    """Best-effort epoch for ordering; None when the chunk has no usable timestamp."""
+    for value in (hit.timestamp_start, hit.timestamp_end):
+        if not value:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.timestamp()
+    return None
+
+
+def _order_temporally(hits: list[SearchHit], order: str, limit: int) -> list[SearchHit]:
+    """Order-then-limit by chunk timestamp; undated chunks sink last (stable)."""
+    dated: list[tuple[float, SearchHit]] = []
+    undated: list[SearchHit] = []
+    for h in hits:
+        epoch = _chunk_epoch(h)
+        if epoch is None:
+            undated.append(h)
+        else:
+            dated.append((epoch, h))
+    dated.sort(key=lambda kv: kv[0], reverse=(order == "newest"))
+    return ([h for _, h in dated] + undated)[:limit]
+
+
+def _temporal_pool_limit(limit: int, candidate_multiplier: int) -> int:
+    return max(limit * max(1, candidate_multiplier), _TEMPORAL_POOL_MIN)
 
 
 class Retriever(Protocol):
@@ -83,6 +119,9 @@ class Fts5Retriever:
         if filters.since:
             clauses.append("(c.timestamp_end >= ? OR c.timestamp_start >= ?)")
             params.extend([filters.since, filters.since])
+        if filters.until:
+            clauses.append("(c.timestamp_start <= ? OR c.timestamp_end <= ?)")
+            params.extend([filters.until, filters.until])
 
         where_sql = " AND ".join(clauses)
         params.append(limit)
@@ -146,24 +185,31 @@ class Fts5Retriever:
         if not fts_expr:
             return []
 
-        hits = self._search_single_catalog(project_slug, fts_expr, filters, limit, raw_query=query)
+        fetch = limit
+        if filters.is_temporal_order():
+            fetch = _temporal_pool_limit(limit, self.cfg.retriever.candidate_multiplier)
+        hits = self._search_single_catalog(project_slug, fts_expr, filters, fetch, raw_query=query)
 
         if not hits and " AND " in fts_expr:
             hits = self._search_single_catalog(
                 project_slug,
                 fts_expr.replace(" AND ", " OR "),
                 filters,
-                limit,
+                fetch,
                 raw_query=query,
             )
 
         if filters.include_global and project_slug != GLOBAL_SLUG:
             global_hits = self._search_single_catalog(
-                GLOBAL_SLUG, fts_expr, filters, max(2, limit // 2), raw_query=query
+                GLOBAL_SLUG, fts_expr, filters, max(2, fetch // 2), raw_query=query
             )
             hits.extend(global_hits)
+            if filters.is_temporal_order():
+                return _order_temporally(hits, filters.order, limit)
             hits.sort(key=lambda h: h.score, reverse=True)
             hits = hits[:limit]
+        elif filters.is_temporal_order():
+            return _order_temporally(hits, filters.order, limit)
         return hits
 
 
@@ -243,6 +289,7 @@ class HybridRetriever:
                 "harnesses": filters.harnesses,
                 "record_kinds": filters.record_kinds,
                 "since": filters.since,
+                "until": filters.until,
                 "include_subagents": filters.include_subagents,
             },
         }
@@ -377,7 +424,13 @@ class HybridRetriever:
         limit: int = 8,
         mode: str | None = None,
     ) -> list[SearchHit]:
+        if filters.order not in VALID_TEMPORAL_ORDERS:
+            raise ValueError(
+                f"Invalid temporal order {filters.order!r}; expected one of {VALID_TEMPORAL_ORDERS}"
+            )
         hits = self._search_inner(project_slug, query, filters, limit=limit, mode=mode)
+        if filters.is_temporal_order():
+            return hits
         return self._maybe_rerank(query, hits, limit)
 
     def _search_inner(
@@ -424,6 +477,8 @@ class HybridRetriever:
                     hit.score = score
                     hit.source = "qdrant"
                     results.append(hit)
+                if filters.is_temporal_order():
+                    return _order_temporally(results, filters.order, limit)
                 return results[:limit]
 
             if ext_pairs and not qdrant_triples:
@@ -442,6 +497,8 @@ class HybridRetriever:
                     hit.score = score
                     hit.source = "external"
                     results.append(hit)
+                if filters.is_temporal_order():
+                    return _order_temporally(results, filters.order, limit)
                 return results[:limit]
 
             fts_hits: list[SearchHit] = []
@@ -489,7 +546,7 @@ class HybridRetriever:
             rrf_scores[cid] = rrf_scores.get(cid, 0.0) + w_vec / (k + rank)
             sources_by_cid.setdefault(cid, set()).add("external")
 
-        ranked = sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+        ranked = sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True)
         results = []
         for cid, fused_score in ranked:
             hit = hit_map[cid]
@@ -499,7 +556,9 @@ class HybridRetriever:
                 "hybrid_rrf" if len(srcs) > 1 else (next(iter(srcs)) if srcs else hit.source)
             )
             results.append(hit)
-        return results
+        if filters.is_temporal_order():
+            return _order_temporally(results, filters.order, limit)
+        return results[:limit]
 
 
 class ProjectReader:
@@ -544,16 +603,20 @@ class ProjectReader:
         harnesses: list[str] | None = None,
         record_kinds: list[str] | None = None,
         since: str | None = None,
+        until: str | None = None,
         limit: int = 8,
         include_global: bool = False,
         include_subagents: bool = False,
         mode: str | None = None,
+        order: str = "relevance",
     ) -> tuple[dict[str, Any], list[SearchHit]]:
         resolved = self.resolve_project(project_target)
         filters = SearchFilters(
             harnesses=harnesses,
             record_kinds=record_kinds,
             since=since,
+            until=until,
+            order=order,
             include_global=include_global,
             include_subagents=include_subagents,
         )

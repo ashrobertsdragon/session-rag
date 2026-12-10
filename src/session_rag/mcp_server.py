@@ -11,7 +11,7 @@ from pydantic import Field
 
 try:
     from mcp.server.mcpserver import MCPServer
-except ImportError:  # pragma: no cover - fallback for mcp 1.x
+except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
 
 from session_rag import __version__
@@ -22,7 +22,7 @@ from session_rag.config import (
     VALID_RETRIEVER_MODES,
     AppConfig,
 )
-from session_rag.models import CONTENT_TRUST_NOTICE
+from session_rag.models import CONTENT_TRUST_NOTICE, VALID_TEMPORAL_ORDERS
 from session_rag.pipeline import SyncPipeline
 from session_rag.retriever import ProjectReader
 
@@ -32,6 +32,7 @@ HarnessName = Literal["codex", "antigravity", "muse", "claude"]
 RecordKind = Literal["transcript", "subagent_transcript", "fts_fallback", "artifact", "memory"]
 ArtifactKind = Literal["artifact", "memory"]
 RetrieverMode = Literal["hybrid", "fts5", "vector"]
+TemporalOrder = Literal["relevance", "newest", "oldest"]
 
 _READONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
@@ -147,6 +148,19 @@ def create_mcp_server(
             str | None,
             Field(description="ISO-8601 UTC timestamp lower bound (e.g. '2026-11-01T00:00:00Z')."),
         ] = None,
+        until: Annotated[
+            str | None,
+            Field(description="ISO-8601 UTC timestamp upper bound (e.g. '2026-11-30T00:00:00Z')."),
+        ] = None,
+        order: Annotated[
+            TemporalOrder,
+            Field(
+                description=(
+                    "Result ordering: 'relevance' (default BM25/RRF ranking), "
+                    "'newest' (chronological, most recent first), or 'oldest'."
+                )
+            ),
+        ] = "relevance",
         limit: Annotated[
             int,
             Field(description="Maximum hits to return (clamped to 1..25)."),
@@ -181,6 +195,10 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         if mode is not None and mode not in VALID_RETRIEVER_MODES:
             raise ValueError(f"Invalid mode {mode!r}; valid values: {list(VALID_RETRIEVER_MODES)}")
+        if order not in VALID_TEMPORAL_ORDERS:
+            raise ValueError(
+                f"Invalid order {order!r}; valid values: {list(VALID_TEMPORAL_ORDERS)}"
+            )
         checked_harnesses = _validate_choice_list(harnesses, VALID_HARNESSES, "harnesses")
         checked_kinds = _validate_choice_list(record_kinds, VALID_RECORD_KINDS, "record_kinds")
         target = _effective_project(project_path)
@@ -191,10 +209,12 @@ def create_mcp_server(
             harnesses=checked_harnesses,
             record_kinds=checked_kinds,
             since=since,
+            until=until,
             limit=clamped_limit,
             include_global=include_global,
             include_subagents=include_subagents,
             mode=mode,
+            order=order,
         )
         return _envelope(
             {
