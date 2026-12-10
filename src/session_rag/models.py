@@ -231,6 +231,9 @@ class ChangelogEntry:
 
 VALID_TEMPORAL_ORDERS = ("relevance", "newest", "oldest")
 VALID_SEARCH_LEVELS = ("chunk", "session", "passage")
+VALID_GRAPH_NODE_TYPES = ("session", "artifact", "branch")
+VALID_GRAPH_RELATIONS = ("spawned_subagent", "on_branch", "produced_during")
+VALID_GRAPH_DIRECTIONS = ("out", "in", "both")
 
 
 @dataclass(slots=True)
@@ -352,3 +355,26 @@ class SummaryHit:
         if include_full_text:
             payload["text"] = self.text
         return payload
+
+
+@dataclass(slots=True)
+class GraphEdge:
+    """Deterministic activity-graph triple linking sessions, artifacts, and branches."""
+
+    edge_id: str
+    source_type: str
+    source_id: str
+    relation: str
+    target_type: str
+    target_id: str
+    collected_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "edge_id": self.edge_id,
+            "source_type": self.source_type,
+            "source_id": self.source_id,
+            "relation": self.relation,
+            "target_type": self.target_type,
+            "target_id": self.target_id,
+        }

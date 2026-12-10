@@ -275,7 +275,7 @@ def test_migration_adds_context_columns_to_legacy_catalog(tmp_path: Path) -> Non
     raw.close()
 
     with ProjectCatalog(proj_dir, eval_set.project_slug) as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "4"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "5"
         cols = {r[1] for r in catalog.con.execute("PRAGMA table_info(chunks)").fetchall()}
         assert {"context_text", "context_version"} <= cols
         fts_cols = {r[1] for r in catalog.con.execute("PRAGMA table_info(chunks_fts)").fetchall()}

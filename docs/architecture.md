@@ -78,6 +78,7 @@ On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip
 - `chunk_changelog`: Append-only `seq`-ordered log of `upsert` and `delete` events per `chunk_id`.
 - `summaries` + `summaries_fts`: One extractive summary node per session/artifact (`summary:{level}:{uid}`) built from titles, AGF summaries, tool names, and first/last turn excerpts (`extractive-v1` recipe). Powers session-level discovery with parent-to-evidence expansion; backfills on the next sync for pre-v3 catalogs.
 - `passages` + `passages_fts`: Focused search passages tiling each chunk (`{chunk_id}:p{n}`, `chunking.passage_tokens`, default 200). Powers passage-level small-to-big retrieval: rank passages, read deduplicated parent chunks; rebuilt transactionally with chunks.
+- `graph_edges`: Deterministic activity-graph triples (`session —spawned_subagent→ session`, `session —on_branch→ branch`, `artifact —produced_during→ session`) with deterministic edge ids. Rebuilt transactionally on every upsert from normalized metadata only; dangling references emit no edge. Queried via `ProjectCatalog.graph_neighbors`; file, commit, symbol, and claim edges stay out until structured extraction supports them.
 
 ## Redaction & Chunking Pipeline
 

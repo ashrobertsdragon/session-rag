@@ -342,6 +342,7 @@ def _cmd_stats(args: argparse.Namespace, cfg: AppConfig) -> int:
             print(
                 f"  Redactions: {st['total_redactions']} | Changelog seq: {st['latest_changelog_seq']}"
             )
+            print(f"  Graph edges: {st['graph_edge_count']}")
             print(f"  Chunks by harness: {st['chunks_by_harness']}")
             print(f"  Chunks by kind: {st['chunks_by_kind']}")
         return 0

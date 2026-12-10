@@ -13,6 +13,16 @@ from pathlib import Path
 from typing import Any
 
 from session_rag.chunking import TokenCounter, get_token_counter, split_passages
+from session_rag.graph import (
+    PRODUCED_DURING,
+    SPAWNED_SUBAGENT,
+    build_artifact_edges,
+    build_session_edges,
+    make_edge,
+)
+from session_rag.graph import (
+    neighbors as graph_neighbors_query,
+)
 from session_rag.hierarchy import (
     SUMMARY_RECIPE_VERSION,
     SummaryDraft,
@@ -23,13 +33,14 @@ from session_rag.models import (
     ArtifactRecord,
     ChangelogEntry,
     ChunkRecord,
+    GraphEdge,
     ProjectInfo,
     SessionRecord,
     ToolCallSummary,
     TurnRecord,
 )
 
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 
 
 _CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
@@ -332,8 +343,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(
     tokenize = 'unicode61 remove_diacritics 2'
 );
 
+CREATE TABLE IF NOT EXISTS graph_edges (
+    edge_id     TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL,
+    source_id   TEXT NOT NULL,
+    relation    TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id   TEXT NOT NULL,
+    collected_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
+CREATE INDEX IF NOT EXISTS idx_graph_source ON graph_edges(source_type, source_id);
+CREATE INDEX IF NOT EXISTS idx_graph_target ON graph_edges(target_type, target_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_session ON chunks(session_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_artifact ON chunks(artifact_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_harness ON chunks(harness);
@@ -839,6 +862,84 @@ class ProjectCatalog:
             (cur.lastrowid, draft.summary_id, harness, title or "", draft.text),
         )
 
+    def _resolve_session_uid(self, harness: str, profile: str, session_id: str) -> str | None:
+        uid = f"{harness}:{profile}:{session_id}"
+        row = self.con.execute("SELECT 1 FROM sessions WHERE session_uid = ?", (uid,)).fetchone()
+        return uid if row else None
+
+    def _store_edges(self, edges: list[GraphEdge], collected_at: str) -> None:
+        self.con.executemany(
+            """
+            INSERT INTO graph_edges (
+                edge_id, source_type, source_id, relation, target_type, target_id, collected_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(edge_id) DO UPDATE SET collected_at = excluded.collected_at
+            """,
+            [
+                (
+                    e.edge_id,
+                    e.source_type,
+                    e.source_id,
+                    e.relation,
+                    e.target_type,
+                    e.target_id,
+                    collected_at,
+                )
+                for e in edges
+            ],
+        )
+
+    def _rebuild_session_edges(self, session: SessionRecord, collected_at: str) -> None:
+        uid = session.session_uid
+        self.con.execute(
+            """
+            DELETE FROM graph_edges
+            WHERE (source_type = 'session' AND source_id = ?)
+               OR (relation IN (?, ?) AND target_type = 'session' AND target_id = ?)
+            """,
+            (uid, SPAWNED_SUBAGENT, PRODUCED_DURING, uid),
+        )
+        edges = build_session_edges(session, self._resolve_session_uid)
+        child_rows = self.con.execute(
+            """
+            SELECT session_uid FROM sessions
+            WHERE harness = ? AND profile = ? AND parent_session_id = ? AND is_subagent != 0
+            """,
+            (session.harness, session.profile, session.session_id),
+        ).fetchall()
+        for row in child_rows:
+            edges.append(
+                make_edge("session", uid, SPAWNED_SUBAGENT, "session", str(row["session_uid"]))
+            )
+        artifact_rows = self.con.execute(
+            """
+            SELECT artifact_uid FROM artifacts
+            WHERE harness = ? AND profile = ? AND session_id = ?
+            """,
+            (session.harness, session.profile, session.session_id),
+        ).fetchall()
+        for row in artifact_rows:
+            edges.append(
+                make_edge("artifact", str(row["artifact_uid"]), PRODUCED_DURING, "session", uid)
+            )
+        self._store_edges(edges, collected_at)
+
+    def _rebuild_artifact_edges(self, artifact: ArtifactRecord, collected_at: str) -> None:
+        self.con.execute(
+            "DELETE FROM graph_edges WHERE source_type = 'artifact' AND source_id = ?",
+            (artifact.artifact_uid,),
+        )
+        self._store_edges(build_artifact_edges(artifact, self._resolve_session_uid), collected_at)
+
+    def graph_neighbors(
+        self,
+        node_type: str,
+        node_id: str,
+        relations: list[str] | tuple[str, ...] | None = None,
+        direction: str = "both",
+    ) -> list[GraphEdge]:
+        return graph_neighbors_query(self.con, node_type, node_id, relations, direction)
+
     def upsert_session(
         self,
         session: SessionRecord,
@@ -928,6 +1029,7 @@ class ProjectCatalog:
                         t.redaction_count,
                     ),
                 )
+            self._rebuild_session_edges(session, now)
             self._replace_summary(
                 summarize_session(session),
                 session_uid=session.session_uid,
@@ -997,6 +1099,7 @@ class ProjectCatalog:
                     now,
                 ),
             )
+            self._rebuild_artifact_edges(artifact, now)
             self._replace_summary(
                 summarize_artifact(artifact),
                 session_uid=None,
@@ -1191,6 +1294,7 @@ class ProjectCatalog:
         turn_count = int(self.con.execute("SELECT COUNT(*) FROM turns").fetchone()[0])
         art_count = int(self.con.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0])
         chunk_count = int(self.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+        edge_count = int(self.con.execute("SELECT COUNT(*) FROM graph_edges").fetchone()[0])
         tok_row = self.con.execute(
             "SELECT COALESCE(SUM(token_count), 0), COALESCE(AVG(token_count), 0), COALESCE(MAX(token_count), 0), COALESCE(SUM(redaction_count), 0) FROM chunks"
         ).fetchone()
@@ -1221,6 +1325,7 @@ class ProjectCatalog:
             "turn_count": turn_count,
             "artifact_count": art_count,
             "chunk_count": chunk_count,
+            "graph_edge_count": edge_count,
             "total_tokens": int(tok_row[0]),
             "avg_chunk_tokens": round(float(tok_row[1]), 1),
             "max_chunk_tokens": int(tok_row[2]),
