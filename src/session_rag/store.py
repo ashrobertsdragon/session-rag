@@ -33,6 +33,8 @@ from session_rag.models import (
     ArtifactRecord,
     ChangelogEntry,
     ChunkRecord,
+    ClaimRecord,
+    ClaimRelation,
     GraphEdge,
     ProjectInfo,
     SessionRecord,
@@ -40,7 +42,7 @@ from session_rag.models import (
     TurnRecord,
 )
 
-SCHEMA_VERSION = "5"
+SCHEMA_VERSION = "6"
 
 
 _CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
@@ -353,10 +355,53 @@ CREATE TABLE IF NOT EXISTS graph_edges (
     collected_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS claims (
+    claim_id          TEXT PRIMARY KEY,
+    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+    session_uid       TEXT,
+    artifact_uid      TEXT,
+    project_slug      TEXT NOT NULL,
+    harness           TEXT NOT NULL,
+    profile           TEXT NOT NULL,
+    record_kind       TEXT NOT NULL,
+    claim_type        TEXT NOT NULL,
+    statement         TEXT NOT NULL,
+    speaker_role      TEXT,
+    turn_start        INTEGER,
+    turn_end          INTEGER,
+    recorded_start    TEXT,
+    recorded_end      TEXT,
+    event_at          TEXT,
+    confidence        REAL,
+    extractor_version TEXT,
+    collected_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS claim_relations (
+    relation_id       TEXT PRIMARY KEY,
+    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+    source_claim_id   TEXT NOT NULL REFERENCES claims(claim_id) ON DELETE CASCADE,
+    relation          TEXT NOT NULL,
+    target_claim_id   TEXT NOT NULL REFERENCES claims(claim_id) ON DELETE CASCADE,
+    confidence        REAL,
+    extractor_version TEXT
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts USING fts5(
+    claim_id UNINDEXED,
+    statement,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
 CREATE INDEX IF NOT EXISTS idx_graph_source ON graph_edges(source_type, source_id);
 CREATE INDEX IF NOT EXISTS idx_graph_target ON graph_edges(target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_claims_chunk ON claims(chunk_id);
+CREATE INDEX IF NOT EXISTS idx_claims_session ON claims(session_uid);
+CREATE INDEX IF NOT EXISTS idx_claims_type ON claims(claim_type);
+CREATE INDEX IF NOT EXISTS idx_claim_relations_source ON claim_relations(source_claim_id);
+CREATE INDEX IF NOT EXISTS idx_claim_relations_target ON claim_relations(target_claim_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_session ON chunks(session_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_artifact ON chunks(artifact_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_harness ON chunks(harness);
@@ -1141,6 +1186,115 @@ class ProjectCatalog:
             for r in rows
         }
 
+    def load_claim_states(
+        self, owner_col: str, owner_uid: str
+    ) -> dict[str, tuple[str, str | None]]:
+        """Return stored (content_hash, extractor_version) per chunk_id for claim reuse."""
+        if owner_col not in ("session_uid", "artifact_uid"):
+            raise ValueError(f"Invalid owner column {owner_col!r}")
+        rows = self.con.execute(
+            f"""
+            SELECT c.chunk_id, c.content_hash, MAX(cl.extractor_version) AS version
+            FROM chunks c LEFT JOIN claims cl ON cl.chunk_id = c.chunk_id
+            WHERE c.{owner_col} = ?
+            GROUP BY c.chunk_id, c.content_hash
+            """,
+            (owner_uid,),
+        ).fetchall()
+        return {str(r["chunk_id"]): (str(r["content_hash"]), r["version"]) for r in rows}
+
+    def delete_chunk_claims(self, chunk_ids: list[str]) -> None:
+        if not chunk_ids:
+            return
+        ph = ",".join("?" for _ in chunk_ids)
+        with _write_tx(self.con):
+            self.con.execute(f"DELETE FROM claim_relations WHERE chunk_id IN ({ph})", chunk_ids)
+            self.con.execute(
+                f"""DELETE FROM claims_fts WHERE claim_id IN (
+                    SELECT claim_id FROM claims WHERE chunk_id IN ({ph})
+                )""",
+                chunk_ids,
+            )
+            self.con.execute(f"DELETE FROM claims WHERE chunk_id IN ({ph})", chunk_ids)
+
+    def insert_claims(self, claims: list[ClaimRecord], relations: list[ClaimRelation]) -> None:
+        if not claims and not relations:
+            return
+        with _write_tx(self.con):
+            if claims:
+                ph = ",".join("?" for _ in claims)
+                self.con.execute(
+                    f"DELETE FROM claims_fts WHERE claim_id IN ({ph})",
+                    [c.claim_id for c in claims],
+                )
+            self.con.executemany(
+                """
+                INSERT INTO claims (
+                    claim_id, chunk_id, session_uid, artifact_uid, project_slug,
+                    harness, profile, record_kind, claim_type, statement,
+                    speaker_role, turn_start, turn_end, recorded_start, recorded_end,
+                    event_at, confidence, extractor_version, collected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(claim_id) DO UPDATE SET
+                    statement = excluded.statement,
+                    event_at = excluded.event_at,
+                    confidence = excluded.confidence,
+                    extractor_version = excluded.extractor_version,
+                    collected_at = excluded.collected_at
+                """,
+                [
+                    (
+                        c.claim_id,
+                        c.chunk_id,
+                        c.session_uid,
+                        c.artifact_uid,
+                        c.project_slug,
+                        c.harness,
+                        c.profile,
+                        c.record_kind,
+                        c.claim_type,
+                        c.statement,
+                        c.speaker_role,
+                        c.turn_start,
+                        c.turn_end,
+                        c.recorded_start,
+                        c.recorded_end,
+                        c.event_at,
+                        c.confidence,
+                        c.extractor_version,
+                        c.collected_at,
+                    )
+                    for c in claims
+                ],
+            )
+            self.con.executemany(
+                "INSERT INTO claims_fts (claim_id, statement) VALUES (?, ?)",
+                [(c.claim_id, c.statement) for c in claims],
+            )
+            self.con.executemany(
+                """
+                INSERT INTO claim_relations (
+                    relation_id, chunk_id, source_claim_id, relation,
+                    target_claim_id, confidence, extractor_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(relation_id) DO UPDATE SET
+                    confidence = excluded.confidence,
+                    extractor_version = excluded.extractor_version
+                """,
+                [
+                    (
+                        r.relation_id,
+                        r.chunk_id,
+                        r.source_claim_id,
+                        r.relation,
+                        r.target_claim_id,
+                        r.confidence,
+                        r.extractor_version,
+                    )
+                    for r in relations
+                ],
+            )
+
     def load_all_sessions(self) -> list[SessionRecord]:
         rows = self.con.execute("SELECT * FROM sessions ORDER BY started_at ASC").fetchall()
         sessions: list[SessionRecord] = []
@@ -1295,6 +1449,10 @@ class ProjectCatalog:
         art_count = int(self.con.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0])
         chunk_count = int(self.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
         edge_count = int(self.con.execute("SELECT COUNT(*) FROM graph_edges").fetchone()[0])
+        claim_count = int(self.con.execute("SELECT COUNT(*) FROM claims").fetchone()[0])
+        claim_rel_count = int(
+            self.con.execute("SELECT COUNT(*) FROM claim_relations").fetchone()[0]
+        )
         tok_row = self.con.execute(
             "SELECT COALESCE(SUM(token_count), 0), COALESCE(AVG(token_count), 0), COALESCE(MAX(token_count), 0), COALESCE(SUM(redaction_count), 0) FROM chunks"
         ).fetchone()
@@ -1326,6 +1484,8 @@ class ProjectCatalog:
             "artifact_count": art_count,
             "chunk_count": chunk_count,
             "graph_edge_count": edge_count,
+            "claim_count": claim_count,
+            "claim_relation_count": claim_rel_count,
             "total_tokens": int(tok_row[0]),
             "avg_chunk_tokens": round(float(tok_row[1]), 1),
             "max_chunk_tokens": int(tok_row[2]),

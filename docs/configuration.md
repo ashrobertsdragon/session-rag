@@ -248,6 +248,21 @@ Optional contextual indexing keys (Contextual Retrieval): each fresh chunk gets 
 | `timeout_seconds` | float | `30.0` | Per-request HTTP timeout. |
 | `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
 
+## `[claims]`
+
+Optional historical claims index (Graphiti-style bi-temporal provenance): each fresh chunk gets up to `max_claims_per_chunk` LLM-extracted claims (closed type vocabulary: proposal, decision, rejected_alternative, requirement, constraint, investigation, observation, finding, failure, attempted_fix, resolution) plus intra-chunk relations (challenges, contradicts, confirms, supersedes, implements, evaluates). Every claim stores its source session, turn range, speaker role, recorded timestamps, optional event timestamp, confidence, and extractor recipe version. Recording time and event time stay separate; relations are reported evidence with confidence, never computed truth — no automatic supersession or invalidation. Disabled by default; unchanged chunks reuse stored claims across syncs, and extraction failures leave chunks claim-free with a sync warning instead of failing. Runs on the `sync` path only.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Turn claim extraction on. |
+| `model` | string or unset | `None` | Chat model id (required when enabled). |
+| `base_url` | string or unset | `None` | OpenAI-compatible `/chat/completions` endpoint; defaults to `https://api.openai.com/v1`. |
+| `api_key_env` / `api_key` | string or unset | `"OPENAI_API_KEY"` / `None` | Credential resolution (env first); required for non-localhost endpoints. |
+| `max_claims_per_chunk` | int | `5` | Maximum claims extracted per chunk (part of the recipe fingerprint). |
+| `max_tokens` | int | `600` | Token budget for the extraction response. |
+| `timeout_seconds` | float | `30.0` | Per-request HTTP timeout. |
+| `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
+
 ## `[projects.<slug>]` (Explicit Project Mappings)
 
 Explicit mappings always take precedence over automatic Git/path resolution. Use them to unify non-Git directories, renamed repos, or extra paths under a single slug:

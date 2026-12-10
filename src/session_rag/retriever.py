@@ -1467,6 +1467,106 @@ class ProjectReader:
             )
         return None
 
+    def search_claims(
+        self,
+        project_target: str,
+        query: str,
+        claim_types: list[str] | None = None,
+        session_uid: str | None = None,
+        limit: int = 8,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return resolved, []
+        fts_expr = build_fts_query(query)
+        if not fts_expr:
+            return resolved, []
+        clauses = ["claims_fts MATCH ?"]
+        params: list[Any] = [fts_expr]
+        if claim_types:
+            ph = ",".join("?" for _ in claim_types)
+            clauses.append(f"c.claim_type IN ({ph})")
+            params.extend(claim_types)
+        if session_uid:
+            clauses.append("c.session_uid = ?")
+            params.append(session_uid)
+        params.append(limit)
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            rows = cat.con.execute(
+                f"""
+                SELECT
+                    c.*,
+                    bm25(claims_fts) AS rank_score,
+                    snippet(claims_fts, 1, '[', ']', ' … ', 24) AS match_snippet
+                FROM claims_fts
+                JOIN claims c ON c.claim_id = claims_fts.claim_id
+                WHERE {" AND ".join(clauses)}
+                ORDER BY rank_score ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            claim_ids = [str(r["claim_id"]) for r in rows]
+            relations: dict[str, list[dict[str, Any]]] = {cid: [] for cid in claim_ids}
+            if claim_ids:
+                ph = ",".join("?" for _ in claim_ids)
+                for rel in cat.con.execute(
+                    f"""
+                    SELECT * FROM claim_relations
+                    WHERE source_claim_id IN ({ph}) OR target_claim_id IN ({ph})
+                    """,
+                    [*claim_ids, *claim_ids],
+                ).fetchall():
+                    relations.setdefault(str(rel["source_claim_id"]), []).append(
+                        {
+                            "direction": "out",
+                            "relation": str(rel["relation"]),
+                            "claim_id": str(rel["target_claim_id"]),
+                            "confidence": rel["confidence"],
+                        }
+                    )
+                    relations.setdefault(str(rel["target_claim_id"]), []).append(
+                        {
+                            "direction": "in",
+                            "relation": str(rel["relation"]),
+                            "claim_id": str(rel["source_claim_id"]),
+                            "confidence": rel["confidence"],
+                        }
+                    )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            raw_rank = float(r["rank_score"])
+            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            item = {
+                "claim_id": str(r["claim_id"]),
+                "score": round(score, 6),
+                "uri": chunk_uri(resolved["project_slug"], str(r["chunk_id"])),
+                "claim_type": str(r["claim_type"]),
+                "statement": str(r["statement"]),
+                "snippet": str(r["match_snippet"] or r["statement"]),
+                "speaker_role": r["speaker_role"],
+                "session_uid": r["session_uid"],
+                "artifact_uid": r["artifact_uid"],
+                "turn_start": r["turn_start"],
+                "turn_end": r["turn_end"],
+                "recorded_start": r["recorded_start"],
+                "recorded_end": r["recorded_end"],
+                "event_at": r["event_at"],
+                "confidence": r["confidence"],
+                "extractor_version": r["extractor_version"],
+                "relations": relations.get(str(r["claim_id"]), []),
+            }
+            if r["session_uid"] and r["turn_start"] is not None and r["turn_end"] is not None:
+                item["turns_uri"] = session_turns_uri(
+                    resolved["project_slug"],
+                    str(r["session_uid"]),
+                    int(r["turn_start"]),
+                    int(r["turn_end"]),
+                )
+            out.append(item)
+        return resolved, out
+
     def get_export_status(self, project_target: str) -> dict[str, Any]:
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])

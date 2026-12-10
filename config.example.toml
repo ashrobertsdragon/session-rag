@@ -177,6 +177,19 @@ neighbor_chars = 1500
 timeout_seconds = 30.0
 max_retries = 1
 
+[claims]
+# Optional historical claims index: LLM-extracted proposals, decisions,
+# findings, failures, and fixes with bi-temporal provenance. Off by default.
+enabled = false
+# model = "gpt-4o-mini"  # required when enabled
+# base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+# api_key = ""
+max_claims_per_chunk = 5
+max_tokens = 600
+timeout_seconds = 30.0
+max_retries = 1
+
 # Explicit project groupings and path/glob aliases (always take precedence):
 # [projects.prosepal-monorepo]
 # root = "/home/ashlynn/projects/ProsePal/monorepo"

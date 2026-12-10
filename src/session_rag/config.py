@@ -331,6 +331,46 @@ class EnrichmentConfig:
 
 
 @dataclass(slots=True)
+class ClaimsConfig:
+    enabled: bool = False
+    model: str | None = None
+    base_url: str | None = None
+    api_key_env: str | None = "OPENAI_API_KEY"
+    api_key: str | None = None
+    max_claims_per_chunk: int = 5
+    max_tokens: int = 600
+    timeout_seconds: float = 30.0
+    max_retries: int = 1
+
+    def effective_base_url(self) -> str:
+        if self.base_url:
+            return self.base_url.rstrip("/")
+        return "https://api.openai.com/v1"
+
+    def resolve_api_key(self) -> str | None:
+        if self.api_key_env:
+            env_val = os.environ.get(self.api_key_env, "").strip()
+            if env_val:
+                return env_val
+        if self.api_key:
+            stripped = self.api_key.strip()
+            if stripped:
+                return stripped
+        return None
+
+    def extractor_version(self) -> str:
+        """Fingerprint identifying the claim extraction recipe; drift triggers regen."""
+        from session_rag.claims import CLAIM_PROMPT_VERSION
+
+        payload = {
+            "model": self.model,
+            "prompt": CLAIM_PROMPT_VERSION,
+            "max_claims_per_chunk": self.max_claims_per_chunk,
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
+
+
+@dataclass(slots=True)
 class RerankConfig:
     enabled: bool = False
     provider: str = "llama_cpp"
@@ -380,6 +420,7 @@ class AppConfig:
     retriever: RetrieverConfig = field(default_factory=RetrieverConfig)
     rerank: RerankConfig = field(default_factory=RerankConfig)
     enrichment: EnrichmentConfig = field(default_factory=EnrichmentConfig)
+    claims: ClaimsConfig = field(default_factory=ClaimsConfig)
     projects: list[ProjectMappingConfig] = field(default_factory=list)
 
     @property
@@ -642,6 +683,19 @@ def load_config(
         if "timeout_seconds" in en:
             cfg.enrichment.timeout_seconds = float(en["timeout_seconds"])
 
+    cl = data.get("claims") or {}
+    if isinstance(cl, dict):
+        if "enabled" in cl:
+            cfg.claims.enabled = bool(cl["enabled"])
+        for key in ("model", "base_url", "api_key_env", "api_key"):
+            if key in cl:
+                setattr(cfg.claims, key, str(cl[key]) if cl[key] else None)
+        for key in ("max_claims_per_chunk", "max_tokens", "max_retries"):
+            if key in cl:
+                setattr(cfg.claims, key, int(cl[key]))
+        if "timeout_seconds" in cl:
+            cfg.claims.timeout_seconds = float(cl["timeout_seconds"])
+
     raw_projects = data.get("projects") or {}
     if isinstance(raw_projects, dict):
         for slug, pdata in raw_projects.items():
@@ -678,6 +732,12 @@ def load_config(
         raise ValueError("enrichment.max_context_tokens must be >= 1")
     if cfg.enrichment.neighbor_chars < 0:
         raise ValueError("enrichment.neighbor_chars must be >= 0")
+    if cfg.claims.enabled and not cfg.claims.model:
+        raise ValueError("claims.model is required when claims.enabled is true")
+    if cfg.claims.max_claims_per_chunk < 1:
+        raise ValueError("claims.max_claims_per_chunk must be >= 1")
+    if cfg.claims.max_tokens < 1:
+        raise ValueError("claims.max_tokens must be >= 1")
     if cfg.embeddings.batch_size < 1:
         raise ValueError("embeddings.batch_size must be >= 1")
     if cfg.embeddings.max_input_tokens < 1:

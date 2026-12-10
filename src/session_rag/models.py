@@ -236,6 +236,27 @@ VALID_SEARCH_LEVELS = ("chunk", "session", "passage")
 VALID_GRAPH_NODE_TYPES = ("session", "artifact", "branch")
 VALID_GRAPH_RELATIONS = ("spawned_subagent", "on_branch", "produced_during")
 VALID_GRAPH_DIRECTIONS = ("out", "in", "both")
+VALID_CLAIM_TYPES = (
+    "proposal",
+    "decision",
+    "rejected_alternative",
+    "requirement",
+    "constraint",
+    "investigation",
+    "observation",
+    "finding",
+    "failure",
+    "attempted_fix",
+    "resolution",
+)
+VALID_CLAIM_RELATIONS = (
+    "challenges",
+    "contradicts",
+    "confirms",
+    "supersedes",
+    "implements",
+    "evaluates",
+)
 
 
 @dataclass(slots=True)
@@ -401,6 +422,75 @@ class SummaryHit:
         if include_full_text:
             payload["text"] = self.text
         return payload
+
+
+@dataclass(slots=True)
+class ClaimRecord:
+    """Extracted historical claim with bi-temporal provenance (recorded vs event time)."""
+
+    claim_id: str
+    chunk_id: str
+    session_uid: str | None
+    artifact_uid: str | None
+    project_slug: str
+    harness: str
+    profile: str
+    record_kind: str
+    claim_type: str
+    statement: str
+    speaker_role: str | None = None
+    turn_start: int | None = None
+    turn_end: int | None = None
+    recorded_start: str | None = None
+    recorded_end: str | None = None
+    event_at: str | None = None
+    confidence: float | None = None
+    extractor_version: str | None = None
+    collected_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "claim_id": self.claim_id,
+            "chunk_id": self.chunk_id,
+            "session_uid": self.session_uid,
+            "artifact_uid": self.artifact_uid,
+            "project_slug": self.project_slug,
+            "harness": self.harness,
+            "record_kind": self.record_kind,
+            "claim_type": self.claim_type,
+            "statement": self.statement,
+            "speaker_role": self.speaker_role,
+            "turn_start": self.turn_start,
+            "turn_end": self.turn_end,
+            "recorded_start": self.recorded_start,
+            "recorded_end": self.recorded_end,
+            "event_at": self.event_at,
+            "confidence": self.confidence,
+            "extractor_version": self.extractor_version,
+        }
+
+
+@dataclass(slots=True)
+class ClaimRelation:
+    """Reported relationship between two extracted claims (uncertain by default)."""
+
+    relation_id: str
+    chunk_id: str
+    source_claim_id: str
+    relation: str
+    target_claim_id: str
+    confidence: float | None = None
+    extractor_version: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "relation_id": self.relation_id,
+            "source_claim_id": self.source_claim_id,
+            "relation": self.relation,
+            "target_claim_id": self.target_claim_id,
+            "confidence": self.confidence,
+            "extractor_version": self.extractor_version,
+        }
 
 
 @dataclass(slots=True)

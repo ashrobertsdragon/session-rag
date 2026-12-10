@@ -288,7 +288,17 @@ Read redacted content of a specific artifact or memory document.
   - `max_chars: int = 12000` *(clamped to `500..50000`)*
 - **Returns**: `found`, `project_slug`, `uri`, `artifact_uid`, `harness`, `record_kind`, `artifact_name`, `session_id`, `title`, `summary`, `updated_at`, `truncated`, `content`.
 
-#### 7. `get_project_export_status`
+#### 7. `search_claims`
+Search the extracted historical claims index (requires `[claims]` extraction during sync).
+- **Parameters**:
+  - `query: str` *(required)*
+  - `project_path: str | None = None`
+  - `claim_types: list[Literal["proposal", "decision", "rejected_alternative", "requirement", "constraint", "investigation", "observation", "finding", "failure", "attempted_fix", "resolution"]] | None = None`
+  - `session_uid: str | None = None`
+  - `limit: int = 8` *(clamped to `1..25`)*
+- **Returns**: `project_slug`, `project_root`, `query`, `claim_count`, `claims` (each with `uri`, `turns_uri`, bi-temporal provenance, `confidence`, and reported `relations`).
+
+#### 8. `get_project_export_status`
 Inspect RAG export file paths, manifest, and catalog stats.
 - **Parameters**: `project_path: str | None = None`
 - **Returns**: `project_slug`, `project_root`, `store_exists`, `catalog_path`, `jsonl_path`, `parquet_path`, `manifest_path`, `manifest`, `stats`.

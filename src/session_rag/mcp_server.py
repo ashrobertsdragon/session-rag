@@ -25,6 +25,7 @@ from session_rag.config import (
 )
 from session_rag.models import (
     CONTENT_TRUST_NOTICE,
+    VALID_CLAIM_TYPES,
     VALID_SEARCH_LEVELS,
     VALID_TEMPORAL_ORDERS,
 )
@@ -52,6 +53,19 @@ RetrieverMode = Literal["hybrid", "fts5", "vector"]
 TemporalOrder = Literal["relevance", "newest", "oldest"]
 SearchLevel = Literal["chunk", "session", "passage"]
 PresentationMode = Literal["compact", "snippet", "full"]
+ClaimType = Literal[
+    "proposal",
+    "decision",
+    "rejected_alternative",
+    "requirement",
+    "constraint",
+    "investigation",
+    "observation",
+    "finding",
+    "failure",
+    "attempted_fix",
+    "resolution",
+]
 
 _READONLY_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True,
@@ -580,6 +594,53 @@ def create_mcp_server(
         if art is None:
             return _envelope({"found": False, "artifact_uid": artifact_uid})
         return _envelope({"found": True, **art})
+
+    @server.tool(
+        description=(
+            "Search the extracted historical claims index (proposals, decisions, "
+            "findings, failures, fixes) with bi-temporal provenance and reported "
+            "claim relations. Claims are reported evidence, not authoritative facts."
+        ),
+        annotations=_READONLY_ANNOTATIONS,
+    )
+    def search_claims(
+        query: Annotated[str, Field(description="Natural language or keyword search query.")],
+        project_path: Annotated[
+            str | None,
+            Field(description="Project directory, worktree path, or canonical slug."),
+        ] = None,
+        claim_types: Annotated[
+            list[ClaimType] | None,
+            Field(description="Optional claim type filter."),
+        ] = None,
+        session_uid: Annotated[
+            str | None,
+            Field(description="Optional source session_uid filter."),
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(description="Maximum claims to return (clamped to 1..25)."),
+        ] = 8,
+    ) -> dict[str, Any]:
+        checked_types = _validate_choice_list(claim_types, VALID_CLAIM_TYPES, "claim_types")
+        target = _effective_project(project_path)
+        clamped_limit = max(1, min(int(limit), 25))
+        resolved, claims = reader.search_claims(
+            project_target=target,
+            query=query,
+            claim_types=checked_types,
+            session_uid=session_uid,
+            limit=clamped_limit,
+        )
+        return _envelope(
+            {
+                "project_slug": resolved["project_slug"],
+                "project_root": resolved["project_root"],
+                "query": query,
+                "claim_count": len(claims),
+                "claims": claims,
+            }
+        )
 
     @server.tool(
         description=(

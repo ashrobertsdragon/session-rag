@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 import httpx
 
 from session_rag.chunking import get_token_counter
-from session_rag.config import EnrichmentConfig
+from session_rag.config import ClaimsConfig, EnrichmentConfig
 from session_rag.models import ChunkRecord
 
 logger = logging.getLogger(__name__)
@@ -74,14 +74,17 @@ class OpenAIChatClient:
 
     def __init__(
         self,
-        cfg: EnrichmentConfig,
+        cfg: EnrichmentConfig | ClaimsConfig,
         *,
         require_api_key: bool | None = None,
         transport: httpx.BaseTransport | None = None,
+        max_tokens: int | None = None,
+        label: str = "enrichment",
     ) -> None:
         if not cfg.model:
-            raise EnrichmentConfigError("enrichment.model is required")
+            raise EnrichmentConfigError(f"{label}.model is required")
         self.cfg = cfg
+        self.max_tokens = max_tokens
         self.base_url = cfg.effective_base_url()
         need_key = (
             (not _is_localhost(self.base_url)) if require_api_key is None else require_api_key
@@ -128,7 +131,9 @@ class OpenAIChatClient:
                 {"role": "user", "content": user},
             ],
             "temperature": 0,
-            "max_tokens": self.cfg.max_context_tokens,
+            "max_tokens": self.max_tokens
+            if self.max_tokens is not None
+            else self.cfg.max_context_tokens,
         }
         attempt = 0
         while True:

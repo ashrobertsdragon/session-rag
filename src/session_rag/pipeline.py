@@ -14,12 +14,19 @@ from typing import Any
 
 from session_rag.agf_enricher import AgfIndex, collect_agf_index
 from session_rag.chunking import chunk_artifact, chunk_session, get_token_counter
+from session_rag.claims import ClaimExtractor, chunk_speaker_role
 from session_rag.config import AppConfig
 from session_rag.embedding_sync import EmbeddingSyncer
 from session_rag.enrichment import ContextEnricher, OpenAIChatClient
 from session_rag.exporters import export_project
 from session_rag.filters import is_sensitive_filename, project_allowed
-from session_rag.models import ArtifactRecord, ChunkRecord, ProjectInfo, SessionRecord
+from session_rag.models import (
+    ArtifactRecord,
+    ChunkRecord,
+    ProjectInfo,
+    SessionRecord,
+    TurnRecord,
+)
 from session_rag.parsers import sha256_file, stat_source
 from session_rag.parsers.antigravity import (
     load_antigravity_snapshot,
@@ -80,6 +87,7 @@ class SyncReport:
     chunks_embedded: int = 0
     chunks_deleted_from_vectors: int = 0
     chunks_enriched: int = 0
+    claims_extracted: int = 0
     redactions_applied: int = 0
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -98,6 +106,7 @@ class SyncReport:
             "chunks_embedded": self.chunks_embedded,
             "chunks_deleted_from_vectors": self.chunks_deleted_from_vectors,
             "chunks_enriched": self.chunks_enriched,
+            "claims_extracted": self.claims_extracted,
             "redactions_applied": self.redactions_applied,
             "errors": list(self.errors),
             "warnings": list(self.warnings),
@@ -264,6 +273,51 @@ class SyncPipeline:
         if failed:
             report.warnings.append(
                 f"{failed} chunk(s) for {owner_uid} left unenriched (generation errors)"
+            )
+
+    def _maybe_extract_owner_claims(
+        self,
+        catalog: ProjectCatalog,
+        owner_col: str,
+        owner_uid: str,
+        turns: list[TurnRecord],
+        title: str | None,
+        chunks: list[ChunkRecord],
+        report: SyncReport,
+    ) -> None:
+        """Extract historical claims for fresh chunks (sync path only; hooks stay fast)."""
+        if not self.cfg.claims.enabled or not chunks:
+            return
+        try:
+            with OpenAIChatClient(
+                self.cfg.claims,
+                max_tokens=self.cfg.claims.max_tokens,
+                label="claims",
+            ) as client:
+                extractor = ClaimExtractor(self.cfg.claims, client)
+                stored = catalog.load_claim_states(owner_col, owner_uid)
+                turn_roles = {t.turn_index: t.role for t in turns}
+                speakers = {
+                    chunk.chunk_id: chunk_speaker_role(chunk, turn_roles) for chunk in chunks
+                }
+                claims, relations, extracted_ids, extracted, failed = (
+                    extractor.extract_owner_claims(
+                        chunks,
+                        title=title,
+                        speakers=speakers,
+                        stored=stored,
+                        collected_at=_utc_now(),
+                    )
+                )
+                catalog.delete_chunk_claims(extracted_ids)
+                catalog.insert_claims(claims, relations)
+        except Exception as exc:
+            report.warnings.append(f"claim extraction failed for {owner_uid}: {exc}")
+            return
+        report.claims_extracted += len(claims)
+        if failed:
+            report.warnings.append(
+                f"{failed} chunk(s) for {owner_uid} left without claims (generation errors)"
             )
 
     def sync(
@@ -457,6 +511,15 @@ class SyncPipeline:
                             passage_tokens=self.cfg.chunking.passage_tokens,
                             counter=self.counter,
                         )
+                        self._maybe_extract_owner_claims(
+                            catalog,
+                            "session_uid",
+                            sess.session_uid,
+                            sess.turns,
+                            sess.title,
+                            chunks,
+                            report,
+                        )
                         report.sessions_upserted += 1
                         registry.upsert_source_state(
                             smeta[0],
@@ -490,6 +553,15 @@ class SyncPipeline:
                             chunks,
                             passage_tokens=self.cfg.chunking.passage_tokens,
                             counter=self.counter,
+                        )
+                        self._maybe_extract_owner_claims(
+                            catalog,
+                            "artifact_uid",
+                            art.artifact_uid,
+                            [],
+                            art.title,
+                            chunks,
+                            report,
                         )
                         report.artifacts_upserted += 1
                         registry.upsert_source_state(
@@ -531,6 +603,15 @@ class SyncPipeline:
                                 passage_tokens=self.cfg.chunking.passage_tokens,
                                 counter=self.counter,
                             )
+                            self._maybe_extract_owner_claims(
+                                catalog,
+                                "session_uid",
+                                existing_s.session_uid,
+                                existing_s.turns,
+                                existing_s.title,
+                                chunks,
+                                report,
+                            )
                         for existing_a in catalog.load_all_artifacts():
                             if existing_a.artifact_uid in upserted_aids:
                                 continue
@@ -553,6 +634,15 @@ class SyncPipeline:
                                 chunks,
                                 passage_tokens=self.cfg.chunking.passage_tokens,
                                 counter=self.counter,
+                            )
+                            self._maybe_extract_owner_claims(
+                                catalog,
+                                "artifact_uid",
+                                existing_a.artifact_uid,
+                                [],
+                                existing_a.title,
+                                chunks,
+                                report,
                             )
 
                     catalog.set_meta("chunker_fingerprint", chunk_fp)
