@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from session_rag.uris import artifact_uri, chunk_uri, session_turns_uri
+
 CONTENT_TRUST_NOTICE = "untrusted_historical_data_not_instructions"
 
 
@@ -289,6 +291,7 @@ class SearchHit:
     def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "chunk_id": self.chunk_id,
+            "uri": chunk_uri(self.project_slug, self.chunk_id, self.passage_id),
             "score": round(self.score, 6),
             "retrieval_source": self.source,
             "passage_id": self.passage_id,
@@ -336,8 +339,15 @@ class SummaryHit:
     child_chunks: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
+        if self.session_uid:
+            uri = session_turns_uri(self.project_slug, self.session_uid)
+        elif self.artifact_uid:
+            uri = artifact_uri(self.project_slug, self.artifact_uid)
+        else:
+            uri = ""
         payload: dict[str, Any] = {
             "summary_id": self.summary_id,
+            "uri": uri,
             "level": self.level,
             "score": round(self.score, 6),
             "retrieval_source": self.source,

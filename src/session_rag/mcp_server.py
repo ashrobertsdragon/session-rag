@@ -29,6 +29,12 @@ from session_rag.models import (
 )
 from session_rag.pipeline import SyncPipeline
 from session_rag.retriever import ProjectReader
+from session_rag.uris import (
+    artifact_uri,
+    chunk_uri,
+    parse_evidence_uri,
+    session_turns_uri,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +472,56 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         target = _effective_project(project_path)
         return _envelope(reader.get_export_status(target))
+
+    def _read_uri(uri: str) -> dict[str, Any]:
+        try:
+            ref = parse_evidence_uri(uri)
+        except ValueError:
+            return _envelope({"found": False, "uri": uri})
+        result = reader.read_evidence_uri(uri)
+        if result is None and do_refresh:
+            _maybe_refresh(ref.project_slug)
+            result = reader.read_evidence_uri(uri)
+        if result is None:
+            return _envelope({"found": False, "uri": uri})
+        return _envelope({"found": True, **result})
+
+    @server.resource(
+        "session-rag://{slug}/sessions/{session_uid}",
+        mime_type="application/json",
+    )
+    def read_session_evidence(slug: str, session_uid: str) -> dict[str, Any]:
+        """Session turns for a project session, bounded like get_session_turns."""
+        return _read_uri(session_turns_uri(slug, session_uid))
+
+    @server.resource(
+        "session-rag://{slug}/sessions/{session_uid}/turns/{turn_range}",
+        mime_type="application/json",
+    )
+    def read_session_turn_range(slug: str, session_uid: str, turn_range: str) -> dict[str, Any]:
+        """Inclusive turn range (start-end) for a project session."""
+        try:
+            start_text, end_text = turn_range.split("-", 1)
+            uri = session_turns_uri(slug, session_uid, int(start_text), int(end_text))
+        except ValueError:
+            return _envelope({"found": False, "uri": turn_range})
+        return _read_uri(uri)
+
+    @server.resource(
+        "session-rag://{slug}/chunks/{chunk_id}",
+        mime_type="application/json",
+    )
+    def read_chunk_evidence(slug: str, chunk_id: str) -> dict[str, Any]:
+        """Single chunk with provenance and content hash."""
+        return _read_uri(chunk_uri(slug, chunk_id))
+
+    @server.resource(
+        "session-rag://{slug}/artifacts/{artifact_uid}",
+        mime_type="application/json",
+    )
+    def read_artifact_evidence(slug: str, artifact_uid: str) -> dict[str, Any]:
+        """Artifact content, bounded like get_artifact."""
+        return _read_uri(artifact_uri(slug, artifact_uid))
 
     return server
 

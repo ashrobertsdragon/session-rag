@@ -257,7 +257,7 @@ Progressive-disclosure drill-down for a bounded range of **0-indexed** turns in 
   - `turn_end: int | None = None` *(0-indexed inclusive end turn)*
   - `max_turns: int = 20` *(clamped to `1..50`)*
   - `max_chars: int = 24000` *(clamped to `1000..100000`)*
-- **Returns**: `found`, `project_slug`, `session`, `truncated`, `returned_turns`, `turns` (or `{"found": false, "session_uid": ...}`).
+- **Returns**: `found`, `project_slug`, `uri`, `session`, `truncated`, `returned_turns`, `turns` (or `{"found": false, "session_uid": ...}`).
 
 #### 5. `list_project_artifacts`
 List derived plans, walkthroughs, reviews, and memories across all harnesses.
@@ -275,9 +275,20 @@ Read redacted content of a specific artifact or memory document.
   - `artifact_uid: str` *(required; matches `artifact_uid` or `artifact_name`)*
   - `project_path: str | None = None`
   - `max_chars: int = 12000` *(clamped to `500..50000`)*
-- **Returns**: `found`, `project_slug`, `artifact_uid`, `harness`, `record_kind`, `artifact_name`, `session_id`, `title`, `summary`, `updated_at`, `truncated`, `content`.
+- **Returns**: `found`, `project_slug`, `uri`, `artifact_uid`, `harness`, `record_kind`, `artifact_name`, `session_id`, `title`, `summary`, `updated_at`, `truncated`, `content`.
 
 #### 7. `get_project_export_status`
 Inspect RAG export file paths, manifest, and catalog stats.
 - **Parameters**: `project_path: str | None = None`
 - **Returns**: `project_slug`, `project_root`, `store_exists`, `catalog_path`, `jsonl_path`, `parquet_path`, `manifest_path`, `manifest`, `stats`.
+
+### Stable evidence URIs
+
+Search hits, session/artifact listings, and detail payloads carry a canonical `uri` so one agent can hand evidence to another without repeating a search:
+
+- `session-rag://{slug}/sessions/{session_uid}` — session turns, bounded like `get_session_turns`.
+- `session-rag://{slug}/sessions/{session_uid}/turns/{start}-{end}` — inclusive 0-indexed turn range.
+- `session-rag://{slug}/chunks/{chunk_id}` — one chunk with provenance and `content_hash`.
+- `session-rag://{slug}/artifacts/{artifact_uid}` — artifact content, bounded like `get_artifact`.
+
+Path segments are percent-encoded (`/` → `%2F`); `:` stays literal. Passage hits append `#passage_id` as a client-side fragment. All four shapes are also MCP resource templates (`mime_type: application/json`) returning the standard envelope with `found: true/false`. Chunk reads include the chunk `content_hash` as revision information; a URI is not promised to resolve after its source is removed.

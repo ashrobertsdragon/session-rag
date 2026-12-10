@@ -29,6 +29,12 @@ from session_rag.models import (
 from session_rag.project_resolver import GLOBAL_SLUG, ProjectResolver
 from session_rag.rerank import Reranker, create_reranker
 from session_rag.store import ProjectCatalog, RegistryStore
+from session_rag.uris import (
+    artifact_uri,
+    chunk_uri,
+    parse_evidence_uri,
+    session_turns_uri,
+)
 from session_rag.vector_store import QdrantVectorStore, VectorStoreError
 
 logger = logging.getLogger(__name__)
@@ -1051,6 +1057,7 @@ class ProjectReader:
             sessions.append(
                 {
                     "session_uid": r["session_uid"],
+                    "uri": session_turns_uri(resolved["project_slug"], r["session_uid"]),
                     "harness": r["harness"],
                     "profile": r["profile"],
                     "session_id": r["session_id"],
@@ -1154,8 +1161,15 @@ class ProjectReader:
                 }
             )
 
+        if turn_start is not None and turn_end is not None:
+            turns_uri = session_turns_uri(
+                resolved["project_slug"], srow["session_uid"], turn_start, turn_end
+            )
+        else:
+            turns_uri = session_turns_uri(resolved["project_slug"], srow["session_uid"])
         return {
             "project_slug": resolved["project_slug"],
+            "uri": turns_uri,
             "session": {
                 "session_uid": srow["session_uid"],
                 "harness": srow["harness"],
@@ -1211,6 +1225,7 @@ class ProjectReader:
         artifacts: list[dict[str, Any]] = []
         for r in rows:
             item = dict(r)
+            item["uri"] = artifact_uri(resolved["project_slug"], r["artifact_uid"])
             raw_summary = item.get("summary")
             if (
                 isinstance(raw_summary, str)
@@ -1251,6 +1266,7 @@ class ProjectReader:
         truncated = len(content) > max_chars
         return {
             "project_slug": resolved["project_slug"],
+            "uri": artifact_uri(resolved["project_slug"], row["artifact_uid"]),
             "artifact_uid": row["artifact_uid"],
             "harness": row["harness"],
             "record_kind": row["record_kind"],
@@ -1262,6 +1278,72 @@ class ProjectReader:
             "truncated": truncated,
             "content": content[:max_chars],
         }
+
+    def get_chunk(
+        self,
+        project_target: str,
+        chunk_id: str,
+    ) -> dict[str, Any] | None:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return None
+
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            row = cat.con.execute(
+                "SELECT * FROM chunks WHERE chunk_id = ? LIMIT 1",
+                (chunk_id,),
+            ).fetchone()
+            if row is None:
+                return None
+
+        return {
+            "project_slug": resolved["project_slug"],
+            "uri": chunk_uri(resolved["project_slug"], row["chunk_id"]),
+            "chunk_id": row["chunk_id"],
+            "content_hash": row["content_hash"],
+            "session_uid": row["session_uid"],
+            "artifact_uid": row["artifact_uid"],
+            "record_kind": row["record_kind"],
+            "harness": row["harness"],
+            "title": row["title"],
+            "turn_start": row["turn_start"],
+            "turn_end": row["turn_end"],
+            "timestamp_start": row["timestamp_start"],
+            "timestamp_end": row["timestamp_end"],
+            "token_count": int(row["token_count"]),
+            "text": str(row["text"]),
+        }
+
+    def read_evidence_uri(
+        self,
+        uri: str,
+        max_turns: int = 20,
+        max_chars: int = 24000,
+        artifact_chars: int = 12000,
+    ) -> dict[str, Any] | None:
+        ref = parse_evidence_uri(uri)
+        if ref.kind == "session_turns" and ref.session_uid:
+            return self.get_session_turns(
+                project_target=ref.project_slug,
+                session_uid_or_id=ref.session_uid,
+                turn_start=ref.turn_start,
+                turn_end=ref.turn_end,
+                max_turns=max_turns,
+                max_chars=max_chars,
+            )
+        if ref.kind == "chunk" and ref.chunk_id:
+            return self.get_chunk(
+                project_target=ref.project_slug,
+                chunk_id=ref.chunk_id,
+            )
+        if ref.kind == "artifact" and ref.artifact_uid:
+            return self.get_artifact(
+                project_target=ref.project_slug,
+                artifact_uid=ref.artifact_uid,
+                max_chars=artifact_chars,
+            )
+        return None
 
     def get_export_status(self, project_target: str) -> dict[str, Any]:
         resolved = self.resolve_project(project_target)
