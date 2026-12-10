@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -13,13 +14,15 @@ from session_rag import __version__
 from session_rag.config import AppConfig, load_config
 from session_rag.embedding_sync import EmbeddingSyncer
 from session_rag.embeddings import EmbeddingError, LlamaCppServerManager
+from session_rag.eval import build_eval_catalog, load_eval_set, run_eval
 from session_rag.exporters import export_project, serialize_changelog_entries
 from session_rag.hooks import render_integration_snippets, run_ingest_hook
 from session_rag.mcp_server import run_mcp_stdio
+from session_rag.models import SearchFilters
 from session_rag.pipeline import SyncPipeline
 from session_rag.project_resolver import ProjectResolver
 from session_rag.qdrant_container import qdrant_down, qdrant_logs, qdrant_status, qdrant_up
-from session_rag.retriever import ProjectReader
+from session_rag.retriever import HybridRetriever, ProjectReader
 from session_rag.store import ProjectCatalog, RegistryStore
 from session_rag.vector_store import VectorStoreError
 
@@ -513,7 +516,7 @@ def _cmd_qdrant(args: argparse.Namespace, cfg: AppConfig) -> int:
             else:
                 print(logs)
             return 0
-        else:  # pragma: no cover
+        else:
             return 1
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -535,7 +538,7 @@ def _cmd_embed_server(args: argparse.Namespace, cfg: AppConfig) -> int:
             res = mgr.stop()
         elif args.action == "status":
             res = mgr.status()
-        else:  # pragma: no cover
+        else:
             return 1
     except EmbeddingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -548,6 +551,57 @@ def _cmd_embed_server(args: argparse.Namespace, cfg: AppConfig) -> int:
 def _cmd_init_integration(args: argparse.Namespace, _cfg: AppConfig) -> int:
     repo_dir = Path(args.repo_dir).expanduser() if args.repo_dir else Path.cwd()
     print(render_integration_snippets(repo_dir, target=args.target))
+    return 0
+
+
+def _cmd_eval(args: argparse.Namespace, _cfg: AppConfig) -> int:
+    eval_set = load_eval_set(args.eval_set)
+    try:
+        k_values = tuple(int(v.strip()) for v in str(args.k).split(",") if v.strip())
+    except ValueError:
+        print("error: --k must be a comma-separated list of integers", file=sys.stderr)
+        return 2
+    if not k_values or any(k <= 0 for k in k_values):
+        print("error: --k values must be positive integers", file=sys.stderr)
+        return 2
+    with tempfile.TemporaryDirectory(prefix="session-rag-eval-") as tmp:
+        eval_cfg = load_config(config_path=args.config, store_dir=tmp)
+        build_eval_catalog(eval_set, eval_cfg)
+        retriever = HybridRetriever(eval_cfg)
+
+        def retrieve(query: str, filters: SearchFilters, limit: int, mode: str | None) -> list[str]:
+            hits = retriever.search(eval_set.project_slug, query, filters, limit=limit, mode=mode)
+            return [h.chunk_id for h in hits]
+
+        report = run_eval(
+            retrieve, eval_set, k_values=k_values, limit=args.limit, default_mode=args.mode
+        )
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+        return 0
+    print(
+        f"# Eval: {report.eval_set} v{report.eval_version} (mode={report.mode}, limit={report.limit})"
+    )
+    print(
+        f"Judged queries: {report.judged_queries}/{len(report.results)}  "
+        f"mean MRR: {report.mean_mrr:.4f}  mean latency: {report.mean_latency_ms:.2f}ms"
+    )
+    for k in report.k_values:
+        print(
+            f"  k={k}: recall={report.mean_recall.get(k, 0.0):.4f}  "
+            f"nDCG={report.mean_ndcg.get(k, 0.0):.4f}  "
+            f"evidence-set={report.mean_evidence_set.get(k, 0.0):.4f}"
+        )
+    print("\nPer-query:")
+    for r in report.results:
+        if not r.has_relevant:
+            print(f"  {r.query_id}: unjudged probe (retrieved {len(r.ranked_ids)})")
+            continue
+        details = "  ".join(
+            f"k={k}: R={r.recall.get(k, 0.0):.3f}/N={r.ndcg.get(k, 0.0):.3f}"
+            for k in report.k_values
+        )
+        print(f"  {r.query_id}: MRR={r.mrr:.3f}  {details}")
     return 0
 
 
@@ -569,7 +623,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # sync
     p_sync = sub.add_parser(
         "sync", help="Incrementally sync harness sessions/artifacts into per-project stores"
     )
@@ -606,7 +659,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sync.add_argument("--json", action="store_true", help="Emit JSON summary")
 
-    # ingest-hook
     p_hook = sub.add_parser(
         "ingest-hook", help="One-shot harness lifecycle hook entrypoint (reads stdin JSON)"
     )
@@ -620,7 +672,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_hook.add_argument("--json", action="store_true", help="Emit JSON summary (with --foreground)")
 
-    # export
     p_exp = sub.add_parser("export", help="Export per-project chunks to JSONL and/or Parquet")
     p_exp.add_argument(
         "--project", default=None, help="Single project path or slug (default: all projects)"
@@ -634,7 +685,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--since", default=None, help="Filter chunks with timestamp >= ISO date")
     p_exp.add_argument("--json", action="store_true")
 
-    # changes
     p_chg = sub.add_parser(
         "changes", help="Emit incremental per-project chunk deltas (JSONL) for embedding pipelines"
     )
@@ -643,7 +693,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--since-seq", type=int, default=0, help="Return changelog entries with seq > N"
     )
 
-    # mcp
     p_mcp = sub.add_parser(
         "mcp", help="Run read-only local stdio MCP server (official mcp library)"
     )
@@ -654,7 +703,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-auto-refresh", action="store_true", help="Disable on-read staleness refresh"
     )
 
-    # query
     p_q = sub.add_parser("query", help="Search a project's unified multi-harness history")
     p_q.add_argument("query", help="Search query")
     p_q.add_argument(
@@ -679,7 +727,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_q.add_argument("--format", default="markdown", choices=["markdown", "json"])
 
-    # timeline
     p_tl = sub.add_parser(
         "timeline", help="Show chronological multi-harness sessions for a project"
     )
@@ -695,7 +742,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_tl.add_argument("--offset", type=int, default=0)
     p_tl.add_argument("--json", action="store_true")
 
-    # artifacts
     p_art = sub.add_parser("artifacts", help="List plans, walkthroughs, and memories for a project")
     p_art.add_argument("--project", default=".", help="Project path or slug")
     p_art.add_argument("--kind", default=None, help="Comma-separated kinds: artifact,memory")
@@ -706,26 +752,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_art.add_argument("--json", action="store_true")
 
-    # session
     p_sess = sub.add_parser("session", help="Inspect turns of a specific session within a project")
     p_sess.add_argument("session_uid", help="Session UID or session_id")
     p_sess.add_argument("--project", default=".", help="Project path or slug")
     p_sess.add_argument("--turns", default=None, help="Turn range e.g. 0-10 or single turn index")
     p_sess.add_argument("--json", action="store_true")
 
-    # projects
     p_pr = sub.add_parser("projects", help="List all unified projects in the store")
     p_pr.add_argument("--json", action="store_true")
 
-    # stats
     p_st = sub.add_parser("stats", help="Show store or per-project statistics")
     p_st.add_argument("--project", default=None, help="Project path or slug")
     p_st.add_argument("--json", action="store_true")
 
-    # validate-config
     sub.add_parser("validate-config", help="Validate config, XDG store paths, harnesses, and ./agf")
 
-    # init-integration
     p_init = sub.add_parser(
         "init-integration", help="Print MCP, lifecycle hook, and AGENTS.md setup snippets"
     )
@@ -738,7 +779,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-dir", default=None, help="Path to session-rag repository (default: cwd)"
     )
 
-    # embed
     p_emb = sub.add_parser(
         "embed", help="Incrementally embed project chunks into Qdrant via API or llama.cpp"
     )
@@ -762,25 +802,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_emb.add_argument("--model", default=None, help="Override embeddings.model")
     p_emb.add_argument("--json", action="store_true", help="Emit JSON report")
 
-    # embed-status
     p_est = sub.add_parser(
         "embed-status", help="Inspect Qdrant health, llama-server status, and per-project embed lag"
     )
     p_est.add_argument("--project", default=None, help="Single project path or slug")
     p_est.add_argument("--json", action="store_true", help="Emit JSON report")
 
-    # qdrant
     p_qd = sub.add_parser("qdrant", help="Manage the dedicated local Qdrant Docker container")
     p_qd.add_argument("action", choices=["up", "down", "status", "logs"])
     p_qd.add_argument("--tail", type=int, default=100, help="Lines to show for `qdrant logs`")
     p_qd.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    # embed-server
     p_esrv = sub.add_parser(
         "embed-server", help="Manage the local llama.cpp embedding server (`llama-server`)"
     )
     p_esrv.add_argument("action", choices=["start", "stop", "status"])
     p_esrv.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_eval = sub.add_parser(
+        "eval", help="Run a frozen retrieval eval set and report recall/MRR/nDCG baselines"
+    )
+    p_eval.add_argument(
+        "--eval-set",
+        default="history_retrieval_v1",
+        help="Bundled eval set name or path to an eval-set JSON file",
+    )
+    p_eval.add_argument(
+        "--mode",
+        default=None,
+        choices=["fts5", "hybrid", "vector"],
+        help="Retrieval mode under test (default: config retriever.mode)",
+    )
+    p_eval.add_argument(
+        "--k", default="5,10", help="Comma-separated cutoff values for recall/nDCG (default: 5,10)"
+    )
+    p_eval.add_argument(
+        "--limit", type=int, default=10, help="Retrieval limit per eval query (default: 10)"
+    )
+    p_eval.add_argument("--json", action="store_true", help="Emit JSON report")
 
     return parser
 
@@ -813,6 +872,7 @@ def main(argv: list[str] | None = None) -> int:
         "embed-status": _cmd_embed_status,
         "qdrant": _cmd_qdrant,
         "embed-server": _cmd_embed_server,
+        "eval": _cmd_eval,
     }
     return handlers[args.command](args, cfg)
 

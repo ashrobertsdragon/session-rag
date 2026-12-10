@@ -174,6 +174,14 @@ uv run session-rag embed-server {start,stop,status} [--json]
 
 Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:latest`, bound to `127.0.0.1:6335`) and the local `llama-server --embeddings` daemon.
 
+### `eval` — Run a frozen retrieval eval set
+
+```bash
+uv run session-rag eval [--eval-set NAME|PATH] [--mode fts5|hybrid|vector] [--k 5,10] [--limit 10] [--json]
+```
+
+Builds an isolated temporary catalog from a frozen eval set (bundled `history_retrieval_v1`: 10 synthetic corpus chunks, 11 judged/unjudged queries) and reports mean recall@k, nDCG@k, evidence-set recall, MRR, and latency. Current FTS5 baseline: MRR 1.0, recall@5 0.95, nDCG@5 0.9504. Run before and after retrieval changes to measure the delta; never edits real catalogs.
+
 ### `mcp` — Start the read-only stdio MCP server
 
 ```bash
