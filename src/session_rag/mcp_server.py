@@ -42,6 +42,7 @@ from session_rag.uris import (
     chunk_uri,
     parse_evidence_uri,
     session_turns_uri,
+    topics_uri,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ RecordKind = Literal["transcript", "subagent_transcript", "fts_fallback", "artif
 ArtifactKind = Literal["artifact", "memory"]
 RetrieverMode = Literal["hybrid", "fts5", "vector"]
 TemporalOrder = Literal["relevance", "newest", "oldest"]
-SearchLevel = Literal["chunk", "session", "passage"]
+SearchLevel = Literal["chunk", "session", "passage", "topic"]
 PresentationMode = Literal["compact", "snippet", "full"]
 ClaimType = Literal[
     "proposal",
@@ -279,7 +280,8 @@ def create_mcp_server(
                 description=(
                     "Search level: 'chunk' (evidence passages), 'session' "
                     "(session/artifact summaries with expanded evidence children), "
-                    "or 'passage' (focused passages expanded to parent chunks)."
+                    "'passage' (focused passages expanded to parent chunks), or "
+                    "'topic' (cross-session workstream summaries with evidence)."
                 )
             ),
         ] = "chunk",
@@ -718,6 +720,14 @@ def create_mcp_server(
     def read_artifact_evidence(slug: str, artifact_uid: str) -> dict[str, Any]:
         """Artifact content, bounded like get_artifact."""
         return _read_uri(artifact_uri(slug, artifact_uid))
+
+    @server.resource(
+        "session-rag://{slug}/topics/{branch}",
+        mime_type="application/json",
+    )
+    def read_topic_evidence(slug: str, branch: str) -> dict[str, Any]:
+        """Workstream topic summary with member sessions."""
+        return _read_uri(topics_uri(slug, branch))
 
     return server
 

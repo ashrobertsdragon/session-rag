@@ -209,6 +209,7 @@ def test_mcp_templates_registered_and_readable(tmp_path: Path) -> None:
         "session-rag://{slug}/chunks/{chunk_id}",
         "session-rag://{slug}/sessions/{session_uid}",
         "session-rag://{slug}/sessions/{session_uid}/turns/{turn_range}",
+        "session-rag://{slug}/topics/{branch}",
     ]
     assert {t.mime_type for t in templates} == {"application/json"}
     chunk = _read_resource(server, chunk_uri(slug, "eval-a1"))

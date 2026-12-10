@@ -69,7 +69,7 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--since ISO` | None | Lower bound: chunks overlapping `ISO` from below (`timestamp_end >= ISO` or `timestamp_start >= ISO`). |
 | `--until ISO` | None | Upper bound: chunks overlapping `ISO` from above (`timestamp_start <= ISO` or `timestamp_end <= ISO`). Combine with `--since` for bounded ranges. |
 | `--order` | `relevance` | `relevance` (BM25/RRF), `newest`, or `oldest`. Chronological orders apply order-then-limit over a bounded candidate pool and skip reranking. |
-| `--level` | `chunk` | `chunk` (evidence passages), `session` (session/artifact summaries with up to 3 expanded evidence children each; FTS-only, ignores `--mode`), or `passage` (focused passages expanded to parent chunks; FTS-only, ignores `--mode`). |
+| `--level` | `chunk` | `chunk` (evidence passages), `session` (session/artifact summaries with up to 3 expanded evidence children each; FTS-only, ignores `--mode`), `passage` (focused passages expanded to parent chunks; FTS-only, ignores `--mode`), or `topic` (workstream summaries with member evidence; FTS-only, ignores `--mode`). |
 | `--limit N` | `5` | Maximum hits to return. |
 | `--include-global` | `false` | Also search the `_global` store and merge by score. |
 | `--full-text` | `false` | Include full chunk text instead of snippets. |
@@ -242,7 +242,7 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `include_subagents: bool = False`
   - `include_full_text: bool = False`
   - `mode: Literal["hybrid", "fts5", "vector"] | None = None`
-  - `level: Literal["chunk", "session", "passage"] = "chunk"` *(summary hits carry `summary_id`, `level`, and `child_chunks`; passage hits are parent chunks with `passage_id`/`passage_snippet`)*
+  - `level: Literal["chunk", "session", "passage", "topic"] = "chunk"` *(summary hits carry `summary_id`, `level`, and `child_chunks`; passage hits are parent chunks with `passage_id`/`passage_snippet`; topic hits are workstream summaries with `topic_branch`)*
   - `presentation: Literal["compact", "snippet", "full"] = "snippet"` *(hit fidelity; `include_full_text=True` forces `full`)*
   - `max_tokens: int | None = None` *(response-wide token budget estimate, clamped to `1..100000`; over-budget hits degrade to URI stubs, membership never changes)*
   - `expand_graph: bool | None = None` *(bounded activity-graph traversal from seed hits fused via RRF; default follows `retriever.graph_expansion`; chunk/passage levels only)*
@@ -313,5 +313,6 @@ Search hits, session/artifact listings, and detail payloads carry a canonical `u
 - `session-rag://{slug}/sessions/{session_uid}/turns/{start}-{end}` — inclusive 0-indexed turn range.
 - `session-rag://{slug}/chunks/{chunk_id}` — one chunk with provenance and `content_hash`.
 - `session-rag://{slug}/artifacts/{artifact_uid}` — artifact content, bounded like `get_artifact`.
+- `session-rag://{slug}/topics/{branch}` — workstream topic summary with member sessions.
 
-Path segments are percent-encoded (`/` → `%2F`); `:` stays literal. Passage hits append `#passage_id` as a client-side fragment. All four shapes are also MCP resource templates (`mime_type: application/json`) returning the standard envelope with `found: true/false`. Chunk reads include the chunk `content_hash` as revision information; a URI is not promised to resolve after its source is removed.
+Path segments are percent-encoded (`/` → `%2F`); `:` stays literal. Passage hits append `#passage_id` as a client-side fragment. All five shapes are also MCP resource templates (`mime_type: application/json`) returning the standard envelope with `found: true/false`. Chunk reads include the chunk `content_hash` as revision information; a URI is not promised to resolve after its source is removed.

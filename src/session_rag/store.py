@@ -42,7 +42,7 @@ from session_rag.models import (
     TurnRecord,
 )
 
-SCHEMA_VERSION = "6"
+SCHEMA_VERSION = "7"
 
 
 _CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
@@ -393,6 +393,33 @@ CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts USING fts5(
     tokenize = 'unicode61 remove_diacritics 2'
 );
 
+CREATE TABLE IF NOT EXISTS topics (
+    topic_id        TEXT PRIMARY KEY,
+    branch          TEXT NOT NULL,
+    project_slug    TEXT NOT NULL,
+    title           TEXT NOT NULL,
+    text            TEXT NOT NULL,
+    token_count     INTEGER NOT NULL DEFAULT 0,
+    timestamp_start TEXT,
+    timestamp_end   TEXT,
+    recipe_version  TEXT NOT NULL,
+    member_count    INTEGER NOT NULL DEFAULT 0,
+    collected_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS topic_members (
+    topic_id    TEXT NOT NULL REFERENCES topics(topic_id) ON DELETE CASCADE,
+    session_uid TEXT NOT NULL REFERENCES sessions(session_uid) ON DELETE CASCADE,
+    PRIMARY KEY (topic_id, session_uid)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS topics_fts USING fts5(
+    topic_id UNINDEXED,
+    title,
+    text,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
 CREATE INDEX IF NOT EXISTS idx_graph_source ON graph_edges(source_type, source_id);
@@ -402,6 +429,8 @@ CREATE INDEX IF NOT EXISTS idx_claims_session ON claims(session_uid);
 CREATE INDEX IF NOT EXISTS idx_claims_type ON claims(claim_type);
 CREATE INDEX IF NOT EXISTS idx_claim_relations_source ON claim_relations(source_claim_id);
 CREATE INDEX IF NOT EXISTS idx_claim_relations_target ON claim_relations(target_claim_id);
+CREATE INDEX IF NOT EXISTS idx_topics_branch ON topics(branch);
+CREATE INDEX IF NOT EXISTS idx_topic_members_session ON topic_members(session_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_session ON chunks(session_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_artifact ON chunks(artifact_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_harness ON chunks(harness);
@@ -1295,6 +1324,56 @@ class ProjectCatalog:
                 ],
             )
 
+    def rebuild_topics(self) -> int:
+        """Rebuild branch-cohort topics deterministically; returns topic count."""
+        from session_rag.topics import TOPIC_RECIPE_VERSION, build_topic_drafts
+
+        rows = self.con.execute(
+            """
+            SELECT session_uid, harness, title, git_branch, started_at, ended_at
+            FROM sessions
+            ORDER BY session_uid ASC
+            """
+        ).fetchall()
+        drafts = build_topic_drafts([dict(r) for r in rows])
+        now = _utc_now()
+        with _write_tx(self.con):
+            self.con.execute("DELETE FROM topic_members")
+            self.con.execute("DELETE FROM topics_fts")
+            self.con.execute("DELETE FROM topics")
+            for draft in drafts:
+                self.con.execute(
+                    """
+                    INSERT INTO topics (
+                        topic_id, branch, project_slug, title, text, token_count,
+                        timestamp_start, timestamp_end, recipe_version, member_count,
+                        collected_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        draft.topic_id,
+                        draft.branch,
+                        self.project_slug,
+                        draft.title,
+                        draft.text,
+                        draft.token_count,
+                        draft.timestamp_start,
+                        draft.timestamp_end,
+                        TOPIC_RECIPE_VERSION,
+                        len(draft.member_uids),
+                        now,
+                    ),
+                )
+                self.con.executemany(
+                    "INSERT INTO topic_members (topic_id, session_uid) VALUES (?, ?)",
+                    [(draft.topic_id, uid) for uid in draft.member_uids],
+                )
+                self.con.execute(
+                    "INSERT INTO topics_fts (topic_id, title, text) VALUES (?, ?, ?)",
+                    (draft.topic_id, draft.title, draft.text),
+                )
+        return len(drafts)
+
     def load_all_sessions(self) -> list[SessionRecord]:
         rows = self.con.execute("SELECT * FROM sessions ORDER BY started_at ASC").fetchall()
         sessions: list[SessionRecord] = []
@@ -1453,6 +1532,7 @@ class ProjectCatalog:
         claim_rel_count = int(
             self.con.execute("SELECT COUNT(*) FROM claim_relations").fetchone()[0]
         )
+        topic_count = int(self.con.execute("SELECT COUNT(*) FROM topics").fetchone()[0])
         tok_row = self.con.execute(
             "SELECT COALESCE(SUM(token_count), 0), COALESCE(AVG(token_count), 0), COALESCE(MAX(token_count), 0), COALESCE(SUM(redaction_count), 0) FROM chunks"
         ).fetchone()
@@ -1486,6 +1566,7 @@ class ProjectCatalog:
             "graph_edge_count": edge_count,
             "claim_count": claim_count,
             "claim_relation_count": claim_rel_count,
+            "topic_count": topic_count,
             "total_tokens": int(tok_row[0]),
             "avg_chunk_tokens": round(float(tok_row[1]), 1),
             "max_chunk_tokens": int(tok_row[2]),

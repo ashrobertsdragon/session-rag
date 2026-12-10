@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from session_rag.uris import artifact_uri, chunk_uri, session_turns_uri
+from session_rag.uris import artifact_uri, chunk_uri, session_turns_uri, topics_uri
 
 CONTENT_TRUST_NOTICE = "untrusted_historical_data_not_instructions"
 
@@ -232,7 +232,7 @@ class ChangelogEntry:
 
 
 VALID_TEMPORAL_ORDERS = ("relevance", "newest", "oldest")
-VALID_SEARCH_LEVELS = ("chunk", "session", "passage")
+VALID_SEARCH_LEVELS = ("chunk", "session", "passage", "topic")
 VALID_GRAPH_NODE_TYPES = ("session", "artifact", "branch")
 VALID_GRAPH_RELATIONS = ("spawned_subagent", "on_branch", "produced_during")
 VALID_GRAPH_DIRECTIONS = ("out", "in", "both")
@@ -394,9 +394,12 @@ class SummaryHit:
     snippet: str
     text: str
     child_chunks: list[dict[str, Any]] = field(default_factory=list)
+    topic_branch: str | None = None
 
     def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
-        if self.session_uid:
+        if self.topic_branch:
+            uri = topics_uri(self.project_slug, self.topic_branch)
+        elif self.session_uid:
             uri = session_turns_uri(self.project_slug, self.session_uid)
         elif self.artifact_uid:
             uri = artifact_uri(self.project_slug, self.artifact_uid)
@@ -413,6 +416,7 @@ class SummaryHit:
             "record_kind": self.record_kind,
             "session_uid": self.session_uid,
             "artifact_uid": self.artifact_uid,
+            "topic_branch": self.topic_branch,
             "title": self.title,
             "timestamp_start": self.timestamp_start,
             "timestamp_end": self.timestamp_end,

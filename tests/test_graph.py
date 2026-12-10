@@ -98,7 +98,7 @@ def _catalog(tmp_path: Path) -> tuple[AppConfig, ProjectCatalog]:
 def test_upsert_builds_graph_edges(tmp_path: Path) -> None:
     _, catalog = _catalog(tmp_path)
     with catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "6"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "7"
         catalog.upsert_session(_session("muse:default:p1", "p1", git_branch="main"), [])
         catalog.upsert_session(
             _session(

@@ -647,6 +647,7 @@ class SyncPipeline:
 
                     catalog.set_meta("chunker_fingerprint", chunk_fp)
                     catalog.set_meta("last_refreshed_at", now)
+                    catalog.rebuild_topics()
                     st = catalog.stats()
                     reg_proj = registry.get_project(slug)
                     proj_root = (

@@ -17,6 +17,7 @@ class EvidenceRef:
     turn_end: int | None = None
     chunk_id: str | None = None
     artifact_uid: str | None = None
+    branch: str | None = None
 
 
 def _segment(value: str) -> str:
@@ -48,6 +49,10 @@ def chunk_uri(project_slug: str, chunk_id: str, passage_id: str | None = None) -
 
 def artifact_uri(project_slug: str, artifact_uid: str) -> str:
     return f"{SCHEME}://{_segment(project_slug)}/artifacts/{_segment(artifact_uid)}"
+
+
+def topics_uri(project_slug: str, branch: str) -> str:
+    return f"{SCHEME}://{_segment(project_slug)}/topics/{_segment(branch)}"
 
 
 def parse_evidence_uri(uri: str) -> EvidenceRef:
@@ -94,4 +99,6 @@ def parse_evidence_uri(uri: str) -> EvidenceRef:
         return EvidenceRef(kind="chunk", project_slug=slug, chunk_id=unquote(parts[2]))
     if kind == "artifacts" and len(parts) == 3 and parts[2]:
         return EvidenceRef(kind="artifact", project_slug=slug, artifact_uid=unquote(parts[2]))
+    if kind == "topics" and len(parts) == 3 and parts[2]:
+        return EvidenceRef(kind="topic", project_slug=slug, branch=unquote(parts[2]))
     raise ValueError(f"Invalid evidence URI shape in {uri!r}")

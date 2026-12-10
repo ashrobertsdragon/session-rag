@@ -849,8 +849,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_q.add_argument(
         "--level",
         default="chunk",
-        choices=["chunk", "session", "passage"],
-        help="Search evidence chunks, session/artifact summaries, or focused passages",
+        choices=["chunk", "session", "passage", "topic"],
+        help="Search evidence chunks, session/artifact summaries, focused passages, or workstream topics",
     )
     p_q.add_argument("--format", default="markdown", choices=["markdown", "json"])
 

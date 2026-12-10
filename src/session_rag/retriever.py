@@ -35,6 +35,7 @@ from session_rag.uris import (
     chunk_uri,
     parse_evidence_uri,
     session_turns_uri,
+    topics_uri,
 )
 from session_rag.vector_store import QdrantVectorStore, VectorStoreError
 
@@ -617,6 +618,204 @@ class Fts5Retriever:
             )
         return out
 
+    def _search_topics_catalog(
+        self,
+        slug: str,
+        fts_expr: str,
+        filters: SearchFilters,
+        limit: int,
+        raw_query: str = "",
+    ) -> list[SummaryHit]:
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return []
+
+        clauses = ["topics_fts MATCH ?"]
+        params: list[Any] = [fts_expr]
+        if filters.branches:
+            ph = ",".join("?" for _ in filters.branches)
+            clauses.append(f"t.branch IN ({ph})")
+            params.extend(filters.branches)
+        if filters.since:
+            clauses.append("(t.timestamp_end >= ? OR t.timestamp_start >= ?)")
+            params.extend([filters.since, filters.since])
+        if filters.until:
+            clauses.append("(t.timestamp_start <= ? OR t.timestamp_end <= ?)")
+            params.extend([filters.until, filters.until])
+        member_clauses: list[str] = []
+        member_params: list[Any] = []
+        if filters.harnesses:
+            ph = ",".join("?" for _ in filters.harnesses)
+            member_clauses.append(f"s2.harness IN ({ph})")
+            member_params.extend(filters.harnesses)
+        if filters.record_kinds:
+            ph = ",".join("?" for _ in filters.record_kinds)
+            member_clauses.append(f"s2.record_kind IN ({ph})")
+            member_params.extend(filters.record_kinds)
+        if filters.excludes_subagents():
+            member_clauses.append("s2.record_kind != 'subagent_transcript'")
+        if member_clauses:
+            clauses.append(
+                """EXISTS (
+                    SELECT 1 FROM topic_members m JOIN sessions s2 ON s2.session_uid = m.session_uid
+                    WHERE m.topic_id = t.topic_id AND ("""
+                + " AND ".join(member_clauses)
+                + """)
+                )"""
+            )
+            params.extend(member_params)
+        if filters.has_view_filters():
+            owner_clauses, owner_params = _view_filter_clauses(filters, "c2")
+            owner_sql = " AND ".join(owner_clauses) if owner_clauses else "1 = 1"
+            clauses.append(
+                f"""EXISTS (
+                    SELECT 1 FROM chunks c2
+                    WHERE c2.session_uid IN (
+                        SELECT m.session_uid FROM topic_members m WHERE m.topic_id = t.topic_id
+                    ) AND ({owner_sql})
+                )"""
+            )
+            params.extend(owner_params)
+
+        where_sql = " AND ".join(clauses)
+        params.append(limit)
+
+        with ProjectCatalog(proj_dir, slug) as catalog:
+            rows = catalog.con.execute(
+                f"""
+                SELECT
+                    t.*,
+                    bm25(topics_fts) AS rank_score,
+                    snippet(topics_fts, 2, '[', ']', ' … ', 28) AS match_snippet
+                FROM topics_fts
+                JOIN topics t ON t.topic_id = topics_fts.topic_id
+                WHERE {where_sql}
+                ORDER BY rank_score ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+        hits: list[SummaryHit] = []
+        for r in rows:
+            raw_rank = float(r["rank_score"])
+            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            hits.append(
+                SummaryHit(
+                    summary_id=str(r["topic_id"]),
+                    level="topic",
+                    score=score,
+                    source="topics_fts",
+                    project_slug=slug,
+                    harness="",
+                    record_kind="",
+                    session_uid=None,
+                    artifact_uid=None,
+                    title=str(r["title"]),
+                    timestamp_start=r["timestamp_start"],
+                    timestamp_end=r["timestamp_end"],
+                    snippet=str(
+                        r["match_snippet"] or extract_body_snippet(str(r["text"]), query=raw_query)
+                    ),
+                    text=str(r["text"]),
+                    topic_branch=str(r["branch"]),
+                )
+            )
+        return hits
+
+    def _rank_topic_children(
+        self,
+        slug: str,
+        topic_id: str,
+        fts_expr: str,
+        raw_query: str = "",
+        filters: SearchFilters | None = None,
+    ) -> list[dict[str, Any]]:
+        """Top-ranked evidence chunks across a topic's member sessions."""
+        proj_dir = self.cfg.project_dir(slug)
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return []
+        predicates = [
+            "chunks_fts MATCH ?",
+            "c.session_uid IN (SELECT m.session_uid FROM topic_members m WHERE m.topic_id = ?)",
+        ]
+        args: list[Any] = [fts_expr, topic_id]
+        if filters is not None:
+            extra_clauses, extra_params = _chunk_filter_clauses(filters, "c")
+            predicates.extend(extra_clauses)
+            args.extend(extra_params)
+        args.append(_EXPANSION_CHILDREN)
+        with ProjectCatalog(proj_dir, slug) as catalog:
+            rows = catalog.con.execute(
+                f"""
+                SELECT
+                    c.chunk_id AS chunk_id,
+                    c.text AS text,
+                    snippet(chunks_fts, 7, '[', ']', ' … ', 24) AS match_snippet
+                FROM chunks_fts
+                JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
+                WHERE {" AND ".join(predicates)}
+                ORDER BY bm25(chunks_fts) ASC
+                LIMIT ?
+                """,
+                args,
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            fallback = extract_body_snippet(str(r["text"]), query=raw_query)
+            out.append(
+                {"chunk_id": str(r["chunk_id"]), "snippet": str(r["match_snippet"] or fallback)}
+            )
+        return out
+
+    def search_topics(
+        self,
+        project_slug: str,
+        query: str,
+        filters: SearchFilters,
+        limit: int = 8,
+    ) -> list[SummaryHit]:
+        """Search cross-session workstream topics with member evidence expansion."""
+        fts_expr = build_fts_query(query)
+        if not fts_expr:
+            return []
+
+        fetch = limit
+        if filters.is_temporal_order():
+            fetch = _temporal_pool_limit(limit, self.cfg.retriever.candidate_multiplier)
+        hits = self._search_topics_catalog(project_slug, fts_expr, filters, fetch, raw_query=query)
+        effective_expr = fts_expr
+        if not hits and " AND " in fts_expr:
+            effective_expr = fts_expr.replace(" AND ", " OR ")
+            hits = self._search_topics_catalog(
+                project_slug, effective_expr, filters, fetch, raw_query=query
+            )
+
+        if filters.include_global and project_slug != GLOBAL_SLUG:
+            global_hits = self._search_topics_catalog(
+                GLOBAL_SLUG, effective_expr, filters, max(2, fetch // 2), raw_query=query
+            )
+            hits.extend(global_hits)
+            if filters.is_temporal_order():
+                hits = _order_temporally(hits, filters.order, limit)
+            else:
+                hits.sort(key=lambda h: h.score, reverse=True)
+                hits = hits[:limit]
+        elif filters.is_temporal_order():
+            hits = _order_temporally(hits, filters.order, limit)
+        else:
+            hits = hits[:limit]
+
+        for hit in hits:
+            hit.child_chunks = self._rank_topic_children(
+                hit.project_slug,
+                hit.summary_id,
+                effective_expr,
+                raw_query=query,
+                filters=filters,
+            )
+        return hits
+
     def search_sessions(
         self,
         project_slug: str,
@@ -1054,6 +1253,9 @@ class HybridRetriever:
         fetch_limit = _temporal_pool_limit(limit, mult) if shaping else limit
         if level == "session":
             hits = self.fts.search_sessions(project_slug, query, filters, limit=fetch_limit)
+            return self._shape_results(hits, filters, limit)
+        if level == "topic":
+            hits = self.fts.search_topics(project_slug, query, filters, limit=fetch_limit)
             return self._shape_results(hits, filters, limit)
         if level == "passage":
             hits = self.fts.search_passages(project_slug, query, filters, limit=fetch_limit)
@@ -1629,6 +1831,11 @@ class ProjectReader:
                 artifact_uid=ref.artifact_uid,
                 max_chars=artifact_chars,
             )
+        if ref.kind == "topic" and ref.branch:
+            return self.get_topic(
+                project_target=ref.project_slug,
+                branch=ref.branch,
+            )
         return None
 
     def search_claims(
@@ -1730,6 +1937,58 @@ class ProjectReader:
                 )
             out.append(item)
         return resolved, out
+
+    def get_topic(
+        self,
+        project_target: str,
+        branch: str,
+    ) -> dict[str, Any] | None:
+        resolved = self.resolve_project(project_target)
+        proj_dir = self.cfg.project_dir(resolved["project_slug"])
+        if not (proj_dir / "catalog.sqlite").is_file():
+            return None
+
+        with ProjectCatalog(proj_dir, resolved["project_slug"]) as cat:
+            row = cat.con.execute(
+                "SELECT * FROM topics WHERE branch = ? LIMIT 1",
+                (branch,),
+            ).fetchone()
+            if row is None:
+                return None
+            members = cat.con.execute(
+                """
+                SELECT s.session_uid, s.title, s.harness, s.started_at, s.ended_at
+                FROM topic_members m JOIN sessions s ON s.session_uid = m.session_uid
+                WHERE m.topic_id = ?
+                ORDER BY s.session_uid ASC
+                """,
+                (str(row["topic_id"]),),
+            ).fetchall()
+
+        return {
+            "project_slug": resolved["project_slug"],
+            "uri": topics_uri(resolved["project_slug"], str(row["branch"])),
+            "topic_id": str(row["topic_id"]),
+            "branch": str(row["branch"]),
+            "title": str(row["title"]),
+            "text": str(row["text"]),
+            "token_count": int(row["token_count"]),
+            "timestamp_start": row["timestamp_start"],
+            "timestamp_end": row["timestamp_end"],
+            "recipe_version": str(row["recipe_version"]),
+            "member_count": int(row["member_count"]),
+            "members": [
+                {
+                    "session_uid": str(m["session_uid"]),
+                    "uri": session_turns_uri(resolved["project_slug"], str(m["session_uid"])),
+                    "title": m["title"],
+                    "harness": m["harness"],
+                    "started_at": m["started_at"],
+                    "ended_at": m["ended_at"],
+                }
+                for m in members
+            ],
+        }
 
     def get_export_status(self, project_target: str) -> dict[str, Any]:
         resolved = self.resolve_project(project_target)
