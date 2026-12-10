@@ -20,6 +20,7 @@ from session_rag.embeddings import (
     prepare_text_for_embedding,
 )
 from session_rag.graph import traverse
+from session_rag.graph_rank import rank_reached
 from session_rag.models import (
     VALID_SEARCH_LEVELS,
     VALID_TEMPORAL_ORDERS,
@@ -1127,7 +1128,8 @@ class HybridRetriever:
         reached owners contribute query-matching evidence topped up with
         their most recent chunks; chunks sharing extracted entities with
         seeds join the same graph leg afterwards. Graph-only hits carry
-        source "graph".
+        source "graph". Reached owners are ordered by breadth-first decay
+        scores, or by Personalized PageRank when graph_ranker is "ppr".
         """
         rcfg = self.cfg.retriever
         if not seeds or rcfg.graph_max_hops < 1:
@@ -1154,15 +1156,26 @@ class HybridRetriever:
             if not (proj_dir / "catalog.sqlite").is_file():
                 continue
             with ProjectCatalog(proj_dir, slug) as catalog:
-                local = traverse(
-                    group,
-                    rcfg.graph_max_hops,
-                    catalog.graph_neighbors,
-                    rcfg.graph_relation_weights,
-                    rcfg.graph_hop_decay,
-                    rcfg.graph_max_neighbors,
-                    rcfg.graph_max_nodes,
-                )
+                if rcfg.graph_ranker == "ppr":
+                    local = rank_reached(
+                        group,
+                        rcfg.graph_max_hops,
+                        catalog.graph_neighbors,
+                        rcfg.graph_relation_weights,
+                        rcfg.graph_max_neighbors,
+                        rcfg.graph_max_nodes,
+                        damping=rcfg.graph_ppr_damping,
+                    )
+                else:
+                    local = traverse(
+                        group,
+                        rcfg.graph_max_hops,
+                        catalog.graph_neighbors,
+                        rcfg.graph_relation_weights,
+                        rcfg.graph_hop_decay,
+                        rcfg.graph_max_neighbors,
+                        rcfg.graph_max_nodes,
+                    )
             for node, score in local.items():
                 key = (slug, node[0], node[1])
                 reached[key] = max(reached.get(key, 0.0), score)

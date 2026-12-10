@@ -153,6 +153,9 @@ graph_max_nodes = 200
 graph_hop_decay = 0.5
 graph_weight = 0.5
 graph_relation_weights = { spawned_subagent = 1.0, produced_during = 0.8, on_branch = 0.3 }
+# Experimental Personalized PageRank scorer for reached graph owners:
+# graph_ranker = "ppr"
+# graph_ppr_damping = 0.85
 # Optional external semantic vector retriever command receiving JSON on stdin:
 #   {"project_slug": "...", "query": "...", "limit": 8, "filters": {...}}
 # and returning JSON list of {"chunk_id": "...", "score": 0.92} on stdout for RRF fusion.

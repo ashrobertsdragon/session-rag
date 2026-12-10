@@ -220,6 +220,8 @@ Controls built-in FTS5 + Qdrant Reciprocal Rank Fusion and optional external sem
 | `graph_hop_decay` | float | `0.5` | Per-hop score decay in `[0, 1]`. |
 | `graph_weight` | float | `0.5` | RRF leg weight for graph candidates. |
 | `graph_relation_weights` | table | `{spawned_subagent = 1.0, produced_during = 0.8, on_branch = 0.3}` | Per-relation traversal weights (partial tables merge over defaults). |
+| `graph_ranker` | string | `"bfs"` | Reached-owner scorer: `"bfs"` (breadth-first decay) or `"ppr"` (experimental Personalized PageRank over the seed subgraph). |
+| `graph_ppr_damping` | float | `0.85` | PPR damping factor in `(0, 1)`; higher follows graph structure further from the seeds. |
 | `external_command` | string or unset | `None` | Command invoked via `shlex.split` on each search. |
 | `external_timeout_seconds` | int | `10` | Subprocess timeout in seconds for the external retriever. |
 

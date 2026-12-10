@@ -295,6 +295,8 @@ class RetrieverConfig:
     graph_max_nodes: int = 200
     graph_hop_decay: float = 0.5
     graph_weight: float = 0.5
+    graph_ranker: str = "bfs"
+    graph_ppr_damping: float = 0.85
     graph_relation_weights: dict[str, float] = field(
         default_factory=lambda: {"spawned_subagent": 1.0, "produced_during": 0.8, "on_branch": 0.3}
     )
@@ -717,9 +719,11 @@ def load_config(
         ):
             if key in rt:
                 setattr(cfg.retriever, key, int(rt[key]))
-        for key in ("graph_hop_decay", "graph_weight"):
+        for key in ("graph_hop_decay", "graph_weight", "graph_ppr_damping"):
             if key in rt:
                 setattr(cfg.retriever, key, float(rt[key]))
+        if "graph_ranker" in rt:
+            cfg.retriever.graph_ranker = str(rt["graph_ranker"])
         if "graph_relation_weights" in rt and isinstance(rt["graph_relation_weights"], dict):
             merged = dict(cfg.retriever.graph_relation_weights)
             for rel, weight in rt["graph_relation_weights"].items():
@@ -854,6 +858,10 @@ def load_config(
         raise ValueError("retriever.graph_hop_decay must be in [0, 1]")
     if cfg.retriever.graph_weight < 0:
         raise ValueError("retriever.graph_weight must be >= 0")
+    if cfg.retriever.graph_ranker not in ("bfs", "ppr"):
+        raise ValueError("retriever.graph_ranker must be 'bfs' or 'ppr'")
+    if not 0.0 < cfg.retriever.graph_ppr_damping < 1.0:
+        raise ValueError("retriever.graph_ppr_damping must be in (0, 1)")
     for rel, weight in cfg.retriever.graph_relation_weights.items():
         if weight < 0:
             raise ValueError(f"retriever.graph_relation_weights[{rel}] must be >= 0")
