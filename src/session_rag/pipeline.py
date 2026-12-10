@@ -16,9 +16,10 @@ from session_rag.agf_enricher import AgfIndex, collect_agf_index
 from session_rag.chunking import chunk_artifact, chunk_session, get_token_counter
 from session_rag.config import AppConfig
 from session_rag.embedding_sync import EmbeddingSyncer
+from session_rag.enrichment import ContextEnricher, OpenAIChatClient
 from session_rag.exporters import export_project
 from session_rag.filters import is_sensitive_filename, project_allowed
-from session_rag.models import ArtifactRecord, ProjectInfo, SessionRecord
+from session_rag.models import ArtifactRecord, ChunkRecord, ProjectInfo, SessionRecord
 from session_rag.parsers import sha256_file, stat_source
 from session_rag.parsers.antigravity import (
     load_antigravity_snapshot,
@@ -78,6 +79,7 @@ class SyncReport:
     chunks_changed: int = 0
     chunks_embedded: int = 0
     chunks_deleted_from_vectors: int = 0
+    chunks_enriched: int = 0
     redactions_applied: int = 0
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -95,6 +97,7 @@ class SyncReport:
             "chunks_changed": self.chunks_changed,
             "chunks_embedded": self.chunks_embedded,
             "chunks_deleted_from_vectors": self.chunks_deleted_from_vectors,
+            "chunks_enriched": self.chunks_enriched,
             "redactions_applied": self.redactions_applied,
             "errors": list(self.errors),
             "warnings": list(self.warnings),
@@ -237,6 +240,32 @@ class SyncPipeline:
         except Exception as exc:
             report.warnings.append(f"embedding sync failed for {project_slug}: {exc}")
 
+    def _maybe_enrich_owner_chunks(
+        self,
+        catalog: ProjectCatalog,
+        owner_col: str,
+        owner_uid: str,
+        title: str | None,
+        chunks: list[ChunkRecord],
+        report: SyncReport,
+    ) -> None:
+        """Fill contextual keys for fresh chunks (sync path only; hooks stay fast)."""
+        if not self.cfg.enrichment.enabled or not chunks:
+            return
+        try:
+            with OpenAIChatClient(self.cfg.enrichment) as client:
+                enricher = ContextEnricher(self.cfg.enrichment, client)
+                stored = catalog.load_owner_contexts(owner_col, owner_uid)
+                enriched, failed = enricher.enrich_owner_chunks(chunks, title=title, stored=stored)
+        except Exception as exc:
+            report.warnings.append(f"contextual enrichment failed for {owner_uid}: {exc}")
+            return
+        report.chunks_enriched += enriched
+        if failed:
+            report.warnings.append(
+                f"{failed} chunk(s) for {owner_uid} left unenriched (generation errors)"
+            )
+
     def sync(
         self,
         target_project: str | None = None,
@@ -274,7 +303,6 @@ class SyncPipeline:
                 )
                 report.warnings.extend(agf_index.warnings)
 
-            # Group newly parsed items by project_slug so each project is locked & updated once
             pending_sessions: dict[
                 str, list[tuple[SessionRecord, ProjectInfo, tuple[Any, ...]]]
             ] = {}
@@ -337,7 +365,6 @@ class SyncPipeline:
                 report.redactions_applied += st.total_hits
                 pending_artifacts.setdefault(proj.project_slug, []).append((art, proj, source_meta))
 
-            # --- 1. CODEX ---
             if "codex" in enabled_harnesses:
                 self._collect_codex(
                     registry,
@@ -349,7 +376,6 @@ class SyncPipeline:
                     stage_artifact,
                 )
 
-            # --- 2. ANTIGRAVITY ---
             if "antigravity" in enabled_harnesses:
                 self._collect_antigravity(
                     registry,
@@ -361,7 +387,6 @@ class SyncPipeline:
                     stage_artifact,
                 )
 
-            # --- 3. MUSE ---
             if "muse" in enabled_harnesses:
                 self._collect_muse(
                     registry,
@@ -372,7 +397,6 @@ class SyncPipeline:
                     stage_session,
                 )
 
-            # --- 4. CLAUDE CODE ---
             if "claude" in enabled_harnesses:
                 self._collect_claude(
                     registry,
@@ -384,7 +408,6 @@ class SyncPipeline:
                     stage_artifact,
                 )
 
-            # Persist per-project under exclusive per-project lock
             touched_slugs = set(pending_sessions.keys()) | set(pending_artifacts.keys())
             if rechunk:
                 if target_slug:
@@ -398,7 +421,6 @@ class SyncPipeline:
                 proj_sessions = pending_sessions.get(slug, [])
                 proj_artifacts = pending_artifacts.get(slug, [])
 
-                # Ensure project exists in registry
                 sample_proj: ProjectInfo | None = None
                 for _, pinfo, _ in proj_sessions:
                     registry.upsert_project(pinfo)
@@ -421,6 +443,14 @@ class SyncPipeline:
                             collected_at=now,
                             counter=self.counter,
                         )
+                        self._maybe_enrich_owner_chunks(
+                            catalog,
+                            "session_uid",
+                            sess.session_uid,
+                            sess.title,
+                            chunks,
+                            report,
+                        )
                         proj_changed += catalog.upsert_session(sess, chunks)
                         report.sessions_upserted += 1
                         registry.upsert_source_state(
@@ -441,6 +471,14 @@ class SyncPipeline:
                             self.cfg.chunking,
                             collected_at=now,
                             counter=self.counter,
+                        )
+                        self._maybe_enrich_owner_chunks(
+                            catalog,
+                            "artifact_uid",
+                            art.artifact_uid,
+                            art.title,
+                            chunks,
+                            report,
                         )
                         proj_changed += catalog.upsert_artifact(art, chunks)
                         report.artifacts_upserted += 1
@@ -469,6 +507,14 @@ class SyncPipeline:
                                 collected_at=now,
                                 counter=self.counter,
                             )
+                            self._maybe_enrich_owner_chunks(
+                                catalog,
+                                "session_uid",
+                                existing_s.session_uid,
+                                existing_s.title,
+                                chunks,
+                                report,
+                            )
                             proj_changed += catalog.upsert_session(existing_s, chunks)
                         for existing_a in catalog.load_all_artifacts():
                             if existing_a.artifact_uid in upserted_aids:
@@ -478,6 +524,14 @@ class SyncPipeline:
                                 self.cfg.chunking,
                                 collected_at=now,
                                 counter=self.counter,
+                            )
+                            self._maybe_enrich_owner_chunks(
+                                catalog,
+                                "artifact_uid",
+                                existing_a.artifact_uid,
+                                existing_a.title,
+                                chunks,
+                                report,
                             )
                             proj_changed += catalog.upsert_artifact(existing_a, chunks)
 
@@ -581,7 +635,6 @@ class SyncPipeline:
                 src_m, self.cfg.content, self.cfg.collection, fallback_workspace=cwd
             )
         elif harness == "antigravity":
-            # brain/<cid>/.system_generated/logs/transcript.jsonl
             cid = transcript_path.parent.parent.parent.name
             meta = None
             ag_root = self.cfg.harnesses.antigravity_roots.get(profile)
@@ -701,7 +754,7 @@ class SyncPipeline:
         t0 = time.monotonic()
         report = self.sync(
             target_project=project_path_or_slug,
-            use_agf=False,  # keep on-read refresh ultra-fast
+            use_agf=False,
             export_formats=("jsonl", "parquet"),
             embed=False,
         )
@@ -718,8 +771,6 @@ class SyncPipeline:
             report.chunks_changed,
         )
         return report
-
-    # --- Per-harness discovery & staging helpers ---
 
     def _collect_codex(
         self,
@@ -924,7 +975,6 @@ class SyncPipeline:
                                         ),
                                     )
 
-                # FTS5 fallback for conversations lacking transcript.jsonl
                 if snap_con is not None and self.cfg.collection.include_antigravity_fts_fallback:
                     db_path = ag_root / "conversation_summaries.db"
                     db_mtime, db_size = stat_source(db_path)
@@ -999,7 +1049,6 @@ class SyncPipeline:
         sources = discover_muse_sessions(self.cfg.harnesses.muse_roots, self.cfg.collection)
         parent_ws_cache: dict[str, str | None] = {}
 
-        # Process non-subagents first so parent workspaces are known for subagents
         ordered = sorted(sources, key=lambda s: (s.is_subagent, str(s.path)))
         for src in ordered:
             report.files_scanned += 1

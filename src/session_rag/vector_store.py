@@ -52,6 +52,7 @@ def chunk_to_qdrant_payload(chunk: ChunkRecord | dict[str, Any]) -> dict[str, An
             "timestamp_end": chunk.timestamp_end,
             "content_hash": chunk.content_hash,
             "token_count": chunk.token_count,
+            "context_version": chunk.context_version,
         }
     return {
         "chunk_id": chunk["chunk_id"],
@@ -68,6 +69,7 @@ def chunk_to_qdrant_payload(chunk: ChunkRecord | dict[str, Any]) -> dict[str, An
         "timestamp_end": chunk.get("timestamp_end"),
         "content_hash": chunk.get("content_hash"),
         "token_count": chunk.get("token_count"),
+        "context_version": chunk.get("context_version"),
     }
 
 

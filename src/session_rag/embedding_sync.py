@@ -13,6 +13,7 @@ from typing import Any
 
 from session_rag.config import AppConfig
 from session_rag.embeddings import EmbeddingProvider, LlamaCppServerManager, create_embedder
+from session_rag.enrichment import embed_text
 from session_rag.project_resolver import ProjectResolver
 from session_rag.store import ProjectCatalog, RegistryStore, chmod_private_file, ensure_private_dir
 from session_rag.vector_store import QdrantVectorStore
@@ -82,7 +83,7 @@ class EmbedProjectReport:
     project_slug: str
     collection_name: str
     profile_fingerprint: str
-    mode: str  # noop | backfill | rebuild | incremental | dry_run | missing
+    mode: str
     chunks_upserted: int = 0
     chunks_deleted: int = 0
     previous_seq: int = 0
@@ -200,7 +201,6 @@ class EmbeddingSyncer:
             raw_seq = cat.get_meta(seq_key)
             since_seq = int(raw_seq) if raw_seq is not None else 0
 
-            # Full backfill or explicit rebuild
             if rebuild or since_seq == 0:
                 snapshot_seq = cat.latest_changelog_seq()
                 live_chunks = cat.iter_chunks()
@@ -242,7 +242,9 @@ class EmbeddingSyncer:
                 total_upserted = 0
                 for start in range(0, len(live_chunks), batch_size):
                     batch = live_chunks[start : start + batch_size]
-                    vectors = embedder.embed_documents([c.text for c in batch])
+                    vectors = embedder.embed_documents(
+                        [embed_text(c.text, c.context_text) for c in batch]
+                    )
                     if not collection_ready:
                         vec_dim = len(vectors[0])
                         vector_store.ensure_collection(vec_dim)
@@ -280,7 +282,6 @@ class EmbeddingSyncer:
                     collection_ready,
                 )
 
-            # Incremental delta path
             entries = cat.get_changes(since_seq=since_seq)
             if not entries:
                 return (
@@ -326,7 +327,12 @@ class EmbeddingSyncer:
                 deletes = [e.chunk_id for e in window if e.op == "delete"]
 
                 if upserts:
-                    vectors = embedder.embed_documents([str(c["text"]) for c in upserts])
+                    vectors = embedder.embed_documents(
+                        [
+                            embed_text(str(c["text"]), str(c.get("context_text") or ""))
+                            for c in upserts
+                        ]
+                    )
                     if not collection_ready:
                         vec_dim = len(vectors[0])
                         vector_store.ensure_collection(vec_dim)

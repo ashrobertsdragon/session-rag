@@ -78,6 +78,8 @@ Every row in `chunks.jsonl` and `chunks.parquet` contains these 35 strongly type
 | `tool_names` | `list<string>` | Sorted distinct tool names invoked in the chunk. |
 | `redaction_count` | `int32` | Number of secret redactions applied within the chunk. |
 | `collected_at` | `string` | UTC ISO-8601 collection timestamp. |
+| `context_text` | `string` | Generated situating context key (empty when unenriched; never part of the evidence). |
+| `context_version` | `string` | Enrichment recipe fingerprint, or null when unenriched. |
 
 ## Incremental Changelog Feed (`changes`)
 

@@ -161,6 +161,19 @@ max_input_tokens = 512
 timeout_seconds = 15.0
 max_retries = 1
 
+[enrichment]
+# Optional contextual indexing keys: LLM-generated situating context per chunk
+# (Contextual BM25 + Contextual Embeddings). Off by default; sync path only.
+enabled = false
+# model = "gpt-4o-mini"  # required when enabled
+# base_url = "https://api.openai.com/v1"  # any OpenAI-compatible /chat/completions endpoint
+# api_key_env = "OPENAI_API_KEY"
+# api_key = ""
+max_context_tokens = 150
+neighbor_chars = 1500
+timeout_seconds = 30.0
+max_retries = 1
+
 # Explicit project groupings and path/glob aliases (always take precedence):
 # [projects.prosepal-monorepo]
 # root = "/home/ashlynn/projects/ProsePal/monorepo"

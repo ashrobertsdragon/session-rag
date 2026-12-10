@@ -15,7 +15,7 @@ import pyarrow.parquet as pq
 from session_rag.models import ChangelogEntry, ChunkRecord
 from session_rag.store import ProjectCatalog, chmod_private_file, ensure_private_dir
 
-EXPORT_SCHEMA_VERSION = 1
+EXPORT_SCHEMA_VERSION = 2
 
 PARQUET_SCHEMA = pa.schema(
     [
@@ -54,6 +54,8 @@ PARQUET_SCHEMA = pa.schema(
         ("tool_names", pa.list_(pa.string())),
         ("redaction_count", pa.int32()),
         ("collected_at", pa.string()),
+        ("context_text", pa.string()),
+        ("context_version", pa.string()),
     ]
 )
 

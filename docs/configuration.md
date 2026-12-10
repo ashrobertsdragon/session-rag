@@ -230,6 +230,21 @@ Optional cross-encoder reranking applied to the candidate shortlist after FTS5/v
 
 The `llama_cpp` provider expects a `llama-server` started with `--reranking` and a GGUF rerank model (e.g. `Qwen3-Reranker-0.6B`); note this is a different model — and usually a different port — than the `[embeddings.llama_cpp]` embedding server.
 
+## `[enrichment]`
+
+Optional contextual indexing keys (Contextual Retrieval): each fresh chunk gets a short LLM-generated situating description stored in `chunks.context_text` (with a `context_version` recipe fingerprint), indexed as its own FTS5 column (Contextual BM25) and prepended before embedding (Contextual Embeddings). Evidence text is never modified. Disabled by default; unchanged chunks reuse stored contexts across syncs, and generation failures leave chunks unenriched with a sync warning instead of failing. Enrichment runs on the `sync` path only — lifecycle hooks stay fast and backfill on the next sync.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Turn contextual enrichment on. |
+| `model` | string or unset | `None` | Chat model id (required when enabled). |
+| `base_url` | string or unset | `None` | OpenAI-compatible `/chat/completions` endpoint; defaults to `https://api.openai.com/v1` (a `llama-server` chat endpoint works too). |
+| `api_key_env` / `api_key` | string or unset | `"OPENAI_API_KEY"` / `None` | Credential resolution (env first); required for non-localhost endpoints. |
+| `max_context_tokens` | int | `150` | Token budget for the generated key (also sent as `max_tokens`). |
+| `neighbor_chars` | int | `1500` | Previous/next chunk characters included as prompt context. |
+| `timeout_seconds` | float | `30.0` | Per-request HTTP timeout. |
+| `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
+
 ## `[projects.<slug>]` (Explicit Project Mappings)
 
 Explicit mappings always take precedence over automatic Git/path resolution. Use them to unify non-Git directories, renamed repos, or extra paths under a single slug:

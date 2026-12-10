@@ -171,11 +171,47 @@ def _passage_chunk(
         tool_names=list(passage.get("tool_names", [])),
         redaction_count=0,
         collected_at=_utc_now(),
+        context_text=str(passage.get("context_text", "") or ""),
+        context_version=passage.get("context_version"),
     )
 
 
-def build_eval_catalog(eval_set: EvalSet, cfg: AppConfig) -> Path:
-    """Build a fresh per-project catalog from the eval set's frozen corpus."""
+def build_eval_catalog(eval_set: EvalSet, cfg: AppConfig, *, include_context: bool = True) -> Path:
+    """Build a fresh per-project catalog from the eval set's frozen corpus.
+
+    ``include_context=False`` strips passage context keys so runs can measure
+    the unenriched baseline against the same frozen corpus and qrels.
+    """
+    if not include_context:
+        stripped_sessions = [
+            {
+                **owner,
+                "passages": [
+                    {k: v for k, v in p.items() if k not in ("context_text", "context_version")}
+                    for p in owner.get("passages", [])
+                ],
+            }
+            for owner in eval_set.sessions
+        ]
+        stripped_artifacts = [
+            {
+                **owner,
+                "passages": [
+                    {k: v for k, v in p.items() if k not in ("context_text", "context_version")}
+                    for p in owner.get("passages", [])
+                ],
+            }
+            for owner in eval_set.artifacts
+        ]
+        eval_set = EvalSet(
+            name=eval_set.name,
+            version=eval_set.version,
+            description=eval_set.description,
+            project_slug=eval_set.project_slug,
+            sessions=stripped_sessions,
+            artifacts=stripped_artifacts,
+            queries=eval_set.queries,
+        )
     proj_dir = cfg.project_dir(eval_set.project_slug)
     ensure_private_dir(proj_dir)
     with ProjectCatalog(proj_dir, eval_set.project_slug) as catalog:

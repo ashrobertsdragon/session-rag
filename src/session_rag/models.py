@@ -155,6 +155,8 @@ class ChunkRecord:
     tool_names: list[str]
     redaction_count: int
     collected_at: str
+    context_text: str = ""
+    context_version: str | None = None
 
     def to_export_dict(self) -> dict[str, Any]:
         """Flat, strongly-typed dictionary matching JSONL and Parquet schemas."""
@@ -194,6 +196,8 @@ class ChunkRecord:
             "tool_names": list(self.tool_names),
             "redaction_count": self.redaction_count,
             "collected_at": self.collected_at,
+            "context_text": self.context_text,
+            "context_version": self.context_version,
         }
 
 

@@ -179,10 +179,10 @@ Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:late
 ### `eval` — Run a frozen retrieval eval set
 
 ```bash
-uv run session-rag eval [--eval-set NAME|PATH] [--mode fts5|hybrid|vector] [--k 5,10] [--limit 10] [--json]
+uv run session-rag eval [--eval-set NAME|PATH] [--mode fts5|hybrid|vector] [--k 5,10] [--limit 10] [--strip-context] [--json]
 ```
 
-Builds an isolated temporary catalog from a frozen eval set (bundled `history_retrieval_v1`: 10 synthetic corpus chunks, 11 judged/unjudged queries) and reports mean recall@k, nDCG@k, evidence-set recall, MRR, and latency. Current FTS5 baseline: MRR 1.0, recall@5 0.95, nDCG@5 0.9504. Run before and after retrieval changes to measure the delta; never edits real catalogs.
+Builds an isolated temporary catalog from a frozen eval set and reports mean recall@k, nDCG@k, evidence-set recall, MRR, and latency. Bundled sets: `history_retrieval_v1` (10 corpus chunks, 11 queries; FTS5 baseline MRR 1.0, recall@5 0.95, nDCG@5 0.9504) and `context_keys_v1` (5 pronoun-heavy chunks with hand-written context keys; enriched recall@5 1.0 vs `--strip-context` 0.25). Run before and after retrieval changes to measure the delta; never edits real catalogs.
 
 ### `mcp` — Start the read-only stdio MCP server
 

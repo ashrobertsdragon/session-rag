@@ -131,7 +131,7 @@ class Fts5Retriever:
                 f"""
                 SELECT
                     c.*,
-                    bm25(chunks_fts, 0.0, 1.0, 0.0, 4.0, 3.0, 2.0, 2.0, 1.0) AS rank_score,
+                    bm25(chunks_fts, 0.0, 1.0, 0.0, 4.0, 3.0, 2.0, 2.0, 1.0, 2.0) AS rank_score,
                     snippet(chunks_fts, 7, '[', ']', ' … ', 28) AS match_snippet
                 FROM chunks_fts
                 JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id

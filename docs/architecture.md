@@ -74,7 +74,7 @@ On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip
 - `turns`: Normalized turns `(session_uid, turn_index)` with `role`, `timestamp`, `model`, `text`, `thinking`, `tool_calls_json`, and `redaction_count`.
 - `artifacts`: Derived Markdown plans, walkthroughs, and memories keyed by `artifact_uid`.
 - `chunks`: Materialized chunks with provenance, turn range, timestamps, `content_hash`, `token_count`, `char_count`, and tool metadata.
-- `chunks_fts`: FTS5 virtual table (`tokenize = 'unicode61 remove_diacritics 2'`) indexing `harness`, `record_kind` (unindexed), `chunk_id` (unindexed), `title`, `artifact_name`, `git_branch`, `tool_names`, and `text`.
+- `chunks_fts`: FTS5 virtual table (`tokenize = 'unicode61 remove_diacritics 2'`) indexing `harness`, `record_kind` (unindexed), `chunk_id` (unindexed), `title`, `artifact_name`, `git_branch`, `tool_names`, `text`, and generated `context` keys (Contextual BM25; BM25 weight `2.0`).
 - `chunk_changelog`: Append-only `seq`-ordered log of `upsert` and `delete` events per `chunk_id`.
 
 ## Redaction & Chunking Pipeline

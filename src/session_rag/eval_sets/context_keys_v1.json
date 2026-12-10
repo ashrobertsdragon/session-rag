@@ -1,0 +1,112 @@
+{
+  "name": "context_keys_v1",
+  "version": 1,
+  "description": "Contextual-key benchmark: pronoun-heavy passages retrievable only via their hand-written situating context (fixture-v1), plus one text-matching control.",
+  "project_slug": "eval-context",
+  "sessions": [
+    {
+      "session_uid": "muse:default:eval-wal",
+      "harness": "muse",
+      "profile": "default",
+      "session_id": "eval-wal",
+      "record_kind": "transcript",
+      "title": "Overnight test failure",
+      "model": "muse-pro",
+      "passages": [
+        {
+          "chunk_id": "eval-g1",
+          "text": "Tried the other approach. Same problem. Swapped to WAL and the tests finally passed.",
+          "context_text": "SQLite concurrent-ingestion test was failing with locking errors; switching the test database to WAL mode fixed it.",
+          "context_version": "fixture-v1",
+          "turn_start": 0,
+          "turn_end": 0,
+          "timestamp_start": "2026-11-23T08:00:00Z",
+          "timestamp_end": "2026-11-23T08:00:00Z"
+        },
+        {
+          "chunk_id": "eval-g2",
+          "text": "She gave the green light right before the deploy freeze, so we shipped on Friday.",
+          "context_text": "Ashlynn approved the Qdrant migration; the team shipped on Friday before the deploy freeze.",
+          "context_version": "fixture-v1",
+          "turn_start": 1,
+          "turn_end": 1,
+          "timestamp_start": "2026-11-23T08:05:00Z",
+          "timestamp_end": "2026-11-23T08:05:00Z"
+        }
+      ]
+    },
+    {
+      "session_uid": "codex:default:eval-nightly",
+      "harness": "codex",
+      "profile": "default",
+      "session_id": "eval-nightly",
+      "record_kind": "transcript",
+      "title": "Nightly job tuning",
+      "model": "gpt-5.4-codex",
+      "passages": [
+        {
+          "chunk_id": "eval-h1",
+          "text": "It kept timing out after thirty seconds. Bumping the limit fixed the nightly job.",
+          "context_text": "The pgvector backfill kept timing out after thirty seconds; raising the statement timeout fixed the nightly job.",
+          "context_version": "fixture-v1",
+          "turn_start": 0,
+          "turn_end": 0,
+          "timestamp_start": "2026-11-24T09:00:00Z",
+          "timestamp_end": "2026-11-24T09:00:00Z"
+        },
+        {
+          "chunk_id": "eval-h2",
+          "text": "Rewrote the token bucket refill in auth/rate_limit.py; burst window absorbs spikes.",
+          "context_text": "Rate limiter tuning follow-up in the API gateway.",
+          "context_version": "fixture-v1",
+          "tool_names": ["edit_file"],
+          "turn_start": 1,
+          "turn_end": 1,
+          "timestamp_start": "2026-11-24T09:05:00Z",
+          "timestamp_end": "2026-11-24T09:05:00Z"
+        }
+      ]
+    },
+    {
+      "session_uid": "antigravity:default:eval-distractor",
+      "harness": "antigravity",
+      "profile": "default",
+      "session_id": "eval-distractor",
+      "record_kind": "transcript",
+      "title": "Beta billing job",
+      "passages": [
+        {
+          "chunk_id": "eval-i1",
+          "text": "Handle the Stripe invoice.paid webhook in beta-service.",
+          "turn_start": 0,
+          "turn_end": 0,
+          "timestamp_start": "2026-11-19T12:01:00Z",
+          "timestamp_end": "2026-11-19T12:01:00Z"
+        }
+      ]
+    }
+  ],
+  "artifacts": [],
+  "queries": [
+    {
+      "query_id": "q-ctx-wal",
+      "query": "sqlite locking concurrent-ingestion",
+      "relevant": {"eval-g1": 2}
+    },
+    {
+      "query_id": "q-ctx-approval",
+      "query": "Ashlynn Qdrant migration approved",
+      "relevant": {"eval-g2": 2}
+    },
+    {
+      "query_id": "q-ctx-timeout",
+      "query": "pgvector backfill statement timeout",
+      "relevant": {"eval-h1": 2}
+    },
+    {
+      "query_id": "q-ctx-control",
+      "query": "token bucket refill",
+      "relevant": {"eval-h2": 2}
+    }
+  ]
+}

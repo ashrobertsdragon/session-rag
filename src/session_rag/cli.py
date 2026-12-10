@@ -435,6 +435,13 @@ def _cmd_validate_config(args: argparse.Namespace, cfg: AppConfig) -> int:
             "api_key_present": bool(cfg.rerank.resolve_api_key()),
             "max_candidates": cfg.rerank.max_candidates,
         },
+        "enrichment": {
+            "enabled": cfg.enrichment.enabled,
+            "model": cfg.enrichment.model,
+            "base_url": cfg.enrichment.effective_base_url(),
+            "api_key_present": bool(cfg.enrichment.resolve_api_key()),
+            "max_context_tokens": cfg.enrichment.max_context_tokens,
+        },
         "explicit_projects": [p.slug for p in cfg.projects],
     }
     print(json.dumps(info, indent=2))
@@ -576,7 +583,7 @@ def _cmd_eval(args: argparse.Namespace, _cfg: AppConfig) -> int:
         return 2
     with tempfile.TemporaryDirectory(prefix="session-rag-eval-") as tmp:
         eval_cfg = load_config(config_path=args.config, store_dir=tmp)
-        build_eval_catalog(eval_set, eval_cfg)
+        build_eval_catalog(eval_set, eval_cfg, include_context=not args.strip_context)
         retriever = HybridRetriever(eval_cfg)
 
         def retrieve(query: str, filters: SearchFilters, limit: int, mode: str | None) -> list[str]:
@@ -855,6 +862,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_eval.add_argument(
         "--limit", type=int, default=10, help="Retrieval limit per eval query (default: 10)"
+    )
+    p_eval.add_argument(
+        "--strip-context",
+        action="store_true",
+        help="Drop passage context keys to measure the unenriched baseline",
     )
     p_eval.add_argument("--json", action="store_true", help="Emit JSON report")
 

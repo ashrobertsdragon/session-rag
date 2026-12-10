@@ -22,7 +22,61 @@ from session_rag.models import (
     TurnRecord,
 )
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
+
+
+_CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
+    harness,
+    record_kind UNINDEXED,
+    title,
+    artifact_name,
+    git_branch,
+    tool_names,
+    text,
+    context,
+    tokenize = 'unicode61 remove_diacritics 2'"""
+
+
+def _table_columns(con: sqlite3.Connection, table: str) -> set[str]:
+    return {str(r[1]) for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _ensure_context_columns(con: sqlite3.Connection) -> None:
+    """Migrate pre-v2 catalogs: contextual-key columns on chunks + chunks_fts."""
+    if "context_text" not in _table_columns(con, "chunks"):
+        con.execute("ALTER TABLE chunks ADD COLUMN context_text TEXT NOT NULL DEFAULT ''")
+    if "context_version" not in _table_columns(con, "chunks"):
+        con.execute("ALTER TABLE chunks ADD COLUMN context_version TEXT")
+    if "context" in _table_columns(con, "chunks_fts"):
+        return
+
+    rows = con.execute(
+        """SELECT rowid, chunk_id, harness, record_kind, title, artifact_name,
+                  git_branch, tool_names_json, text, context_text FROM chunks"""
+    ).fetchall()
+    con.execute("DROP TABLE chunks_fts")
+    con.execute(f"CREATE VIRTUAL TABLE chunks_fts USING fts5(\n    {_CHUNKS_FTS_COLUMNS_SQL}\n)")
+    con.executemany(
+        """INSERT INTO chunks_fts (
+            rowid, chunk_id, harness, record_kind, title, artifact_name,
+            git_branch, tool_names, text, context)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (
+                int(r[0]),
+                str(r[1]),
+                str(r[2]),
+                str(r[3]),
+                str(r[4] or ""),
+                str(r[5] or ""),
+                str(r[6] or ""),
+                " ".join(json.loads(r[7] or "[]")),
+                str(r[8]),
+                str(r[9] or ""),
+            )
+            for r in rows
+        ],
+    )
 
 
 def _utc_now() -> str:
@@ -108,7 +162,7 @@ CREATE INDEX IF NOT EXISTS idx_source_files_project ON source_files(project_slug
 """
 
 
-PROJECT_CATALOG_SCHEMA_SQL = """
+_PROJECT_CATALOG_SCHEMA_TEMPLATE = """
 CREATE TABLE IF NOT EXISTS catalog_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -209,19 +263,13 @@ CREATE TABLE IF NOT EXISTS chunks (
     has_tool_calls     INTEGER NOT NULL DEFAULT 0,
     tool_names_json    TEXT NOT NULL DEFAULT '[]',
     redaction_count    INTEGER NOT NULL DEFAULT 0,
-    collected_at       TEXT NOT NULL
+    collected_at       TEXT NOT NULL,
+    context_text       TEXT NOT NULL DEFAULT '',
+    context_version    TEXT
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-    chunk_id UNINDEXED,
-    harness,
-    record_kind UNINDEXED,
-    title,
-    artifact_name,
-    git_branch,
-    tool_names,
-    text,
-    tokenize = 'unicode61 remove_diacritics 2'
+    {chunks_fts_columns}
 );
 
 CREATE TABLE IF NOT EXISTS chunk_changelog (
@@ -240,6 +288,10 @@ CREATE INDEX IF NOT EXISTS idx_chunks_harness ON chunks(harness);
 CREATE INDEX IF NOT EXISTS idx_changelog_seq ON chunk_changelog(seq);
 CREATE INDEX IF NOT EXISTS idx_changelog_chunk_seq ON chunk_changelog(chunk_id, seq);
 """
+
+PROJECT_CATALOG_SCHEMA_SQL = _PROJECT_CATALOG_SCHEMA_TEMPLATE.format(
+    chunks_fts_columns=_CHUNKS_FTS_COLUMNS_SQL
+)
 
 
 class RegistryStore:
@@ -470,6 +522,8 @@ def _row_to_chunk(row: sqlite3.Row) -> ChunkRecord:
         tool_names=json.loads(row["tool_names_json"] or "[]"),
         redaction_count=int(row["redaction_count"]),
         collected_at=row["collected_at"],
+        context_text=row["context_text"] or "",
+        context_version=row["context_version"],
     )
 
 
@@ -485,6 +539,7 @@ class ProjectCatalog:
         self.con = _connect_sqlite(self.db_path)
         self.con.executescript(PROJECT_CATALOG_SCHEMA_SQL)
         with _write_tx(self.con):
+            _ensure_context_columns(self.con)
             self.set_meta("schema_version", SCHEMA_VERSION, commit=False)
             self.set_meta("project_slug", project_slug, commit=False)
 
@@ -523,16 +578,24 @@ class ProjectCatalog:
         """Replace chunks for a session/artifact and record exact deltas in chunk_changelog."""
         now = _utc_now()
         old_rows = self.con.execute(
-            f"SELECT rowid, chunk_id, content_hash FROM chunks WHERE {owner_col} = ?",
+            f"SELECT rowid, chunk_id, content_hash, context_text, context_version FROM chunks WHERE {owner_col} = ?",
             (owner_uid,),
         ).fetchall()
         old_map = {str(r["chunk_id"]): str(r["content_hash"]) for r in old_rows}
+        old_context = {
+            str(r["chunk_id"]): (str(r["context_text"] or ""), r["context_version"])
+            for r in old_rows
+        }
         new_map = {c.chunk_id: c.content_hash for c in new_chunks}
 
         deleted_ids = [cid for cid in old_map if cid not in new_map]
-        changed_or_added = [c for c in new_chunks if old_map.get(c.chunk_id) != c.content_hash]
+        changed_or_added = [
+            c
+            for c in new_chunks
+            if old_map.get(c.chunk_id) != c.content_hash
+            or old_context.get(c.chunk_id) != (c.context_text, c.context_version)
+        ]
 
-        # Delete FTS5 rows via aligned rowid (O(log N)), falling back to chunk_id for legacy DBs
         for r in old_rows:
             cur = self.con.execute("DELETE FROM chunks_fts WHERE rowid = ?", (int(r["rowid"]),))
             if cur.rowcount == 0:
@@ -556,8 +619,9 @@ class ProjectCatalog:
                     harness, profile, session_id, parent_session_id, is_subagent,
                     agent_role, title, git_branch, model, source_path, artifact_name,
                     turn_start, turn_end, timestamp_start, timestamp_end,
-                    has_thinking, has_tool_calls, tool_names_json, redaction_count, collected_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    has_thinking, has_tool_calls, tool_names_json, redaction_count, collected_at,
+                    context_text, context_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     c.chunk_id,
@@ -595,14 +659,16 @@ class ProjectCatalog:
                     tool_names_json,
                     c.redaction_count,
                     c.collected_at,
+                    c.context_text,
+                    c.context_version,
                 ),
             )
             chunk_rowid = cur.lastrowid
             self.con.execute(
                 """
                 INSERT INTO chunks_fts (
-                    rowid, chunk_id, harness, record_kind, title, artifact_name, git_branch, tool_names, text
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    rowid, chunk_id, harness, record_kind, title, artifact_name, git_branch, tool_names, text, context
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     chunk_rowid,
@@ -614,6 +680,7 @@ class ProjectCatalog:
                     c.git_branch or "",
                     " ".join(c.tool_names),
                     c.text,
+                    c.context_text,
                 ),
             )
 
@@ -755,6 +822,29 @@ class ProjectCatalog:
             )
             return self._replace_owner_chunks("artifact_uid", artifact.artifact_uid, chunks)
 
+    def load_owner_contexts(
+        self, owner_col: str, owner_uid: str
+    ) -> dict[str, tuple[str, str, str | None]]:
+        """Return stored (content_hash, context_text, context_version) per chunk_id.
+
+        The enrichment pass reuses stored contexts for unchanged chunks so
+        repeat syncs do not regenerate context for stable content.
+        """
+        if owner_col not in ("session_uid", "artifact_uid"):
+            raise ValueError(f"Invalid owner column {owner_col!r}")
+        rows = self.con.execute(
+            f"SELECT chunk_id, content_hash, context_text, context_version FROM chunks WHERE {owner_col} = ?",
+            (owner_uid,),
+        ).fetchall()
+        return {
+            str(r["chunk_id"]): (
+                str(r["content_hash"]),
+                str(r["context_text"] or ""),
+                r["context_version"],
+            )
+            for r in rows
+        }
+
     def load_all_sessions(self) -> list[SessionRecord]:
         rows = self.con.execute("SELECT * FROM sessions ORDER BY started_at ASC").fetchall()
         sessions: list[SessionRecord] = []
@@ -889,7 +979,6 @@ class ProjectCatalog:
             chunk_dict: dict[str, Any] | None = None
             if op == "upsert":
                 if r["chunk_id"] is None:
-                    # Superseded upsert whose chunk was removed after this seq
                     continue
                 chunk_dict = _row_to_chunk(r).to_export_dict()
             entries.append(
