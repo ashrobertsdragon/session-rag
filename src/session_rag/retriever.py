@@ -81,6 +81,76 @@ def _temporal_pool_limit(limit: int, candidate_multiplier: int) -> int:
     return max(limit * max(1, candidate_multiplier), _TEMPORAL_POOL_MIN)
 
 
+def _view_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    for column, values in (
+        ("git_branch", filters.branches),
+        ("model", filters.models),
+        ("profile", filters.profiles),
+        ("agent_role", filters.agent_roles),
+    ):
+        if values:
+            ph = ",".join("?" for _ in values)
+            clauses.append(f"{alias}.{column} IN ({ph})")
+            params.extend(values)
+    if filters.roles:
+        ph = ",".join("?" for _ in filters.roles)
+        clauses.append(
+            f"""EXISTS (
+                SELECT 1 FROM turns t
+                WHERE t.session_uid = {alias}.session_uid
+                  AND t.turn_index BETWEEN {alias}.turn_start AND {alias}.turn_end
+                  AND t.role IN ({ph})
+            )"""
+        )
+        params.extend(filters.roles)
+    if filters.tools:
+        ph = ",".join("?" for _ in filters.tools)
+        clauses.append(
+            f"EXISTS (SELECT 1 FROM json_each({alias}.tool_names_json) WHERE value IN ({ph}))"
+        )
+        params.extend(filters.tools)
+    if filters.has_tools is True:
+        clauses.append(f"{alias}.has_tool_calls != 0")
+    elif filters.has_tools is False:
+        clauses.append(f"{alias}.has_tool_calls = 0")
+    if filters.exclude_sessions:
+        ph = ",".join("?" for _ in filters.exclude_sessions)
+        clauses.append(
+            f"""({alias}.session_uid IS NULL OR {alias}.session_uid NOT IN ({ph}))
+            AND ({alias}.session_id IS NULL OR {alias}.session_id NOT IN ({ph}))"""
+        )
+        params.extend(filters.exclude_sessions)
+        params.extend(filters.exclude_sessions)
+    return clauses, params
+
+
+def _chunk_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if filters.harnesses:
+        ph = ",".join("?" for _ in filters.harnesses)
+        clauses.append(f"{alias}.harness IN ({ph})")
+        params.extend(filters.harnesses)
+    if filters.record_kinds:
+        ph = ",".join("?" for _ in filters.record_kinds)
+        clauses.append(f"{alias}.record_kind IN ({ph})")
+        params.extend(filters.record_kinds)
+    if filters.excludes_subagents():
+        clauses.append(f"{alias}.record_kind != 'subagent_transcript'")
+    if filters.since:
+        clauses.append(f"({alias}.timestamp_end >= ? OR {alias}.timestamp_start >= ?)")
+        params.extend([filters.since, filters.since])
+    if filters.until:
+        clauses.append(f"({alias}.timestamp_start <= ? OR {alias}.timestamp_end <= ?)")
+        params.extend([filters.until, filters.until])
+    view_clauses, view_params = _view_filter_clauses(filters, alias)
+    clauses.extend(view_clauses)
+    params.extend(view_params)
+    return clauses, params
+
+
 def _normalize_text(text: str) -> str:
     return " ".join(text.lower().split())
 
@@ -185,6 +255,9 @@ class Fts5Retriever:
         if filters.until:
             clauses.append("(c.timestamp_start <= ? OR c.timestamp_end <= ?)")
             params.extend([filters.until, filters.until])
+        view_clauses, view_params = _view_filter_clauses(filters, "c")
+        clauses.extend(view_clauses)
+        params.extend(view_params)
 
         where_sql = " AND ".join(clauses)
         params.append(limit)
@@ -305,6 +378,9 @@ class Fts5Retriever:
         if filters.until:
             clauses.append("(c.timestamp_start <= ? OR c.timestamp_end <= ?)")
             params.extend([filters.until, filters.until])
+        view_clauses, view_params = _view_filter_clauses(filters, "c")
+        clauses.extend(view_clauses)
+        params.extend(view_params)
 
         where_sql = " AND ".join(clauses)
         params.append(limit)
@@ -438,6 +514,17 @@ class Fts5Retriever:
         if filters.until:
             clauses.append("(s.timestamp_start <= ? OR s.timestamp_end <= ?)")
             params.extend([filters.until, filters.until])
+        if filters.has_view_filters():
+            owner_clauses, owner_params = _view_filter_clauses(filters, "c2")
+            owner_sql = " AND ".join(owner_clauses) if owner_clauses else "1 = 1"
+            clauses.append(
+                f"""EXISTS (
+                    SELECT 1 FROM chunks c2
+                    WHERE (c2.session_uid = s.session_uid OR c2.artifact_uid = s.artifact_uid)
+                      AND ({owner_sql})
+                )"""
+            )
+            params.extend(owner_params)
 
         where_sql = " AND ".join(clauses)
         params.append(limit)
@@ -652,6 +739,14 @@ class HybridRetriever:
                 "since": filters.since,
                 "until": filters.until,
                 "include_subagents": filters.include_subagents,
+                "branches": filters.branches,
+                "models": filters.models,
+                "profiles": filters.profiles,
+                "agent_roles": filters.agent_roles,
+                "roles": filters.roles,
+                "tools": filters.tools,
+                "has_tools": filters.has_tools,
+                "exclude_sessions": filters.exclude_sessions,
             },
         }
         try:
@@ -686,6 +781,7 @@ class HybridRetriever:
         *,
         default_source: str = "external",
         query: str = "",
+        filters: SearchFilters | None = None,
     ) -> dict[str, SearchHit]:
         if not pairs:
             return {}
@@ -701,9 +797,15 @@ class HybridRetriever:
             if not (proj_dir / "catalog.sqlite").is_file():
                 continue
             ph = ",".join("?" for _ in chunk_ids)
+            predicates = [f"chunk_id IN ({ph})"]
+            args: list[Any] = list(chunk_ids)
+            if filters is not None:
+                extra_clauses, extra_params = _chunk_filter_clauses(filters, "chunks")
+                predicates.extend(extra_clauses)
+                args.extend(extra_params)
             with ProjectCatalog(proj_dir, slug) as catalog:
                 rows = catalog.con.execute(
-                    f"SELECT * FROM chunks WHERE chunk_id IN ({ph})", chunk_ids
+                    f"SELECT * FROM chunks WHERE {' AND '.join(predicates)}", args
                 ).fetchall()
             for r in rows:
                 txt = str(r["text"])
@@ -836,7 +938,10 @@ class HybridRetriever:
         if effective_mode == "fts5":
             return self.fts.search(project_slug, query, filters, limit=limit)
 
-        cand_limit = max(limit * max(1, self.cfg.retriever.candidate_multiplier), 16)
+        if filters.needs_filter_pool():
+            cand_limit = _temporal_pool_limit(limit, self.cfg.retriever.candidate_multiplier)
+        else:
+            cand_limit = max(limit * max(1, self.cfg.retriever.candidate_multiplier), 16)
         qdrant_triples = self._query_qdrant(project_slug, query, filters, limit=cand_limit)
         ext_pairs = self._query_external(project_slug, query, filters, limit=cand_limit)
 
@@ -852,13 +957,12 @@ class HybridRetriever:
                     [(slug, cid) for cid, slug, _ in qdrant_triples],
                     default_source="qdrant",
                     query=query,
+                    filters=filters,
                 )
                 results: list[SearchHit] = []
                 for cid, _slug, score in qdrant_triples:
                     hit = hit_map.get(cid)
                     if hit is None:
-                        continue
-                    if filters.excludes_subagents() and hit.record_kind == "subagent_transcript":
                         continue
                     hit.score = score
                     hit.source = "qdrant"
@@ -872,13 +976,12 @@ class HybridRetriever:
                     [(project_slug, cid) for cid, _ in ext_pairs],
                     default_source="external",
                     query=query,
+                    filters=filters,
                 )
                 results = []
                 for cid, score in ext_pairs:
                     hit = hit_map.get(cid)
                     if hit is None:
-                        continue
-                    if filters.excludes_subagents() and hit.record_kind == "subagent_transcript":
                         continue
                     hit.score = score
                     hit.source = "external"
@@ -913,11 +1016,9 @@ class HybridRetriever:
             if cid not in hit_map:
                 missing_pairs.append((project_slug, cid))
         if missing_pairs:
-            loaded = self._load_chunks_by_pairs(missing_pairs, default_source="qdrant", query=query)
-            if filters.excludes_subagents():
-                loaded = {
-                    cid: h for cid, h in loaded.items() if h.record_kind != "subagent_transcript"
-                }
+            loaded = self._load_chunks_by_pairs(
+                missing_pairs, default_source="qdrant", query=query, filters=filters
+            )
             hit_map.update(loaded)
 
         for rank, (cid, _slug, _vec_score) in enumerate(qdrant_triples, start=1):
@@ -996,6 +1097,14 @@ class ProjectReader:
         mode: str | None = None,
         order: str = "relevance",
         level: str = "chunk",
+        branches: list[str] | None = None,
+        models: list[str] | None = None,
+        profiles: list[str] | None = None,
+        agent_roles: list[str] | None = None,
+        roles: list[str] | None = None,
+        tools: list[str] | None = None,
+        has_tools: bool | None = None,
+        exclude_sessions: list[str] | None = None,
     ) -> tuple[dict[str, Any], list[SearchHit] | list[SummaryHit]]:
         resolved = self.resolve_project(project_target)
         filters = SearchFilters(
@@ -1006,6 +1115,14 @@ class ProjectReader:
             order=order,
             include_global=include_global,
             include_subagents=include_subagents,
+            branches=branches,
+            models=models,
+            profiles=profiles,
+            agent_roles=agent_roles,
+            roles=roles,
+            tools=tools,
+            has_tools=has_tools,
+            exclude_sessions=exclude_sessions,
         )
         hits = self.retriever.search(
             resolved["project_slug"], query, filters, limit=limit, mode=mode, level=level
@@ -1017,6 +1134,7 @@ class ProjectReader:
         project_target: str,
         harnesses: list[str] | None = None,
         include_subagents: bool = False,
+        branches: list[str] | None = None,
         include_summaries: bool = False,
         limit: int = 20,
         offset: int = 0,
@@ -1032,6 +1150,10 @@ class ProjectReader:
             ph = ",".join("?" for _ in harnesses)
             clauses.append(f"harness IN ({ph})")
             params.extend(harnesses)
+        if branches:
+            ph = ",".join("?" for _ in branches)
+            clauses.append(f"git_branch IN ({ph})")
+            params.extend(branches)
         if not include_subagents:
             clauses.append("is_subagent = 0")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""

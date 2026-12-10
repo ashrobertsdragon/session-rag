@@ -164,6 +164,53 @@ def create_mcp_server(
                 )
             ),
         ] = None,
+        branches: Annotated[
+            list[str] | None,
+            Field(description="Optional git branch filter (composable view)."),
+        ] = None,
+        models: Annotated[
+            list[str] | None,
+            Field(description="Optional model name filter (composable view)."),
+        ] = None,
+        profiles: Annotated[
+            list[str] | None,
+            Field(description="Optional harness profile filter (composable view)."),
+        ] = None,
+        agent_roles: Annotated[
+            list[str] | None,
+            Field(description="Optional agent role filter (composable view)."),
+        ] = None,
+        roles: Annotated[
+            list[str] | None,
+            Field(
+                description=(
+                    "Optional turn speaker-role filter; a chunk matches when any "
+                    "turn in its range has one of these roles."
+                )
+            ),
+        ] = None,
+        tools: Annotated[
+            list[str] | None,
+            Field(description="Optional tool-name filter (composable view)."),
+        ] = None,
+        has_tools: Annotated[
+            bool | None,
+            Field(
+                description=(
+                    "Optional tool-activity filter: true keeps chunks with tool "
+                    "calls, false keeps discussion-only chunks."
+                )
+            ),
+        ] = None,
+        exclude_sessions: Annotated[
+            list[str] | None,
+            Field(
+                description=(
+                    "Optional session_uid/session_id exclusion list, e.g. to omit "
+                    "the requesting agent's own history."
+                )
+            ),
+        ] = None,
         since: Annotated[
             str | None,
             Field(description="ISO-8601 UTC timestamp lower bound (e.g. '2026-11-01T00:00:00Z')."),
@@ -274,6 +321,14 @@ def create_mcp_server(
             mode=mode,
             order=order,
             level=level,
+            branches=branches,
+            models=models,
+            profiles=profiles,
+            agent_roles=agent_roles,
+            roles=roles,
+            tools=tools,
+            has_tools=has_tools,
+            exclude_sessions=exclude_sessions,
         )
         effective_mode = "full" if include_full_text else presentation
         rendered = [h.to_dict(include_full_text=(effective_mode == "full")) for h in hits]
@@ -309,6 +364,10 @@ def create_mcp_server(
             bool,
             Field(description="Include subagent sessions (default False)."),
         ] = False,
+        branches: Annotated[
+            list[str] | None,
+            Field(description="Optional git branch filter."),
+        ] = None,
         include_summaries: Annotated[
             bool,
             Field(
@@ -337,6 +396,7 @@ def create_mcp_server(
             include_summaries=include_summaries,
             limit=clamped_limit,
             offset=max(0, int(offset)),
+            branches=branches,
         )
         return _envelope(
             {

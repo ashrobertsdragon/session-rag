@@ -249,6 +249,14 @@ class SearchFilters:
     order: str = "relevance"
     include_global: bool = False
     include_subagents: bool = False
+    branches: list[str] | None = None
+    models: list[str] | None = None
+    profiles: list[str] | None = None
+    agent_roles: list[str] | None = None
+    roles: list[str] | None = None
+    tools: list[str] | None = None
+    has_tools: bool | None = None
+    exclude_sessions: list[str] | None = None
 
     def excludes_subagents(self) -> bool:
         """Return True when subagent_transcript chunks should be excluded."""
@@ -259,6 +267,34 @@ class SearchFilters:
     def is_temporal_order(self) -> bool:
         """Return True when results must be ordered chronologically, not by score."""
         return self.order in ("newest", "oldest")
+
+    def has_view_filters(self) -> bool:
+        """Return True when any composable historical-view filter is set."""
+        return bool(
+            self.branches
+            or self.models
+            or self.profiles
+            or self.agent_roles
+            or self.roles
+            or self.tools
+            or self.has_tools is not None
+            or self.exclude_sessions
+        )
+
+    def needs_filter_pool(self) -> bool:
+        """Return True when post-load enforcement may drop candidates.
+
+        Explicit filters (old or view) trigger pool inflation so vector and
+        external paths still fill the requested limit after enforcement. The
+        default subagent exclusion keeps its historical fetch sizes.
+        """
+        return bool(
+            self.harnesses
+            or self.record_kinds
+            or self.since
+            or self.until
+            or self.has_view_filters()
+        )
 
 
 @dataclass(slots=True)

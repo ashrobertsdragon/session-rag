@@ -62,6 +62,9 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--project TARGET` | `.` | Project path or slug. |
 | `--harness LIST` | None | Comma-separated harness filter. |
 | `--record-kind LIST` | None | Comma-separated `record_kind` filter (`transcript`, `subagent_transcript`, `fts_fallback`, `artifact`, `memory`). |
+| `--branch/--model/--profile/--agent-role/--role/--tool LIST` | None | Composable view filters (AND-combined). |
+| `--has-tools` / `--no-tools` | None | Only chunks with / without tool calls. |
+| `--exclude-session LIST` | None | Comma-separated `session_uid`/`session_id` exclusion list. |
 | `--since ISO` | None | Lower bound: chunks overlapping `ISO` from below (`timestamp_end >= ISO` or `timestamp_start >= ISO`). |
 | `--until ISO` | None | Upper bound: chunks overlapping `ISO` from above (`timestamp_start <= ISO` or `timestamp_end <= ISO`). Combine with `--since` for bounded ranges. |
 | `--order` | `relevance` | `relevance` (BM25/RRF), `newest`, or `oldest`. Chronological orders apply order-then-limit over a bounded candidate pool and skip reranking. |
@@ -84,6 +87,7 @@ uv run session-rag timeline [OPTIONS]
 | --- | --- | --- |
 | `--project TARGET` | `.` | Project path or slug. |
 | `--harness LIST` | None | Comma-separated harness filter. |
+| `--branch LIST` | None | Comma-separated git branch filter. |
 | `--include-subagents` | `false` | Include `is_subagent = 1` sessions. |
 | `--limit N` | `20` | Page size. |
 | `--offset N` | `0` | Pagination offset. |
@@ -228,6 +232,7 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `project_path: str | None = None`
   - `harnesses: list[Literal["codex", "antigravity", "muse", "claude"]] | None = None`
   - `record_kinds: list[Literal["transcript", "subagent_transcript", "fts_fallback", "artifact", "memory"]] | None = None`
+  - Composable view filters (AND-combined, enforced against catalog metadata on every backend including external retrievers): `branches`, `models`, `profiles`, `agent_roles`, `roles` *(chunk matches when any turn in its range has the role)*, `tools`, `has_tools: bool | None` *(tool activity vs discussion-only)*, `exclude_sessions` *(session_uid/session_id exclusion, e.g. own history)*. Views are not security boundaries.
   - `since: str | None = None` *(ISO-8601 UTC timestamp lower bound)*
   - `until: str | None = None` *(ISO-8601 UTC timestamp upper bound; combine with `since` for ranges)*
   - `order: Literal["relevance", "newest", "oldest"] = "relevance"` *(chronological orders skip reranking)*
@@ -247,6 +252,7 @@ List chronological sessions across all harnesses (most recent first).
   - `project_path: str | None = None`
   - `harnesses: list[Literal["codex", "antigravity", "muse", "claude"]] | None = None`
   - `include_subagents: bool = False`
+  - `branches: list[str] | None = None`
   - `include_summaries: bool = False` *(default `False` returns `agf_summaries: []` plus `agf_summary_count` to keep payloads compact)*
   - `limit: int = 20` *(clamped to `1..100`)*
   - `offset: int = 0`

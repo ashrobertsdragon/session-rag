@@ -166,6 +166,11 @@ def _cmd_mcp(args: argparse.Namespace, cfg: AppConfig) -> int:
 
 def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
     reader = ProjectReader(cfg)
+    has_tools: bool | None = None
+    if args.has_tools:
+        has_tools = True
+    elif args.no_tools:
+        has_tools = False
     resolved, hits = reader.search_history(
         project_target=args.project,
         query=args.query,
@@ -179,6 +184,14 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         mode=args.mode,
         order=args.order,
         level=args.level,
+        branches=_parse_csv(args.branch),
+        models=_parse_csv(args.model),
+        profiles=_parse_csv(args.profile),
+        agent_roles=_parse_csv(args.agent_role),
+        roles=_parse_csv(args.role),
+        tools=_parse_csv(args.tool),
+        has_tools=has_tools,
+        exclude_sessions=_parse_csv(args.exclude_session),
     )
     if args.format == "json":
         effective_mode = "full" if args.full_text else args.presentation
@@ -239,6 +252,7 @@ def _cmd_timeline(args: argparse.Namespace, cfg: AppConfig) -> int:
         include_summaries=args.include_summaries,
         limit=args.limit,
         offset=args.offset,
+        branches=_parse_csv(args.branch),
     )
     if args.json:
         print(json.dumps({"project": resolved, "sessions": sessions}, indent=2))
@@ -757,6 +771,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_q.add_argument("--harness", default=None, help="Comma-separated harness filter")
     p_q.add_argument("--record-kind", default=None, help="Comma-separated record_kind filter")
+    p_q.add_argument("--branch", default=None, help="Comma-separated git branch filter")
+    p_q.add_argument("--model", default=None, help="Comma-separated model filter")
+    p_q.add_argument("--profile", default=None, help="Comma-separated harness profile filter")
+    p_q.add_argument("--agent-role", default=None, help="Comma-separated agent role filter")
+    p_q.add_argument("--role", default=None, help="Comma-separated turn speaker-role filter")
+    p_q.add_argument("--tool", default=None, help="Comma-separated tool-name filter")
+    p_q.add_argument("--has-tools", action="store_true", help="Only chunks with tool calls")
+    p_q.add_argument("--no-tools", action="store_true", help="Only discussion-only chunks")
+    p_q.add_argument(
+        "--exclude-session",
+        default=None,
+        help="Comma-separated session_uid/session_id exclusion list",
+    )
     p_q.add_argument("--since", default=None, help="ISO timestamp lower bound (inclusive)")
     p_q.add_argument("--until", default=None, help="ISO timestamp upper bound (inclusive)")
     p_q.add_argument(
@@ -804,6 +831,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_tl.add_argument("--project", default=".", help="Project path or slug")
     p_tl.add_argument("--harness", default=None)
+    p_tl.add_argument("--branch", default=None, help="Comma-separated git branch filter")
     p_tl.add_argument("--include-subagents", action="store_true")
     p_tl.add_argument(
         "--include-summaries",
