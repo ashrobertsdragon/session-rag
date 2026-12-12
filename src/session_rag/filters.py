@@ -1,14 +1,48 @@
-"""Project path filtering and sensitive auth-file discovery denylist."""
+"""Project path, source-file, and timestamp filtering helpers."""
 
 from __future__ import annotations
 
 import fnmatch
 import os
+import re
+from collections.abc import Iterable
+from datetime import UTC, datetime, time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from session_rag.config import FilterConfig
 from session_rag.models import ProjectInfo
+
+
+def parse_search_instant(value: str | None, *, end_of_day: bool = False) -> datetime | None:
+    if not value or not (value := value.strip()):
+        return None
+    try:
+        instant = datetime.fromisoformat(value)
+        if end_of_day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            instant = datetime.combine(instant.date(), time.max)
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=UTC)
+        return instant.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
+def normalize_search_bound(value: str | None, *, end_of_day: bool = False) -> str | None:
+    if not value:
+        return None
+    instant = parse_search_instant(value, end_of_day=end_of_day)
+    if instant is None:
+        raise ValueError(f"Invalid search timestamp {value!r}")
+    return instant.isoformat().replace("+00:00", "Z")
+
+
+def timestamp_edge(values: Iterable[str | None], *, latest: bool = False) -> str | None:
+    """Return the earliest or latest valid timestamp in its original representation."""
+    dated = ((instant, value) for value in values if (instant := parse_search_instant(value)))
+    edge = max if latest else min
+    return edge(dated, key=lambda pair: pair[0], default=(None, None))[1]
+
 
 SENSITIVE_EXACT_NAMES = frozenset(
     {
@@ -53,7 +87,7 @@ def normalize_workspace_path(raw: str | None) -> str | None:
         parsed = urlparse(s)
         s = unquote(parsed.path)
     s = os.path.expanduser(s)
-    # Remove redundant slashes/dots without requiring path to exist on disk.
+
     norm = os.path.normpath(s)
     if norm == ".":
         return None

@@ -185,6 +185,66 @@ def test_qdrant_filter_includes_until_range() -> None:
     } in ranges[1]["should"]
 
 
+def test_qdrant_datetime_bounds_normalize_offset_and_end_of_day() -> None:
+    filt = build_qdrant_filter(
+        "demo", SearchFilters(since="2026-11-20T01:00:00+01:00", until="2026-11-20")
+    )
+    lower, upper = [condition["should"] for condition in filt["must"] if "should" in condition]
+    assert all(condition["range"] == {"gte": "2026-11-20T00:00:00Z"} for condition in lower)
+    assert all(condition["range"] == {"lte": "2026-11-20T23:59:59.999999Z"} for condition in upper)
+
+
+@pytest.mark.parametrize("level", ["chunk", "passage"])
+def test_search_compares_legacy_timestamps_by_utc_instant(tmp_path: Path, level: str) -> None:
+    cfg = AppConfig(store_dir=tmp_path / "store")
+    path = Path(_write_span_set(tmp_path))
+    data = json.loads(path.read_text())
+    passages = data["sessions"][0]["passages"]
+    passages[0]["timestamp_end"] = "2026-11-21 01:59:59.999999+02:00"
+    passages.extend(
+        [
+            {
+                "chunk_id": "early-end",
+                "text": "Inspect zephyr logs for stale workers.",
+                "timestamp_start": "2026-11-20T23:00:00Z",
+                "timestamp_end": "2026-11-20T23:30:00Z",
+            },
+            {
+                "chunk_id": "next-utc",
+                "text": "Check zephyr job status.",
+                "timestamp_start": "2026-11-20 20:00:00-05:00",
+            },
+        ]
+    )
+    path.write_text(json.dumps(data))
+    eval_set = load_eval_set(str(path))
+    build_eval_catalog(eval_set, cfg)
+    retriever = HybridRetriever(cfg)
+
+    def search(filters: SearchFilters) -> list[str]:
+        hits = retriever.search(eval_set.project_slug, "zephyr", filters, mode="fts5", level=level)
+        return [hit.chunk_id for hit in hits]
+
+    assert search(SearchFilters(order="newest")) == [
+        "next-utc",
+        "span-wide",
+        "early-end",
+        "span-undated",
+    ]
+    assert search(SearchFilters(order="oldest")) == [
+        "span-wide",
+        "early-end",
+        "next-utc",
+        "span-undated",
+    ]
+    assert search(
+        SearchFilters(since="2026-11-20T01:00:00+01:00", until="2026-11-20", order="newest")
+    ) == ["span-wide", "early-end"]
+    assert search(SearchFilters(since="2026-11-20T23:59:59.999999Z", until="2026-11-20")) == [
+        "span-wide"
+    ]
+
+
 def test_external_payload_includes_until(tmp_path: Path, monkeypatch) -> None:
     import subprocess
 

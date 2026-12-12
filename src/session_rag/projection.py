@@ -9,8 +9,15 @@ and every file carries the stable `session-rag://` URI of its source record.
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
+import os
 import shutil
+import stat
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +25,8 @@ from urllib.parse import quote
 
 from session_rag.config import AppConfig
 from session_rag.models import CONTENT_TRUST_NOTICE
-from session_rag.store import SCHEMA_VERSION, ProjectCatalog
+from session_rag.project_resolver import ProjectResolver
+from session_rag.store import SCHEMA_VERSION, ProjectCatalog, RegistryStore
 from session_rag.uris import (
     artifact_uri,
     chunk_uri,
@@ -28,12 +36,21 @@ from session_rag.uris import (
 )
 
 VALID_SECTIONS = ("sessions", "artifacts", "topics", "entities", "claims")
+_OWNERSHIP_MARKER = ".session-rag-projection"
+_MAX_FILENAME_BASE = 220
 
 
 def safe_filename(value: str, used: set[str]) -> str:
     name = quote(value, safe="")
     if not name or name in {".", ".."}:
         name = "_empty"
+    if len(name) > _MAX_FILENAME_BASE:
+        suffix = "~" + hashlib.sha256(value.encode()).hexdigest()[:16]
+        prefix = name[: _MAX_FILENAME_BASE - len(suffix)]
+        escape = prefix.rfind("%")
+        if escape >= 0 and len(prefix) - escape < 3:
+            prefix = prefix[:escape]
+        name = prefix + suffix
     base = name
     counter = 2
     while name in used:
@@ -187,9 +204,9 @@ def _write_sessions(
             file_count += 1
         turns = _project_session_turns(cat, uid)
         turn_files: list[str] = []
-        for start in range(0, len(turns), turns_per_file):
-            window = turns[start : start + turns_per_file]
-            end = start + len(window) - 1
+        for offset in range(0, len(turns), turns_per_file):
+            window = turns[offset : offset + turns_per_file]
+            start, end = window[0]["turn_index"], window[-1]["turn_index"]
             fname = f"{start:04d}-{end:04d}.md"
             body = "".join(_render_turn(t) for t in window)
             _write_text(
@@ -457,11 +474,78 @@ here changes nothing: re-project after the next sync to refresh.
 - `claims/index.json` — extracted claims with provenance URIs and relations
   (empty unless `[claims]` ran at sync).
 
-Filenames are percent-encoded record ids; each `index.json` maps every
-`path` back to its id and canonical URI. A `~2` suffix breaks encoding
-collisions. Mount this directory as a Stash source folder to browse it
-from any supported harness.
+Filenames use percent-encoded record ids. Long names end in a stable hash,
+and a `~2` suffix breaks collisions. Each `index.json` maps every `path`
+back to its id and canonical URI. Mount this directory as a Stash source
+folder to browse it from any supported harness.
 """
+
+
+def _check_destination(root: Path, slug: str) -> None:
+    if root.is_symlink():
+        raise ValueError(f"Projection destination is a symlink: {root}")
+    if not root.exists():
+        return
+
+    marker = root / _OWNERSHIP_MARKER
+    expected = slug.encode()
+    owned = False
+    if root.is_dir():
+        try:
+            fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            pass
+        else:
+            try:
+                owned = stat.S_ISREG(os.fstat(fd).st_mode) and (
+                    os.read(fd, len(expected) + 1) == expected
+                )
+            finally:
+                os.close(fd)
+    if not owned:
+        raise ValueError(
+            f"Projection destination {root} is not owned by {slug!r}. Use a fresh output directory."
+        )
+
+
+@contextmanager
+def _projection_lock(root: Path) -> Iterator[None]:
+    digest = hashlib.sha256(root.name.encode()).hexdigest()
+    lock_path = root.parent / f".session-rag-projection-{digest}.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"Invalid projection lock file: {lock_path}")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _publish_projection(staged: Path, root: Path, slug: str) -> None:
+    with _projection_lock(root):
+        _check_destination(root, slug)
+        if not root.exists():
+            staged.rename(root)
+            return
+
+        recovery_dir = Path(tempfile.mkdtemp(prefix=".session-rag-previous-", dir=root.parent))
+        previous = recovery_dir / root.name
+        try:
+            root.rename(previous)
+            try:
+                _check_destination(previous, slug)
+                staged.rename(root)
+            except BaseException as publish_error:
+                try:
+                    previous.rename(root)
+                except OSError as recovery_error:
+                    publish_error.add_note(f"Previous projection is at {previous}: {recovery_error}")
+                raise
+        finally:
+            if not previous.exists() and not previous.is_symlink():
+                recovery_dir.rmdir()
+        shutil.rmtree(recovery_dir)
 
 
 def project_filesystem(
@@ -471,39 +555,79 @@ def project_filesystem(
     sections: list[str] | None = None,
     turns_per_file: int = 50,
 ) -> dict[str, Any]:
-    from session_rag.retriever import ProjectReader
-
     wanted = list(sections) if sections else list(VALID_SECTIONS)
     unknown = [s for s in wanted if s not in VALID_SECTIONS]
     if unknown:
         raise ValueError(f"Unknown projection section(s): {', '.join(unknown)}")
     if turns_per_file < 1:
         raise ValueError("turns_per_file must be at least 1")
-    reader = ProjectReader(cfg)
-    resolved = reader.resolve_project(project_target)
-    slug = str(resolved["project_slug"])
+    registered_paths: list[str] = []
+    if cfg.registry_db_path.is_file():
+        with RegistryStore(cfg.store_dir, read_only=True) as registry:
+            resolver = ProjectResolver(cfg.projects, registry.existing_slugs_by_root())
+            project = resolver.resolve_slug_or_path(project_target)
+            if entry := registry.get_project(project.project_slug):
+                registered_paths = [entry["project_root"], *entry["aliases"]]
+    else:
+        project = ProjectResolver(cfg.projects).resolve_slug_or_path(project_target)
+    slug = project.project_slug
+    if not slug or slug in {".", ".."} or any(char in slug for char in "/\\\0"):
+        raise ValueError(f"Unsafe project slug for projection: {slug!r}")
+
     proj_dir = cfg.project_dir(slug)
     catalog_path = proj_dir / "catalog.sqlite"
     if not catalog_path.is_file():
         raise FileNotFoundError(f"No catalog for project {slug!r}")
-    root = Path(out_dir) / slug
-    if root.exists():
-        shutil.rmtree(root)
+
+    out_base = Path(out_dir).expanduser()
+    if out_base.is_symlink():
+        raise ValueError(f"Projection output directory is a symlink: {out_base}")
+    out_base = out_base.resolve()
+    root = out_base / slug
+    protected = [catalog_path]
+    protected.extend(
+        Path(path) for path in (project.project_root, project.worktree, *registered_paths) if path
+    )
+    for path in protected:
+        if path.absolute().is_relative_to(root) or path.resolve().is_relative_to(root):
+            raise ValueError(f"Projection destination {root} contains protected path {path}")
+    out_base.mkdir(parents=True, exist_ok=True)
+    with _projection_lock(root):
+        _check_destination(root, slug)
+    staged = Path(tempfile.mkdtemp(prefix=".session-rag-staging-", dir=out_base))
+    try:
+        summary = _render_projection(proj_dir, slug, staged, root, wanted, turns_per_file)
+        _publish_projection(staged, root, slug)
+    finally:
+        if staged.exists():
+            shutil.rmtree(staged)
+    return summary
+
+
+def _render_projection(
+    proj_dir: Path,
+    slug: str,
+    staged: Path,
+    root: Path,
+    wanted: list[str],
+    turns_per_file: int,
+) -> dict[str, Any]:
     writers = {
-        "sessions": lambda cat: _write_sessions(cat, slug, root, turns_per_file),
-        "artifacts": lambda cat: _write_artifacts(cat, slug, root),
-        "topics": lambda cat: _write_topics(cat, slug, root),
-        "entities": lambda cat: _write_entities(cat, slug, root),
-        "claims": lambda cat: _write_claims(cat, slug, root),
+        "sessions": lambda cat: _write_sessions(cat, slug, staged, turns_per_file),
+        "artifacts": lambda cat: _write_artifacts(cat, slug, staged),
+        "topics": lambda cat: _write_topics(cat, slug, staged),
+        "entities": lambda cat: _write_entities(cat, slug, staged),
+        "claims": lambda cat: _write_claims(cat, slug, staged),
     }
     section_stats: dict[str, Any] = {}
-    with ProjectCatalog(proj_dir, slug) as cat:
+    with ProjectCatalog(proj_dir, slug, read_only=True) as cat:
+        cat.con.execute("BEGIN")
         chunk_count = cat.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         for name in wanted:
             section_stats[name] = writers[name](cat)
     generated_at = datetime.now(UTC).isoformat()
     _write_text(
-        root / "README.md",
+        staged / "README.md",
         _README_TEMPLATE.format(slug=slug, trust=CONTENT_TRUST_NOTICE),
     )
     summary = {
@@ -513,7 +637,8 @@ def project_filesystem(
         "schema_version": SCHEMA_VERSION,
         "chunk_count": int(chunk_count),
         "sections": section_stats,
-        "total_files": sum(s["files"] for s in section_stats.values()) + 2,
+        "total_files": sum(s["files"] for s in section_stats.values()) + 3,
     }
-    _write_json(root / "index.json", summary)
+    _write_json(staged / "index.json", summary)
+    _write_text(staged / _OWNERSHIP_MARKER, slug)
     return summary

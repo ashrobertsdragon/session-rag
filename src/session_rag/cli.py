@@ -19,9 +19,9 @@ from session_rag.eval import build_eval_catalog, load_eval_set, run_eval
 from session_rag.exporters import export_project, serialize_changelog_entries
 from session_rag.hooks import render_integration_snippets, run_ingest_hook
 from session_rag.mcp_server import run_mcp_stdio
-from session_rag.models import SearchFilters, SummaryHit
+from session_rag.models import VALID_SEARCH_LEVELS, SearchFilters, SummaryHit
 from session_rag.pipeline import SyncPipeline
-from session_rag.presentation import present_hits
+from session_rag.presentation import PresentationReport, ResultItem, present_hits
 from session_rag.project_resolver import ProjectResolver
 from session_rag.qdrant_container import qdrant_down, qdrant_logs, qdrant_status, qdrant_up
 from session_rag.retriever import HybridRetriever, ProjectReader
@@ -187,6 +187,66 @@ def _cmd_mcp(args: argparse.Namespace, cfg: AppConfig) -> int:
     return 0
 
 
+def _render_query_markdown(
+    project_slug: str,
+    project_root: str,
+    items: list[ResultItem],
+    report: PresentationReport,
+) -> str:
+    parts = [f"# Project: {project_slug} ({project_root})"]
+    omitted = report.get("omitted_items", 0)
+    if not items and not omitted:
+        parts.append("No matching history chunks found.")
+    for index, item in enumerate(items, 1):
+        if item.get("truncated"):
+            parts.append(f"{index}. <{item['uri']}> (text omitted)")
+            continue
+        label = (
+            item.get("title")
+            or item.get("summary_id")
+            or item.get("artifact_name")
+            or item.get("session_id")
+            or item["chunk_id"]
+        )
+        badge = f"[{item['harness']}/{item['record_kind']}] " if item.get("harness") else ""
+        turns = (
+            f" turns {item['turn_start']}-{item['turn_end']}"
+            if item.get("turn_start") is not None
+            else ""
+        )
+        score = float(str(item["score"]))
+        lines = [
+            f"## {index}. {badge}{label}{turns} "
+            f"(score={score:.4f}, source={item['retrieval_source']})"
+        ]
+        if "summary_id" in item:
+            owner = item["session_uid"] or item["artifact_uid"] or item["summary_id"]
+            details = f"{item['level']}: `{owner}`"
+        else:
+            details = f"session_uid: `{item['session_uid']}` | chunk_id: `{item['chunk_id']}`"
+        lines.append(f"- {details} | time: `{item['timestamp_start']}`")
+        lines.append(f"- [Source]({item['uri']})")
+        body = item.get("text") or item.get("passage_snippet") or item.get("snippet")
+        if body:
+            lines.extend(["", str(body)])
+        children = item.get("child_chunks")
+        if isinstance(children, list) and children:
+            lines.append("")
+            for child in children:
+                if isinstance(child, dict) and child.get("snippet"):
+                    lines.append(f"- Evidence `{child['chunk_id']}`: {child['snippet']}")
+                elif isinstance(child, dict) and child.get("uri"):
+                    lines.append(f"- [Evidence `{child['chunk_id']}`]({child['uri']})")
+        parts.append("\n".join(lines))
+    if omitted:
+        parts.append(
+            f"Omitted {omitted} of {len(items) + omitted} results due to the token budget."
+        )
+    if report.get("over_budget"):
+        parts.append("Response metadata exceeds the token budget.")
+    return "\n\n".join(parts) + "\n"
+
+
 def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
     reader = ProjectReader(cfg)
     has_tools: bool | None = None
@@ -222,53 +282,26 @@ def _cmd_query(args: argparse.Namespace, cfg: AppConfig) -> int:
         exclude_sessions=_parse_csv(args.exclude_session),
         expand_graph=expand_graph,
     )
-    if args.format == "json":
-        effective_mode = "full" if args.full_text else args.presentation
-        budget = args.max_tokens
-        if budget is not None:
-            budget = max(1, min(budget, 100000))
-        rendered = [h.to_dict(include_full_text=(effective_mode == "full")) for h in hits]
-        shown, shown_report = present_hits(rendered, effective_mode, budget, get_token_counter())
-        print(
+    slug, root = resolved["project_slug"], resolved["project_root"]
+
+    def render(items: list[ResultItem], report: PresentationReport) -> str:
+        if args.format == "markdown":
+            return _render_query_markdown(slug, root, items, report)
+        return (
             json.dumps(
-                {
-                    "project_slug": resolved["project_slug"],
-                    "project_root": resolved["project_root"],
-                    "hits": shown,
-                    "presentation": shown_report,
-                },
+                {"project_slug": slug, "project_root": root, "hits": items, "presentation": report},
                 indent=2,
             )
+            + "\n"
         )
-        return 0
 
-    print(f"# Project: {resolved['project_slug']} ({resolved['project_root']})\n")
-    if not hits:
-        print("No matching history chunks found.")
-        return 0
-    for idx, h in enumerate(hits, start=1):
-        if isinstance(h, SummaryHit):
-            print(
-                f"## {idx}. [{h.harness}/{h.record_kind}] {h.title or h.summary_id} "
-                f"(score={h.score:.4f}, source={h.source})"
-            )
-            owner = h.session_uid or h.artifact_uid or h.summary_id
-            print(f"- {h.level}: `{owner}` | time: `{h.timestamp_start}`")
-            print(f"\n{h.text if args.full_text else h.snippet}\n")
-            for child in h.child_chunks:
-                print(f"  - evidence `{child['chunk_id']}`: {child['snippet']}")
-            print()
-            continue
-        label = h.title or h.artifact_name or h.session_id or h.chunk_id
-        turns = f" turns {h.turn_start}-{h.turn_end}" if h.turn_start is not None else ""
-        print(
-            f"## {idx}. [{h.harness}/{h.record_kind}] {label}{turns} "
-            f"(score={h.score:.4f}, source={h.source})"
-        )
-        print(
-            f"- session_uid: `{h.session_uid}` | chunk_id: `{h.chunk_id}` | time: `{h.timestamp_start}`"
-        )
-        print(f"\n{h.text if args.full_text else h.snippet}\n")
+    effective_mode = "full" if args.full_text else args.presentation
+    budget = None if args.max_tokens is None else max(1, min(args.max_tokens, 100000))
+    rendered = [h.to_dict(include_full_text=(effective_mode == "full")) for h in hits]
+    shown, report = present_hits(
+        rendered, effective_mode, budget, get_token_counter(), render=render
+    )
+    print(render(shown, report), end="")
     return 0
 
 
@@ -679,7 +712,7 @@ def _cmd_eval(args: argparse.Namespace, _cfg: AppConfig) -> int:
             hits = retriever.search(
                 eval_set.project_slug, query, filters, limit=limit, mode=mode, level=eval_level
             )
-            return [h.summary_id if eval_level == "session" else h.chunk_id for h in hits]
+            return [h.summary_id if isinstance(h, SummaryHit) else h.chunk_id for h in hits]
 
         report = run_eval(
             retrieve, eval_set, k_values=k_values, limit=args.limit, default_mode=args.mode
@@ -878,13 +911,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--presentation",
         default="snippet",
         choices=["compact", "snippet", "full"],
-        help="Hit presentation for JSON output (default: snippet; --full-text forces full)",
+        help="Hit presentation (default: snippet; --full-text forces full)",
     )
     p_q.add_argument(
         "--max-tokens",
         type=int,
         default=None,
-        help="Response-wide token budget estimate for JSON output; over-budget hits degrade to URI stubs",
+        help="Response-wide token budget estimate; later hits become URI stubs or are omitted",
     )
     p_q.add_argument(
         "--mode",
@@ -895,7 +928,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_q.add_argument(
         "--level",
         default="chunk",
-        choices=["chunk", "session", "passage", "topic"],
+        choices=VALID_SEARCH_LEVELS,
         help="Search evidence chunks, session/artifact summaries, focused passages, or workstream topics",
     )
     p_q.add_argument("--format", default="markdown", choices=["markdown", "json"])
@@ -1021,7 +1054,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument(
         "--level",
         default=None,
-        choices=["chunk", "session", "passage"],
+        choices=VALID_SEARCH_LEVELS,
         help="Search level under test (default: the eval set's declared level)",
     )
     p_eval.add_argument("--json", action="store_true", help="Emit JSON report")

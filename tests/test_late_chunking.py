@@ -9,7 +9,8 @@ import pytest
 
 from session_rag.chunking import get_token_counter
 from session_rag.config import AppConfig, load_config
-from session_rag.embedding_sync import EmbeddingSyncer
+from session_rag.embedding_sync import EmbeddingSyncer, watermark_seq_key
+from session_rag.embeddings.base import prepare_text_for_embedding
 from session_rag.late_chunking import (
     LateChunkItem,
     build_late_window_text,
@@ -42,7 +43,9 @@ class _RecordingEmbedder:
 class _StubVectorStore:
     def __init__(self) -> None:
         self.upserted: list[str] = []
+        self.deleted: list[str] = []
         self.dim: int | None = None
+        self.fail_deletes = False
 
     def ensure_collection(self, dim: int) -> bool:
         self.dim = dim
@@ -58,7 +61,10 @@ class _StubVectorStore:
         return 0
 
     def delete_chunk_ids(self, chunk_ids: list[str]) -> int:
-        return 0
+        if self.fail_deletes:
+            raise RuntimeError("vector delete failed")
+        self.deleted.extend(chunk_ids)
+        return len(chunk_ids)
 
     def close(self) -> None:
         pass
@@ -184,6 +190,11 @@ def test_strategy_changes_fingerprint_but_defaults_are_stable() -> None:
     assert fp_window != fp_default
     base.embeddings.late_context_tokens = 128
     assert base.embeddings.profile_fingerprint() != fp_window
+    fp_larger_window = base.embeddings.profile_fingerprint()
+    base.embeddings.max_input_tokens = 256
+    assert base.embeddings.profile_fingerprint() != fp_larger_window
+    base.embeddings.chunking_strategy = "per_chunk"
+    assert base.embeddings.profile_fingerprint() == fp_default
 
 
 def test_chunking_strategy_config_round_trip_and_validation(tmp_path: Path) -> None:
@@ -222,6 +233,58 @@ def test_backfill_embeds_late_windows(tmp_path: Path) -> None:
     assert by_target["solo chunk atlas notes"] == "solo chunk atlas notes"
 
 
+def test_backfill_reserves_model_input_tokens_for_target(tmp_path: Path) -> None:
+    cfg = _seed(tmp_path)
+    cfg.embeddings.chunking_strategy = "late_window"
+    cfg.embeddings.max_input_tokens = 24
+    cfg.embeddings.late_context_tokens = 100
+    cfg.embeddings.document_prefix = "Embed this document: "
+    target = "target token must remain in the input UNTIL HERE"
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
+        catalog.upsert_session(
+            _session("muse:default:la", "la"),
+            [
+                _chunk("la-c0", "sibling " * 100, 0, "muse:default:la", "la"),
+                _chunk("la-c1", target, 1, "muse:default:la", "la"),
+            ],
+        )
+
+    embedder = _RecordingEmbedder()
+    EmbeddingSyncer(cfg, embedder=embedder, vector_store=_StubVectorStore()).embed_project(SLUG)
+    text = next(text for batch in embedder.calls for text in batch if text.endswith(target))
+    assert text.startswith("Document context:\nsibling")
+    assert get_token_counter().count(cfg.embeddings.document_prefix + text) <= 24
+
+
+@pytest.mark.parametrize("has_siblings", [False, True])
+def test_generated_context_cannot_displace_target_in_provider_input(
+    tmp_path: Path, has_siblings: bool
+) -> None:
+    cfg = _seed(tmp_path)
+    cfg.embeddings.chunking_strategy = "late_window"
+    cfg.embeddings.max_input_tokens = 24
+    cfg.embeddings.document_prefix = "Embed this document: "
+    uid = "muse:default:la"
+    target = _chunk("la-c0", "retain the END OF THE TARGET", 0, uid, "la")
+    target.context_text = "generated context " * 100
+    target.context_version = "fake-v1"
+    chunks = [target]
+    if has_siblings:
+        chunks.append(_chunk("la-c1", "sibling context " * 100, 1, uid, "la"))
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
+        catalog.upsert_session(_session(uid, "la"), chunks)
+
+    embedder = _RecordingEmbedder()
+    EmbeddingSyncer(cfg, embedder=embedder, vector_store=_StubVectorStore()).embed_project(SLUG)
+    text = next(text for batch in embedder.calls for text in batch if text.endswith(target.text))
+    prepared, truncated = prepare_text_for_embedding(
+        text, cfg.embeddings.document_prefix, cfg.embeddings.max_input_tokens
+    )
+    assert not truncated
+    assert prepared.endswith(target.text)
+    assert prepared.startswith(cfg.embeddings.document_prefix + "generated context")
+
+
 def test_per_chunk_strategy_embeds_bare_text(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     embedder = _RecordingEmbedder()
@@ -252,7 +315,64 @@ def test_incremental_path_embeds_late_windows(tmp_path: Path) -> None:
     report = syncer.embed_project(SLUG)
     assert report.mode == "incremental"
     inputs = [text for call in embedder.calls for text in call]
-    assert len(inputs) == 1
-    assert inputs[0].endswith("Target chunk:\natlas followup tasks")
-    assert "quokka widget alpha design" in inputs[0]
-    assert "nebula orbit rollout steps" in inputs[0]
+    assert len(inputs) == 3
+    by_target = {text.split("Target chunk:\n")[-1]: text for text in inputs}
+    new = by_target["atlas followup tasks"]
+    assert "quokka widget alpha design" in new
+    assert "nebula orbit rollout steps" in new
+    assert "atlas followup tasks" in by_target["quokka widget alpha design"]
+    assert "atlas followup tasks" in by_target["nebula orbit rollout steps"]
+
+
+@pytest.mark.parametrize("legacy_delete", [False, True])
+def test_late_window_delete_reembeds_survivors_and_retries_failed_vector_operations(
+    tmp_path: Path, legacy_delete: bool
+) -> None:
+    cfg = _seed(tmp_path)
+    cfg.embeddings.chunking_strategy = "late_window"
+    cfg.embeddings.batch_size = 1
+    embedder = _RecordingEmbedder()
+    store = _StubVectorStore()
+    syncer = EmbeddingSyncer(cfg, embedder=embedder, vector_store=store)
+    prior = syncer.embed_project(SLUG)
+    seq_key = watermark_seq_key(prior.profile_fingerprint)
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
+        catalog.upsert_session(
+            _session("muse:default:la", "la"),
+            [_chunk("la-c0", "quokka widget alpha design", 0, "muse:default:la", "la")],
+        )
+        latest = catalog.latest_changelog_seq()
+        deletes = [entry for entry in catalog.get_changes(prior.new_seq) if entry.op == "delete"]
+        assert [entry.session_uid for entry in deletes] == ["muse:default:la"]
+        if legacy_delete:
+            catalog.con.execute(
+                "UPDATE chunk_changelog SET session_uid = NULL WHERE seq = ?",
+                (deletes[0].seq,),
+            )
+            catalog.con.commit()
+
+    after_delete = ["quokka widget alpha design"]
+    if legacy_delete:
+        after_delete.append("solo chunk atlas notes")
+    dry = syncer.embed_project(SLUG, dry_run=True)
+    assert dry.chunks_upserted == len(after_delete)
+    assert dry.chunks_deleted == 1
+    assert dry.new_seq == latest
+
+    embedder.calls.clear()
+    store.fail_deletes = True
+    with pytest.raises(RuntimeError, match="vector delete failed"):
+        syncer.embed_project(SLUG)
+    assert sorted(text for batch in embedder.calls for text in batch) == sorted(after_delete)
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
+        assert catalog.get_meta(seq_key) == str(prior.new_seq)
+
+    embedder.calls.clear()
+    store.fail_deletes = False
+    report = syncer.embed_project(SLUG)
+    assert sorted(text for batch in embedder.calls for text in batch) == sorted(after_delete)
+    assert report.chunks_upserted == len(after_delete)
+    assert report.chunks_deleted == 1
+    assert store.deleted == ["la-c1"]
+    assert report.new_seq == latest
+    assert syncer.embed_project(SLUG).mode == "noop"

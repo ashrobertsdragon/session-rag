@@ -19,6 +19,8 @@ SPAWNED_SUBAGENT = "spawned_subagent"
 ON_BRANCH = "on_branch"
 PRODUCED_DURING = "produced_during"
 
+type Node = tuple[str, str]
+
 
 def edge_id(
     source_type: str, source_id: str, relation: str, target_type: str, target_id: str
@@ -126,7 +128,7 @@ def neighbors(
     ]
 
 
-def _edge_endpoints(edge: GraphEdge, node: tuple[str, str]) -> tuple[str, str] | None:
+def _edge_endpoints(edge: GraphEdge, node: Node) -> Node | None:
     if (edge.source_type, edge.source_id) == node:
         return (edge.target_type, edge.target_id)
     if (edge.target_type, edge.target_id) == node:
@@ -134,15 +136,27 @@ def _edge_endpoints(edge: GraphEdge, node: tuple[str, str]) -> tuple[str, str] |
     return None
 
 
+def weighted_neighbors(
+    node: Node, edges: list[GraphEdge], weights: Mapping[str, float], limit: int
+) -> list[tuple[Node, float]]:
+    by_node: dict[Node, float] = {}
+    for edge in edges:
+        other = _edge_endpoints(edge, node)
+        weight = weights.get(edge.relation, 0.0)
+        if other is not None and other != node and weight > by_node.get(other, 0.0):
+            by_node[other] = weight
+    return sorted(by_node.items(), key=lambda entry: (-entry[1], entry[0]))[: max(limit, 0)]
+
+
 def traverse(
-    seeds: dict[tuple[str, str], float],
+    seeds: dict[Node, float],
     hops: int,
     neighbors: Callable[[str, str], list[GraphEdge]],
     weights: Mapping[str, float],
     decay: float,
     max_neighbors: int,
     max_nodes: int,
-) -> dict[tuple[str, str], float]:
+) -> dict[Node, float]:
     """Bounded weighted breadth-first traversal from seed nodes.
 
     Each reached node scores the maximum over all paths of
@@ -152,39 +166,22 @@ def traverse(
     """
     if hops < 1 or not seeds:
         return {}
-    scores: dict[tuple[str, str], float] = {}
-    visited = set(seeds)
+    scores: dict[Node, float] = {}
+    admitted = set(seeds)
     frontier = dict(seeds)
-    for _ in range(max(hops, 0)):
-        if not frontier or len(visited) >= max_nodes:
+    for _ in range(hops):
+        if not frontier:
             break
-        nxt: dict[tuple[str, str], float] = {}
-        for node in sorted(frontier):
-            if len(visited) >= max_nodes:
-                break
-            node_score = frontier[node]
-            edges = neighbors(node[0], node[1])
-            edges.sort(
-                key=lambda e: (
-                    -weights.get(e.relation, 0.0),
-                    e.relation,
-                    e.source_type,
-                    e.source_id,
-                    e.target_type,
-                    e.target_id,
-                )
-            )
-            for edge in edges[: max(max_neighbors, 0)]:
-                other = _edge_endpoints(edge, node)
-                if other is None or other in visited:
-                    continue
-                if len(visited) >= max_nodes:
-                    break
-                visited.add(other)
-                value = node_score * weights.get(edge.relation, 0.0) * decay
-                if value > scores.get(other, 0.0):
-                    scores[other] = value
-                if value > nxt.get(other, 0.0):
-                    nxt[other] = value
-        frontier = nxt
+        candidates: dict[Node, float] = {}
+        for node, node_score in frontier.items():
+            for other, weight in weighted_neighbors(node, neighbors(*node), weights, max_neighbors):
+                value = node_score * weight * decay
+                if value > candidates.get(other, 0.0):
+                    candidates[other] = value
+        new_nodes = sorted(candidates.keys() - admitted, key=lambda node: (-candidates[node], node))
+        admitted.update(new_nodes[: max(0, max_nodes - len(admitted))])
+        frontier = {node: score for node, score in candidates.items() if node in admitted}
+        for node, score in frontier.items():
+            if node not in seeds and score > scores.get(node, 0.0):
+                scores[node] = score
     return scores

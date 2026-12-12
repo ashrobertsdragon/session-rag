@@ -7,7 +7,8 @@ import sys
 from typing import Annotated, Any, Literal
 
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, JsonValue
+from pydantic_core import to_json
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -33,6 +34,8 @@ from session_rag.models import (
 from session_rag.pipeline import SyncPipeline
 from session_rag.presentation import (
     VALID_PRESENTATION_MODES,
+    PresentationReport,
+    ResultItem,
     apply_budget,
     hit_stub,
     present_hits,
@@ -85,6 +88,11 @@ def _envelope(data: dict[str, Any]) -> dict[str, Any]:
         "schema_version": 1,
         "data": data,
     }
+
+
+def _serialize_response(payload: dict[str, JsonValue]) -> str:
+    """Match the MCP SDK's tool result text serialization."""
+    return to_json(payload, indent=2).decode()
 
 
 def _validate_choice_list(
@@ -303,8 +311,8 @@ def create_mcp_server(
             Field(
                 description=(
                     "Optional response-wide token budget estimate (clamped to "
-                    "1..100000). Hits beyond the budget degrade to URI stubs; "
-                    "membership never changes."
+                    "1..100000). After the complete ranked prefix, URI stubs are "
+                    "returned when they fit. The report counts omitted hits."
                 )
             ),
         ] = None,
@@ -362,17 +370,27 @@ def create_mcp_server(
         )
         effective_mode = "full" if include_full_text else presentation
         rendered = [h.to_dict(include_full_text=(effective_mode == "full")) for h in hits]
-        shown, shown_report = present_hits(rendered, effective_mode, clamped_budget, _counter)
-        return _envelope(
-            {
-                "project_slug": resolved["project_slug"],
-                "project_root": resolved["project_root"],
-                "query": query,
-                "hit_count": len(shown),
-                "hits": shown,
-                "presentation": shown_report,
-            }
+
+        def payload(shown: list[ResultItem], report: PresentationReport) -> dict[str, JsonValue]:
+            return _envelope(
+                {
+                    "project_slug": resolved["project_slug"],
+                    "project_root": resolved["project_root"],
+                    "query": query,
+                    "hit_count": len(shown),
+                    "hits": shown,
+                    "presentation": report,
+                }
+            )
+
+        shown, shown_report = present_hits(
+            rendered,
+            effective_mode,
+            clamped_budget,
+            _counter,
+            render=lambda items, report: _serialize_response(payload(items, report)),
         )
+        return payload(shown, shown_report)
 
     @server.tool(
         description=(
@@ -476,7 +494,8 @@ def create_mcp_server(
             Field(
                 description=(
                     "Optional response-wide token budget estimate (clamped to "
-                    "1..100000). Turns beyond the budget degrade to URI stubs."
+                    "1..100000). After the complete prefix, URI stubs are "
+                    "returned when they fit. The report counts omitted turns."
                 )
             ),
         ] = None,
@@ -504,23 +523,52 @@ def create_mcp_server(
                 max_chars=clamped_chars,
             )
         if result is None:
-            return _envelope({"found": False, "session_uid": session_uid})
+            missing = {"found": False, "session_uid": session_uid}
+            if clamped_budget is None:
+                return _envelope(missing)
+            _, report = apply_budget(
+                [],
+                clamped_budget,
+                _counter,
+                render=lambda _, report: _serialize_response(
+                    _envelope({**missing, "presentation": report})
+                ),
+            )
+            return _envelope({**missing, "presentation": report})
         if clamped_budget is None:
             return _envelope({"found": True, **result})
         slug = result["project_slug"]
         uid = result["session"]["session_uid"]
 
-        def _turn_stub(item: dict[str, Any], cost: int) -> dict[str, Any]:
+        def _turn_stub(item: ResultItem, cost: int) -> ResultItem:
             stub = hit_stub(item, cost)
-            stub["uri"] = session_turns_uri(slug, uid, item["turn_index"], item["turn_index"])
+            index = item["turn_index"]
+            assert isinstance(index, int)
+            stub["uri"] = session_turns_uri(slug, uid, index, index)
             return stub
 
+        def payload(shown: list[ResultItem], report: PresentationReport) -> dict[str, JsonValue]:
+            return _envelope(
+                {
+                    "found": True,
+                    **result,
+                    "turns": shown,
+                    "returned_turns": len(shown),
+                    "truncated": bool(
+                        result["truncated"] or report["returned_stub"] or report["omitted_items"]
+                    ),
+                    "presentation": report,
+                }
+            )
+
         shown_turns, budget_report = apply_budget(
-            result["turns"], clamped_budget, _counter, _turn_stub
+            result["turns"],
+            clamped_budget,
+            _counter,
+            _turn_stub,
+            render=lambda items, report: _serialize_response(payload(items, report)),
         )
-        return _envelope(
-            {"found": True, **result, "turns": shown_turns, "presentation": budget_report}
-        )
+        return payload(shown_turns, budget_report)
 
     @server.tool(
         description=(

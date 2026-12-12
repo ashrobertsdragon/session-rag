@@ -21,7 +21,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
@@ -29,6 +29,7 @@ from typing import Any
 
 from session_rag.chunking import get_token_counter
 from session_rag.config import AppConfig
+from session_rag.filters import timestamp_edge
 from session_rag.models import (
     ArtifactRecord,
     ChunkRecord,
@@ -62,21 +63,21 @@ class EvalQuery:
     def from_dict(cls, data: dict[str, Any]) -> EvalQuery:
         raw_rel = data.get("relevant", {})
         if not isinstance(raw_rel, dict):
-            raise ValueError("eval query 'relevant' must be a {chunk_id: grade} mapping")
+            raise ValueError("eval query 'relevant' must be a {result_id: grade} mapping")
         relevant = {str(cid): int(grade) for cid, grade in raw_rel.items()}
         if any(g < 0 for g in relevant.values()):
             raise ValueError("relevance grades must be non-negative")
         filt = None
         raw_filters = data.get("filters")
+        if raw_filters is not None and not isinstance(raw_filters, dict):
+            raise ValueError("eval query 'filters' must be a mapping")
         if raw_filters:
             filt = SearchFilters(
-                harnesses=raw_filters.get("harnesses"),
-                record_kinds=raw_filters.get("record_kinds"),
-                since=raw_filters.get("since"),
-                until=raw_filters.get("until"),
-                order=str(raw_filters.get("order", "relevance")),
-                include_global=bool(raw_filters.get("include_global", False)),
-                include_subagents=bool(raw_filters.get("include_subagents", False)),
+                **{
+                    f.name: raw_filters[f.name]
+                    for f in fields(SearchFilters)
+                    if f.name in raw_filters
+                }
             )
         return cls(
             query_id=str(data["query_id"]),
@@ -130,27 +131,21 @@ def load_eval_set(name_or_path: str) -> EvalSet:
 def _passage_chunk(
     passage: dict[str, Any],
     *,
-    slug: str,
-    session_uid: str | None,
-    artifact_uid: str | None,
-    record_kind: str,
-    harness: str,
-    profile: str,
-    session_id: str | None,
-    title: str | None,
-    artifact_name: str | None,
+    owner: SessionRecord | ArtifactRecord,
     chunk_index: int,
     total_chunks: int,
 ) -> ChunkRecord:
     text = str(passage["text"])
     counter = get_token_counter()
+    session = owner if isinstance(owner, SessionRecord) else None
+    artifact = owner if isinstance(owner, ArtifactRecord) else None
     return ChunkRecord(
         chunk_id=str(passage["chunk_id"]),
-        session_uid=session_uid,
-        artifact_uid=artifact_uid,
-        project_slug=slug,
+        session_uid=session.session_uid if session else None,
+        artifact_uid=artifact.artifact_uid if artifact else None,
+        project_slug=owner.project_slug,
         project_root="",
-        project_name=slug,
+        project_name=owner.project_slug,
         raw_workspace_path=None,
         worktree=None,
         text=text,
@@ -159,18 +154,18 @@ def _passage_chunk(
         char_count=len(text),
         chunk_index=chunk_index,
         total_chunks=total_chunks,
-        record_kind=record_kind,
-        harness=harness,
-        profile=profile,
-        session_id=session_id,
-        parent_session_id=None,
-        is_subagent=False,
-        agent_role=None,
-        title=title,
-        git_branch=passage.get("git_branch"),
-        model=passage.get("model"),
-        source_path="eval://frozen-corpus",
-        artifact_name=artifact_name,
+        record_kind=owner.record_kind,
+        harness=owner.harness,
+        profile=owner.profile,
+        session_id=owner.session_id,
+        parent_session_id=session.parent_session_id if session else None,
+        is_subagent=session.is_subagent if session else False,
+        agent_role=session.agent_role if session else None,
+        title=owner.title,
+        git_branch=passage.get("git_branch", session.git_branch if session else None),
+        model=passage.get("model", session.model if session else None),
+        source_path=owner.source_path,
+        artifact_name=artifact.artifact_name if artifact else None,
         turn_start=int(passage.get("turn_start", 0)),
         turn_end=int(passage.get("turn_end", 0)),
         timestamp_start=passage.get("timestamp_start"),
@@ -237,18 +232,21 @@ def build_eval_catalog(eval_set: EvalSet, cfg: AppConfig, *, include_context: bo
                 title=owner.get("title"),
                 git_branch=owner.get("git_branch"),
                 model=owner.get("model"),
+                parent_session_id=owner.get("parent_session_id"),
+                is_subagent=bool(
+                    owner.get("is_subagent", owner.get("record_kind") == "subagent_transcript")
+                ),
+                agent_role=owner.get("agent_role"),
             )
             passages = list(owner.get("passages", []))
-            starts = sorted(p.get("timestamp_start") for p in passages if p.get("timestamp_start"))
-            ends = sorted(p.get("timestamp_end") for p in passages if p.get("timestamp_end"))
-            if starts:
-                session.started_at = starts[0]
-            if ends:
-                session.ended_at = ends[-1]
+            session.started_at = timestamp_edge(p.get("timestamp_start") for p in passages)
+            session.ended_at = timestamp_edge(
+                (p.get("timestamp_end") for p in passages), latest=True
+            )
             session.turns = [
                 TurnRecord(
                     turn_index=idx,
-                    role="user" if idx % 2 == 0 else "assistant",
+                    role=str(p.get("role", "user" if idx % 2 == 0 else "assistant")),
                     timestamp=p.get("timestamp_start"),
                     text=str(p.get("text", "")),
                     tool_calls=[
@@ -260,21 +258,13 @@ def build_eval_catalog(eval_set: EvalSet, cfg: AppConfig, *, include_context: bo
             chunks = [
                 _passage_chunk(
                     p,
-                    slug=eval_set.project_slug,
-                    session_uid=session.session_uid,
-                    artifact_uid=None,
-                    record_kind=session.record_kind,
-                    harness=session.harness,
-                    profile=session.profile,
-                    session_id=session.session_id,
-                    title=session.title,
-                    artifact_name=None,
+                    owner=session,
                     chunk_index=idx,
                     total_chunks=len(passages),
                 )
                 for idx, p in enumerate(passages)
             ]
-            catalog.upsert_session(session, chunks)
+            catalog.upsert_session(session, chunks, passage_tokens=cfg.chunking.passage_tokens)
         for owner in eval_set.artifacts:
             artifact = ArtifactRecord(
                 artifact_uid=str(owner["artifact_uid"]),
@@ -284,6 +274,7 @@ def build_eval_catalog(eval_set: EvalSet, cfg: AppConfig, *, include_context: bo
                 source_path="eval://frozen-corpus",
                 artifact_name=str(owner.get("artifact_name", "artifact.md")),
                 project_slug=eval_set.project_slug,
+                session_id=owner.get("session_id"),
                 title=owner.get("title"),
                 updated_at=owner.get("updated_at"),
                 content="\n".join(str(p.get("text", "")) for p in owner.get("passages", [])),
@@ -292,21 +283,14 @@ def build_eval_catalog(eval_set: EvalSet, cfg: AppConfig, *, include_context: bo
             chunks = [
                 _passage_chunk(
                     p,
-                    slug=eval_set.project_slug,
-                    session_uid=None,
-                    artifact_uid=artifact.artifact_uid,
-                    record_kind=artifact.record_kind,
-                    harness=artifact.harness,
-                    profile=artifact.profile,
-                    session_id=None,
-                    title=artifact.title,
-                    artifact_name=artifact.artifact_name,
+                    owner=artifact,
                     chunk_index=idx,
                     total_chunks=len(passages),
                 )
                 for idx, p in enumerate(passages)
             ]
-            catalog.upsert_artifact(artifact, chunks)
+            catalog.upsert_artifact(artifact, chunks, passage_tokens=cfg.chunking.passage_tokens)
+        catalog.rebuild_topics()
     return proj_dir
 
 

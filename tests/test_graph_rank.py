@@ -105,6 +105,20 @@ def test_rank_reached_excludes_seeds() -> None:
     assert ("session", "y") in ranked
 
 
+def test_disabled_edge_does_not_use_pagerank_node_budget() -> None:
+    early, late = ("session", "a"), ("session", "z")
+    disabled, reached = ("artifact", "disabled"), ("artifact", "reached")
+    neighbors = _neighbors_factory(
+        [
+            make_edge(*early, "off", *disabled),
+            make_edge(*late, "active", *reached),
+        ]
+    )
+    adjacency = collect_subgraph({early: 1, late: 1}, 1, neighbors, {"active": 1}, 5, 3)
+    assert set(adjacency) == {early, late, reached}
+    assert adjacency[late] == {reached: 1.0}
+
+
 def _chunk(chunk_id: str, text: str, uid: str, sid: str, branch: str) -> ChunkRecord:
     return ChunkRecord(
         chunk_id=chunk_id,

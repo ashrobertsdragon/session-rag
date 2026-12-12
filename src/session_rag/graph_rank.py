@@ -11,22 +11,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
+from session_rag.graph import Node, weighted_neighbors
 from session_rag.models import GraphEdge
-
-Node = tuple[str, str]
 
 PPR_MAX_ITER = 50
 PPR_TOL = 1e-6
-
-
-def _other_end(edge: GraphEdge, node: Node) -> Node | None:
-    source = (edge.source_type, edge.source_id)
-    target = (edge.target_type, edge.target_id)
-    if source == node:
-        return target
-    if target == node:
-        return source
-    return None
 
 
 def collect_subgraph(
@@ -42,44 +31,24 @@ def collect_subgraph(
         return adjacency
     visited = set(seeds)
     frontier = set(seeds)
-    for _ in range(max(hops, 0)):
-        if not frontier or len(visited) >= max_nodes:
+    for _ in range(hops):
+        if not frontier:
             break
-        nxt: set[Node] = set()
+        candidates: dict[Node, float] = {}
+        edges: list[tuple[Node, Node, float]] = []
         for node in sorted(frontier):
-            if len(visited) >= max_nodes:
-                break
-            edges = neighbors(node[0], node[1])
-            edges.sort(
-                key=lambda e: (
-                    -weights.get(e.relation, 0.0),
-                    e.relation,
-                    e.source_type,
-                    e.source_id,
-                    e.target_type,
-                    e.target_id,
-                )
-            )
-            for edge in edges[: max(max_neighbors, 0)]:
-                other = _other_end(edge, node)
-                if other is None:
-                    continue
-                weight = weights.get(edge.relation, 0.0)
+            for other, weight in weighted_neighbors(node, neighbors(*node), weights, max_neighbors):
+                edges.append((node, other, weight))
                 if other not in visited:
-                    if len(visited) >= max_nodes:
-                        break
-                    visited.add(other)
-                    adjacency.setdefault(other, {})
-                    nxt.add(other)
-                if weight <= 0:
-                    continue
-                current = adjacency.setdefault(node, {})
-                if weight > current.get(other, 0.0):
-                    current[other] = weight
-                    adjacency.setdefault(other, {})[node] = max(
-                        weight, adjacency.setdefault(other, {}).get(node, 0.0)
-                    )
-        frontier = nxt
+                    candidates[other] = max(candidates.get(other, 0.0), weight)
+        admitted = sorted(candidates, key=lambda node: (-candidates[node], node))
+        frontier = set(admitted[: max(0, max_nodes - len(visited))])
+        for node in frontier:
+            adjacency[node] = {}
+        visited.update(frontier)
+        for node, other, weight in edges:
+            if other in visited and weight > adjacency[node].get(other, 0.0):
+                adjacency[node][other] = adjacency[other][node] = weight
     return adjacency
 
 

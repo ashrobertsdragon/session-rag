@@ -26,7 +26,7 @@ from session_rag.models import (
 )
 from session_rag.pipeline import SyncPipeline
 from session_rag.retriever import HybridRetriever
-from session_rag.store import ProjectCatalog
+from session_rag.store import SCHEMA_VERSION, ProjectCatalog
 
 
 def _session(**overrides) -> SessionRecord:
@@ -149,13 +149,14 @@ def test_legacy_db_without_summary_tables_recovers(tmp_path: Path) -> None:
     import sqlite3
 
     raw = sqlite3.connect(str(proj_dir / "catalog.sqlite"))
+    raw.execute("UPDATE catalog_meta SET value = '2' WHERE key = 'schema_version'")
     raw.execute("DROP TABLE summaries_fts")
     raw.execute("DROP TABLE summaries")
     raw.commit()
     raw.close()
 
     with ProjectCatalog(proj_dir, slug) as catalog:
-        assert catalog.get_meta("schema_version") == "8"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION
         count = catalog.con.execute("SELECT COUNT(*) FROM summaries").fetchone()
         assert int(count[0]) == 0
     assert (

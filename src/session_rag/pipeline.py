@@ -7,6 +7,7 @@ import logging
 import shlex
 import subprocess
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from session_rag.chunking import chunk_artifact, chunk_session, get_token_counte
 from session_rag.claims import ClaimExtractor, chunk_speaker_role
 from session_rag.config import AppConfig
 from session_rag.embedding_sync import EmbeddingSyncer
-from session_rag.enrichment import ContextEnricher, OpenAIChatClient
+from session_rag.enrichment import ChatClient, ContextEnricher, EnrichmentError, OpenAIChatClient
 from session_rag.entities import EntityExtractor
 from session_rag.exporters import export_project
 from session_rag.filters import is_sensitive_filename, project_allowed
@@ -26,7 +27,6 @@ from session_rag.models import (
     ChunkRecord,
     ProjectInfo,
     SessionRecord,
-    TurnRecord,
 )
 from session_rag.parsers import sha256_file, stat_source
 from session_rag.parsers.antigravity import (
@@ -57,7 +57,7 @@ from session_rag.parsers.muse import (
 )
 from session_rag.project_resolver import ProjectResolver
 from session_rag.redaction import Redactor
-from session_rag.store import ProjectCatalog, RegistryStore, project_lock
+from session_rag.store import SCHEMA_VERSION, ProjectCatalog, RegistryStore, project_lock
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +115,31 @@ class SyncReport:
             "warnings": list(self.warnings),
             "exports": self.exports,
         }
+
+
+class _SyncChatClients:
+    def __init__(self, cfg: AppConfig, stack: ExitStack) -> None:
+        self.cfg = cfg
+        self.stack = stack
+        self.clients: dict[str, ChatClient] = {}
+        self.failures: dict[str, str] = {}
+
+    def get(self, layer: str) -> ChatClient:
+        if layer in self.failures:
+            raise EnrichmentError(self.failures[layer])
+        if layer in self.clients:
+            return self.clients[layer]
+        try:
+            if layer == "enrichment":
+                client = OpenAIChatClient(self.cfg.enrichment)
+            else:
+                cfg = self.cfg.claims if layer == "claims" else self.cfg.entities
+                client = OpenAIChatClient(cfg, max_tokens=cfg.max_tokens, label=layer)
+            self.clients[layer] = self.stack.enter_context(client)
+        except EnrichmentError as exc:
+            self.failures[layer] = str(exc)
+            raise
+        return self.clients[layer]
 
 
 class SyncPipeline:
@@ -260,68 +285,80 @@ class SyncPipeline:
         title: str | None,
         chunks: list[ChunkRecord],
         report: SyncReport,
-    ) -> None:
+        clients: _SyncChatClients | None = None,
+    ) -> int:
         """Fill contextual keys for fresh chunks (sync path only; hooks stay fast)."""
         if not self.cfg.enrichment.enabled or not chunks:
-            return
+            return 0
+        stored = catalog.load_owner_contexts(owner_col, owner_uid)
+        version = self.cfg.enrichment.context_version()
+        if all(
+            (previous := stored.get(chunk.chunk_id)) is not None
+            and previous[0] == chunk.content_hash
+            and previous[1].strip()
+            and previous[2] == version
+            for chunk in chunks
+        ):
+            for chunk in chunks:
+                _, chunk.context_text, chunk.context_version = stored[chunk.chunk_id]
+            return 0
         try:
-            with OpenAIChatClient(self.cfg.enrichment) as client:
+            with ExitStack() as stack:
+                client = (clients or _SyncChatClients(self.cfg, stack)).get("enrichment")
                 enricher = ContextEnricher(self.cfg.enrichment, client)
-                stored = catalog.load_owner_contexts(owner_col, owner_uid)
                 enriched, failed = enricher.enrich_owner_chunks(chunks, title=title, stored=stored)
         except Exception as exc:
             report.warnings.append(f"contextual enrichment failed for {owner_uid}: {exc}")
-            return
+            return 0
         report.chunks_enriched += enriched
         if failed:
             report.warnings.append(
-                f"{failed} chunk(s) for {owner_uid} left unenriched (generation errors)"
+                f"Context generation failed for {failed} chunk(s) in {owner_uid}"
             )
+        return enriched
 
     def _maybe_extract_owner_claims(
         self,
         catalog: ProjectCatalog,
         owner_col: str,
         owner_uid: str,
-        turns: list[TurnRecord],
+        turn_roles: dict[int, str],
         title: str | None,
         chunks: list[ChunkRecord],
         report: SyncReport,
+        clients: _SyncChatClients | None = None,
     ) -> None:
         """Extract historical claims for fresh chunks (sync path only; hooks stay fast)."""
         if not self.cfg.claims.enabled or not chunks:
             return
+        stored = catalog.load_claim_states(owner_col, owner_uid)
+        version = self.cfg.claims.extractor_version()
+        hashes = {c.chunk_id: c.content_hash for c in chunks}
+        if all(stored.get(chunk_id) == (digest, version) for chunk_id, digest in hashes.items()):
+            return
         try:
-            with OpenAIChatClient(
-                self.cfg.claims,
-                max_tokens=self.cfg.claims.max_tokens,
-                label="claims",
-            ) as client:
+            with ExitStack() as stack:
+                client = (clients or _SyncChatClients(self.cfg, stack)).get("claims")
                 extractor = ClaimExtractor(self.cfg.claims, client)
-                stored = catalog.load_claim_states(owner_col, owner_uid)
-                turn_roles = {t.turn_index: t.role for t in turns}
                 speakers = {
                     chunk.chunk_id: chunk_speaker_role(chunk, turn_roles) for chunk in chunks
                 }
-                claims, relations, extracted_ids, extracted, failed = (
-                    extractor.extract_owner_claims(
-                        chunks,
-                        title=title,
-                        speakers=speakers,
-                        stored=stored,
-                        collected_at=_utc_now(),
-                    )
+                claims, relations, extracted_ids, _, failed = extractor.extract_owner_claims(
+                    chunks,
+                    title=title,
+                    speakers=speakers,
+                    stored=stored,
+                    collected_at=_utc_now(),
                 )
-                catalog.delete_chunk_claims(extracted_ids)
-                catalog.insert_claims(claims, relations)
+                catalog.replace_chunk_claims(
+                    {cid: hashes[cid] for cid in extracted_ids}, version, claims, relations
+                )
         except Exception as exc:
             report.warnings.append(f"claim extraction failed for {owner_uid}: {exc}")
             return
         report.claims_extracted += len(claims)
         if failed:
-            report.warnings.append(
-                f"{failed} chunk(s) for {owner_uid} left without claims (generation errors)"
-            )
+            report.warnings.append(f"Claim generation failed for {failed} chunk(s) in {owner_uid}")
 
     def _maybe_extract_owner_entities(
         self,
@@ -331,18 +368,20 @@ class SyncPipeline:
         title: str | None,
         chunks: list[ChunkRecord],
         report: SyncReport,
+        clients: _SyncChatClients | None = None,
     ) -> None:
         """Extract technical entities for fresh chunks (sync path only; hooks stay fast)."""
         if not self.cfg.entities.enabled or not chunks:
             return
+        stored = catalog.load_entity_states(owner_col, owner_uid)
+        version = self.cfg.entities.extractor_version()
+        hashes = {c.chunk_id: c.content_hash for c in chunks}
+        if all(stored.get(chunk_id) == (digest, version) for chunk_id, digest in hashes.items()):
+            return
         try:
-            with OpenAIChatClient(
-                self.cfg.entities,
-                max_tokens=self.cfg.entities.max_tokens,
-                label="entities",
-            ) as client:
+            with ExitStack() as stack:
+                client = (clients or _SyncChatClients(self.cfg, stack)).get("entities")
                 extractor = EntityExtractor(self.cfg.entities, client)
-                stored = catalog.load_entity_states(owner_col, owner_uid)
                 entities, mentions, relations, extracted_ids, _, failed = (
                     extractor.extract_owner_entities(
                         chunks,
@@ -351,15 +390,65 @@ class SyncPipeline:
                         collected_at=_utc_now(),
                     )
                 )
-                catalog.delete_chunk_entities(extracted_ids)
-                catalog.insert_entities(entities, mentions, relations)
+                catalog.replace_chunk_entities(
+                    {cid: hashes[cid] for cid in extracted_ids},
+                    version,
+                    entities,
+                    mentions,
+                    relations,
+                )
         except Exception as exc:
             report.warnings.append(f"entity extraction failed for {owner_uid}: {exc}")
             return
         report.entities_extracted += len(mentions)
         if failed:
-            report.warnings.append(
-                f"{failed} chunk(s) for {owner_uid} left without entities (generation errors)"
+            report.warnings.append(f"Entity generation failed for {failed} chunk(s) in {owner_uid}")
+
+    def _enrichment_versions(self) -> dict[str, str]:
+        versions: dict[str, str] = {}
+        if self.cfg.enrichment.enabled:
+            versions["enrichment"] = self.cfg.enrichment.context_version()
+        if self.cfg.claims.enabled:
+            versions["claims"] = self.cfg.claims.extractor_version()
+        if self.cfg.entities.enabled:
+            versions["entities"] = self.cfg.entities.extractor_version()
+        return versions
+
+    def _enrich_catalog(
+        self,
+        catalog: ProjectCatalog,
+        owners: list[tuple[str | None, str | None]],
+        clients: _SyncChatClients,
+        report: SyncReport,
+    ) -> None:
+        for session_uid, artifact_uid in owners:
+            owner_uid = session_uid or artifact_uid
+            if not owner_uid:
+                continue
+            chunks = catalog.owner_chunks(session_uid, artifact_uid)
+            if not chunks:
+                continue
+            first = chunks[0]
+            project = ProjectInfo(
+                first.project_slug, first.project_root, first.project_name, first.raw_workspace_path
+            )
+            if not project_allowed(project, self.cfg.filters):
+                continue
+            owner_col = "session_uid" if session_uid else "artifact_uid"
+            if self._maybe_enrich_owner_chunks(
+                catalog, owner_col, owner_uid, first.title, chunks, report, clients
+            ):
+                catalog.update_chunk_contexts(chunks)
+            turn_roles = (
+                catalog.session_turn_roles(session_uid)
+                if self.cfg.claims.enabled and session_uid
+                else {}
+            )
+            self._maybe_extract_owner_claims(
+                catalog, owner_col, owner_uid, turn_roles, first.title, chunks, report, clients
+            )
+            self._maybe_extract_owner_entities(
+                catalog, owner_col, owner_uid, first.title, chunks, report, clients
             )
 
     def sync(
@@ -371,6 +460,8 @@ class SyncPipeline:
         rechunk: bool = False,
         export_formats: tuple[str, ...] = ("jsonl", "parquet"),
         embed: bool | None = None,
+        *,
+        use_llm: bool = True,
     ) -> SyncReport:
         """Run incremental sync across all projects or scoped to a single target project."""
         report = SyncReport()
@@ -382,7 +473,9 @@ class SyncPipeline:
         run_agf = self.cfg.agf.enabled if use_agf is None else use_agf
         chunk_fp = self.cfg.chunker_fingerprint()
 
-        with RegistryStore(self.cfg.store_dir) as registry:
+        versions = self._enrichment_versions() if use_llm else {}
+        with ExitStack() as stack, RegistryStore(self.cfg.store_dir) as registry:
+            clients = _SyncChatClients(self.cfg, stack)
             resolver = self._build_resolver(registry)
             target_slug: str | None = None
             if target_project:
@@ -505,12 +598,25 @@ class SyncPipeline:
                 )
 
             touched_slugs = set(pending_sessions.keys()) | set(pending_artifacts.keys())
-            if rechunk:
-                if target_slug:
-                    touched_slugs.add(target_slug)
-                else:
-                    for p in registry.list_projects():
-                        touched_slugs.add(p["project_slug"])
+            candidates = (
+                (target_slug,)
+                if target_slug
+                else (project["project_slug"] for project in registry.list_projects())
+            )
+            for slug in candidates:
+                if slug in touched_slugs:
+                    continue
+                project_dir = self.cfg.project_dir(slug)
+                if rechunk:
+                    touched_slugs.add(slug)
+                elif (project_dir / "catalog.sqlite").is_file():
+                    with ProjectCatalog(project_dir, slug, read_only=True) as catalog:
+                        if (
+                            catalog.get_meta("schema_version") != SCHEMA_VERSION
+                            or catalog.get_meta("chunker_fingerprint") not in (None, chunk_fp)
+                            or catalog.owners_needing_enrichment(versions, enabled_harnesses)
+                        ):
+                            touched_slugs.add(slug)
 
             for slug in sorted(touched_slugs):
                 proj_dir = self.cfg.project_dir(slug)
@@ -525,8 +631,8 @@ class SyncPipeline:
                     registry.upsert_project(pinfo)
                     sample_proj = sample_proj or pinfo
 
-                proj_changed = 0
                 with project_lock(proj_dir), ProjectCatalog(proj_dir, slug) as catalog:
+                    previous_seq = catalog.latest_changelog_seq()
                     prev_fp = catalog.get_meta("chunker_fingerprint")
                     need_rechunk = rechunk or (prev_fp is not None and prev_fp != chunk_fp)
                     now = _utc_now()
@@ -539,36 +645,11 @@ class SyncPipeline:
                             collected_at=now,
                             counter=self.counter,
                         )
-                        self._maybe_enrich_owner_chunks(
-                            catalog,
-                            "session_uid",
-                            sess.session_uid,
-                            sess.title,
-                            chunks,
-                            report,
-                        )
-                        proj_changed += catalog.upsert_session(
+                        catalog.upsert_session(
                             sess,
                             chunks,
                             passage_tokens=self.cfg.chunking.passage_tokens,
                             counter=self.counter,
-                        )
-                        self._maybe_extract_owner_claims(
-                            catalog,
-                            "session_uid",
-                            sess.session_uid,
-                            sess.turns,
-                            sess.title,
-                            chunks,
-                            report,
-                        )
-                        self._maybe_extract_owner_entities(
-                            catalog,
-                            "session_uid",
-                            sess.session_uid,
-                            sess.title,
-                            chunks,
-                            report,
                         )
                         report.sessions_upserted += 1
                         registry.upsert_source_state(
@@ -590,36 +671,11 @@ class SyncPipeline:
                             collected_at=now,
                             counter=self.counter,
                         )
-                        self._maybe_enrich_owner_chunks(
-                            catalog,
-                            "artifact_uid",
-                            art.artifact_uid,
-                            art.title,
-                            chunks,
-                            report,
-                        )
-                        proj_changed += catalog.upsert_artifact(
+                        catalog.upsert_artifact(
                             art,
                             chunks,
                             passage_tokens=self.cfg.chunking.passage_tokens,
                             counter=self.counter,
-                        )
-                        self._maybe_extract_owner_claims(
-                            catalog,
-                            "artifact_uid",
-                            art.artifact_uid,
-                            [],
-                            art.title,
-                            chunks,
-                            report,
-                        )
-                        self._maybe_extract_owner_entities(
-                            catalog,
-                            "artifact_uid",
-                            art.artifact_uid,
-                            art.title,
-                            chunks,
-                            report,
                         )
                         report.artifacts_upserted += 1
                         registry.upsert_source_state(
@@ -647,36 +703,11 @@ class SyncPipeline:
                                 collected_at=now,
                                 counter=self.counter,
                             )
-                            self._maybe_enrich_owner_chunks(
-                                catalog,
-                                "session_uid",
-                                existing_s.session_uid,
-                                existing_s.title,
-                                chunks,
-                                report,
-                            )
-                            proj_changed += catalog.upsert_session(
+                            catalog.upsert_session(
                                 existing_s,
                                 chunks,
                                 passage_tokens=self.cfg.chunking.passage_tokens,
                                 counter=self.counter,
-                            )
-                            self._maybe_extract_owner_claims(
-                                catalog,
-                                "session_uid",
-                                existing_s.session_uid,
-                                existing_s.turns,
-                                existing_s.title,
-                                chunks,
-                                report,
-                            )
-                            self._maybe_extract_owner_entities(
-                                catalog,
-                                "session_uid",
-                                existing_s.session_uid,
-                                existing_s.title,
-                                chunks,
-                                report,
                             )
                         for existing_a in catalog.load_all_artifacts():
                             if existing_a.artifact_uid in upserted_aids:
@@ -687,41 +718,23 @@ class SyncPipeline:
                                 collected_at=now,
                                 counter=self.counter,
                             )
-                            self._maybe_enrich_owner_chunks(
-                                catalog,
-                                "artifact_uid",
-                                existing_a.artifact_uid,
-                                existing_a.title,
-                                chunks,
-                                report,
-                            )
-                            proj_changed += catalog.upsert_artifact(
+                            catalog.upsert_artifact(
                                 existing_a,
                                 chunks,
                                 passage_tokens=self.cfg.chunking.passage_tokens,
                                 counter=self.counter,
                             )
-                            self._maybe_extract_owner_claims(
-                                catalog,
-                                "artifact_uid",
-                                existing_a.artifact_uid,
-                                [],
-                                existing_a.title,
-                                chunks,
-                                report,
-                            )
-                            self._maybe_extract_owner_entities(
-                                catalog,
-                                "artifact_uid",
-                                existing_a.artifact_uid,
-                                existing_a.title,
-                                chunks,
-                                report,
-                            )
+
+                    owners = catalog.owners_needing_enrichment(versions, enabled_harnesses)
+                    if not (proj_sessions or proj_artifacts or need_rechunk or owners):
+                        continue
+                    self._enrich_catalog(catalog, owners, clients, report)
+                    proj_changed = catalog.count_changed_chunks(previous_seq)
 
                     catalog.set_meta("chunker_fingerprint", chunk_fp)
                     catalog.set_meta("last_refreshed_at", now)
-                    catalog.rebuild_topics()
+                    if proj_sessions or proj_artifacts or need_rechunk:
+                        catalog.rebuild_topics()
                     st = catalog.stats()
                     reg_proj = registry.get_project(slug)
                     proj_root = (
@@ -748,7 +761,7 @@ class SyncPipeline:
                     if export_formats and (
                         proj_changed > 0
                         or force_full
-                        or rechunk
+                        or need_rechunk
                         or not (proj_dir / "exports" / "manifest.json").is_file()
                     ):
                         manifest = export_project(
@@ -927,7 +940,7 @@ class SyncPipeline:
 
         proj_dir = self.cfg.project_dir(slug)
         if (proj_dir / "catalog.sqlite").is_file():
-            with ProjectCatalog(proj_dir, slug) as cat:
+            with ProjectCatalog(proj_dir, slug, read_only=True) as cat:
                 last = _parse_utc(cat.get_meta("last_refreshed_at"))
             if last is not None:
                 age = (datetime.now(tz=UTC) - last).total_seconds()
@@ -947,6 +960,7 @@ class SyncPipeline:
             use_agf=False,
             export_formats=("jsonl", "parquet"),
             embed=False,
+            use_llm=False,
         )
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         self._last_refresh_monotonic[slug] = time.monotonic()

@@ -19,6 +19,7 @@ from session_rag.late_chunking import (
     LateChunkItem,
     late_window_inputs,
 )
+from session_rag.models import ChangelogEntry, ChunkRecord
 from session_rag.project_resolver import ProjectResolver
 from session_rag.store import ProjectCatalog, RegistryStore, chmod_private_file, ensure_private_dir
 from session_rag.vector_store import QdrantVectorStore
@@ -55,6 +56,27 @@ def _chunk_field(chunk: Any, name: str) -> Any:
     if isinstance(chunk, dict):
         return chunk.get(name)
     return getattr(chunk, name)
+
+
+def _late_siblings(
+    chunks: list[ChunkRecord],
+) -> dict[tuple[str | None, str | None], list[tuple[str, int, str]]]:
+    siblings: dict[tuple[str | None, str | None], list[tuple[str, int, str]]] = {}
+    for chunk in chunks:
+        owner = (chunk.session_uid, chunk.artifact_uid)
+        if owner != (None, None):
+            siblings.setdefault(owner, []).append((chunk.chunk_id, chunk.chunk_index, chunk.text))
+    return siblings
+
+
+def _changed_owner_chunks(cat: ProjectCatalog, entries: list[ChangelogEntry]) -> list[ChunkRecord]:
+    owners = dict.fromkeys((entry.session_uid, entry.artifact_uid) for entry in entries)
+    if any(
+        entry.op == "delete" and entry.session_uid is None and entry.artifact_uid is None
+        for entry in entries
+    ):
+        return cat.iter_chunks()
+    return [chunk for owner in owners for chunk in cat.owner_chunks(*owner)]
 
 
 def read_project_embedding_status(catalog: ProjectCatalog, cfg: AppConfig) -> dict[str, Any]:
@@ -179,7 +201,11 @@ class EmbeddingSyncer:
             self._injected_store is None,
         )
 
-    def _embed_input_texts(self, chunks: list[Any], cat: ProjectCatalog) -> list[str]:
+    def _embed_input_texts(
+        self,
+        chunks: list[Any],
+        siblings: dict[tuple[str | None, str | None], list[tuple[str, int, str]]],
+    ) -> list[str]:
         if self.cfg.embeddings.chunking_strategy != STRATEGY_LATE_WINDOW:
             return [
                 embed_text(_chunk_field(c, "text"), _chunk_field(c, "context_text") or "")
@@ -198,11 +224,13 @@ class EmbeddingSyncer:
             )
             for c in chunks
         ]
-        siblings = {
-            owner: cat.owner_chunk_texts(owner[0], owner[1])
-            for owner in {item.owner for item in items}
-        }
-        return late_window_inputs(items, siblings, self.cfg.embeddings.late_context_tokens)
+        return late_window_inputs(
+            items,
+            siblings,
+            self.cfg.embeddings.late_context_tokens,
+            max_input_tokens=self.cfg.embeddings.max_input_tokens,
+            document_prefix=self.cfg.embeddings.document_prefix,
+        )
 
     def _embed_project_with_clients(
         self,
@@ -232,14 +260,17 @@ class EmbeddingSyncer:
         seq_key = watermark_seq_key(fp)
         meta_key = watermark_meta_key(fp)
         batch_size = max(1, self.cfg.embeddings.batch_size)
+        late_window = self.cfg.embeddings.chunking_strategy == STRATEGY_LATE_WINDOW
 
         with embed_lock(proj_dir), ProjectCatalog(proj_dir, slug) as cat:
             raw_seq = cat.get_meta(seq_key)
             since_seq = int(raw_seq) if raw_seq is not None else 0
 
+            cat.con.execute("BEGIN")
             if rebuild or since_seq == 0:
                 snapshot_seq = cat.latest_changelog_seq()
                 live_chunks = cat.iter_chunks()
+                cat.con.commit()
                 if dry_run:
                     return (
                         EmbedProjectReport(
@@ -257,8 +288,8 @@ class EmbeddingSyncer:
 
                 assert embedder is not None and vector_store is not None
                 if rebuild:
-                    vector_store.delete_project(slug)
                     cat.set_meta(seq_key, "0")
+                    vector_store.delete_project(slug)
 
                 if not live_chunks:
                     cat.set_meta(seq_key, str(snapshot_seq))
@@ -276,9 +307,10 @@ class EmbeddingSyncer:
 
                 vec_dim: int | None = None
                 total_upserted = 0
+                siblings = _late_siblings(live_chunks) if late_window else {}
                 for start in range(0, len(live_chunks), batch_size):
                     batch = live_chunks[start : start + batch_size]
-                    vectors = embedder.embed_documents(self._embed_input_texts(batch, cat))
+                    vectors = embedder.embed_documents(self._embed_input_texts(batch, siblings))
                     if not collection_ready:
                         vec_dim = len(vectors[0])
                         vector_store.ensure_collection(vec_dim)
@@ -297,7 +329,7 @@ class EmbeddingSyncer:
                             "model": self.cfg.embeddings.model,
                             "dimensions": vec_dim,
                             "last_embedded_at": _utc_now(),
-                            "embedded_chunk_count": cat.stats()["chunk_count"],
+                            "embedded_chunk_count": len(live_chunks),
                         },
                         sort_keys=True,
                     ),
@@ -331,19 +363,35 @@ class EmbeddingSyncer:
                     collection_ready,
                 )
 
+            deletes = [entry.chunk_id for entry in entries if entry.op == "delete"]
+            changed_chunks = [
+                entry.chunk for entry in entries if entry.op == "upsert" and entry.chunk is not None
+            ]
+            upserts = changed_chunks
+            siblings = {}
+            if late_window:
+                sibling_chunks = _changed_owner_chunks(cat, entries)
+                siblings = _late_siblings(sibling_chunks)
+                affected_ids = {chunk.chunk_id for chunk in sibling_chunks}
+                upserts = [
+                    *sibling_chunks,
+                    *(chunk for chunk in changed_chunks if chunk["chunk_id"] not in affected_ids),
+                ]
+            live_count = int(cat.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+            cat.con.commit()
+            last_seq = entries[-1].seq
+
             if dry_run:
-                up_cnt = sum(1 for e in entries if e.op == "upsert" and e.chunk is not None)
-                del_cnt = sum(1 for e in entries if e.op == "delete")
                 return (
                     EmbedProjectReport(
                         project_slug=slug,
                         collection_name=collection,
                         profile_fingerprint=fp,
                         mode="dry_run",
-                        chunks_upserted=up_cnt,
-                        chunks_deleted=del_cnt,
+                        chunks_upserted=len(upserts),
+                        chunks_deleted=len(deletes),
                         previous_seq=since_seq,
-                        new_seq=entries[-1].seq,
+                        new_seq=last_seq,
                         dry_run=True,
                     ),
                     collection_ready,
@@ -351,30 +399,21 @@ class EmbeddingSyncer:
 
             assert embedder is not None and vector_store is not None
             total_upserted = 0
-            total_deleted = 0
             vec_dim = None
-            last_seq = since_seq
 
-            for start in range(0, len(entries), batch_size):
-                window = entries[start : start + batch_size]
-                upserts = [e.chunk for e in window if e.op == "upsert" and e.chunk is not None]
-                deletes = [e.chunk_id for e in window if e.op == "delete"]
+            for start in range(0, len(upserts), batch_size):
+                batch = upserts[start : start + batch_size]
+                vectors = embedder.embed_documents(self._embed_input_texts(batch, siblings))
+                if not collection_ready:
+                    vec_dim = len(vectors[0])
+                    vector_store.ensure_collection(vec_dim)
+                    collection_ready = True
+                elif vec_dim is None and vectors:
+                    vec_dim = len(vectors[0])
+                total_upserted += vector_store.upsert_chunks(batch, vectors)
 
-                if upserts:
-                    vectors = embedder.embed_documents(self._embed_input_texts(upserts, cat))
-                    if not collection_ready:
-                        vec_dim = len(vectors[0])
-                        vector_store.ensure_collection(vec_dim)
-                        collection_ready = True
-                    elif vec_dim is None and vectors:
-                        vec_dim = len(vectors[0])
-                    total_upserted += vector_store.upsert_chunks(upserts, vectors)
-
-                if deletes:
-                    total_deleted += vector_store.delete_chunk_ids(deletes)
-
-                last_seq = window[-1].seq
-                cat.set_meta(seq_key, str(last_seq))
+            total_deleted = vector_store.delete_chunk_ids(deletes) if deletes else 0
+            cat.set_meta(seq_key, str(last_seq))
 
             cat.set_meta(
                 meta_key,
@@ -385,7 +424,7 @@ class EmbeddingSyncer:
                         "model": self.cfg.embeddings.model,
                         "dimensions": vec_dim,
                         "last_embedded_at": _utc_now(),
-                        "embedded_chunk_count": cat.stats()["chunk_count"],
+                        "embedded_chunk_count": live_count,
                     },
                     sort_keys=True,
                 ),

@@ -172,6 +172,8 @@ def serialize_changelog_entries(entries: list[ChangelogEntry]) -> list[str]:
                     "chunk_id": e.chunk_id,
                     "content_hash": e.content_hash,
                     "recorded_at": e.recorded_at,
+                    "session_uid": e.session_uid,
+                    "artifact_uid": e.artifact_uid,
                     "chunk": e.chunk,
                 },
                 ensure_ascii=False,

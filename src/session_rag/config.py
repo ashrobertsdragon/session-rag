@@ -257,6 +257,8 @@ class EmbeddingsConfig:
         if self.chunking_strategy != "per_chunk":
             payload["chunking_strategy"] = self.chunking_strategy
             payload["late_context_tokens"] = self.late_context_tokens
+            payload["late_window_version"] = 2
+            payload["max_input_tokens"] = self.max_input_tokens
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -343,6 +345,7 @@ class EnrichmentConfig:
             "model": self.model,
             "prompt": CONTEXT_PROMPT_VERSION,
             "max_context_tokens": self.max_context_tokens,
+            "neighbor_chars": self.neighbor_chars,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 
@@ -383,6 +386,7 @@ class ClaimsConfig:
             "model": self.model,
             "prompt": CLAIM_PROMPT_VERSION,
             "max_claims_per_chunk": self.max_claims_per_chunk,
+            "max_tokens": self.max_tokens,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 
@@ -425,6 +429,7 @@ class EntitiesConfig:
             "prompt": ENTITY_PROMPT_VERSION,
             "max_entities_per_chunk": self.max_entities_per_chunk,
             "max_relations_per_chunk": self.max_relations_per_chunk,
+            "max_tokens": self.max_tokens,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 

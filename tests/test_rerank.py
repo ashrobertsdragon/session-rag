@@ -145,6 +145,20 @@ def test_retry_on_503_then_success() -> None:
     rr.close()
 
 
+def test_connection_and_timeout_retries_share_budget(monkeypatch) -> None:
+    monkeypatch.setattr("session_rag.rerank.time.sleep", lambda _delay: None)
+    events = iter((httpx.ConnectError("connect"), httpx.ReadTimeout("timeout")))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        failure = next(events, None)
+        if failure:
+            raise failure
+        return httpx.Response(200, json={"results": [{"index": 0, "score": -2.0}]})
+
+    with LlamaCppReranker(RerankConfig(max_retries=2), transport=_transport(handler)) as rr:
+        assert rr.rerank("q", ["d"]) == [RerankHit(index=0, score=-2.0)]
+
+
 def test_persistent_500_raises_rerank_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, text="boom")

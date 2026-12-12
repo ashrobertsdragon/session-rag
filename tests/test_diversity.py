@@ -71,6 +71,15 @@ def test_mmr_lambda_one_preserves_relevance_order() -> None:
     assert [h.chunk_id for h in _mmr_select(hits, 1.0, 3)] == ["top", "mid", "low"]
 
 
+def test_mmr_preserves_relative_relevance_of_signed_logits() -> None:
+    hits = [
+        _hit("mid", -6.0, "same words"),
+        _hit("top", -1.0, "same words"),
+        _hit("low", -9.0, "different ones"),
+    ]
+    assert [h.chunk_id for h in _mmr_select(hits, 0.9, 3)] == ["top", "mid", "low"]
+
+
 def test_mmr_promotes_novel_hit_over_near_duplicate() -> None:
     hits = [
         _hit("a", 1.0, "the quokka widget renders tables quickly"),

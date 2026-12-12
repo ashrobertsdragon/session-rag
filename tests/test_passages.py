@@ -14,6 +14,7 @@ from session_rag.eval import build_eval_catalog, load_eval_set, run_eval
 from session_rag.mcp_server import create_mcp_server
 from session_rag.models import SearchFilters, SessionRecord
 from session_rag.pipeline import SyncPipeline
+from session_rag.rerank import RerankHit
 from session_rag.retriever import HybridRetriever
 from session_rag.store import SCHEMA_VERSION, ProjectCatalog
 
@@ -87,7 +88,7 @@ def test_upsert_builds_passages(tmp_path: Path) -> None:
         collected_at="2026-01-01T00:00:00Z",
     )
     with ProjectCatalog(proj_dir, "eval-p") as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "8"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION
         catalog.upsert_session(session, [chunk], passage_tokens=100)
         expected = split_passages(body, 100, get_token_counter())
         assert len(expected) > 1
@@ -158,6 +159,29 @@ def test_passage_level_beats_chunk_level_on_diluted_query(tmp_path: Path) -> Non
     assert chunk_rank > passage_rank
 
 
+def test_passage_reranker_scores_focused_text_and_precedes_unscored_hits(tmp_path: Path) -> None:
+    cfg, slug = _passage_cfg(tmp_path)
+    cfg.retriever.mmr_lambda = 0.7
+
+    class PartialReranker:
+        def rerank(self, query: str, documents: list[str]) -> list[RerankHit]:
+            assert "webhook" in documents[0].lower()
+            assert "failover drill" not in documents[0]
+            assert len(documents) > 1
+            return [RerankHit(index=1, score=-7.0)]
+
+        def close(self) -> None:
+            pass
+
+    retriever = HybridRetriever(cfg, reranker=PartialReranker())
+    hits = retriever.search(
+        slug, "webhook retry backoff jitter", SearchFilters(), limit=2, level="passage"
+    )
+    assert [hit.chunk_id for hit in hits] == ["eval-sp-b1", "eval-sp-a1"]
+    assert hits[0].score == -7.0
+    assert hits[0].source == "passages_fts+rerank"
+
+
 def test_passage_search_respects_filters_and_order(tmp_path: Path) -> None:
     cfg, slug = _passage_cfg(tmp_path)
     retriever = HybridRetriever(cfg)
@@ -222,6 +246,12 @@ def test_mcp_passage_level_search(synthetic_env) -> None:
         assert payload["data"]["hits"]
         assert all("chunk_id" in h for h in payload["data"]["hits"])
         assert all(h["passage_id"] for h in payload["data"]["hits"])
+        for hit in payload["data"]["hits"]:
+            assert hit["passage_snippet"]
+            contents = await server.read_resource(hit["uri"])
+            resource = json.loads(contents[0].content)["data"]
+            assert resource["found"]
+            assert resource["chunk_id"] == hit["chunk_id"]
 
     asyncio.run(_run())
 

@@ -54,7 +54,7 @@ def _chunk(cid: str, text: str, uid: str, sid: str, branch: str | None) -> Chunk
         chunk_index=0,
         total_chunks=1,
         record_kind="transcript",
-        harness="muse",
+        harness=uid.split(":", 1)[0],
         profile="default",
         session_id=sid,
         parent_session_id=None,
@@ -80,13 +80,13 @@ def _chunk(cid: str, text: str, uid: str, sid: str, branch: str | None) -> Chunk
 def _seed(tmp_path: Path) -> AppConfig:
     cfg = AppConfig(store_dir=tmp_path / "store")
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "8"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION
         catalog.upsert_session(
             _session("muse:default:ta", "ta", BRANCH, "quokka widget checkout flow"),
             [_chunk("ta-c0", "quokka widget checkout flow work", "muse:default:ta", "ta", BRANCH)],
         )
         catalog.upsert_session(
-            _session("codex:default:tb", "tb", BRANCH, "quokka widget cart total"),
+            _session("codex:default:tb", "tb", BRANCH, "quokka widget cart total", harness="codex"),
             [_chunk("tb-c0", "quokka widget cart total work", "codex:default:tb", "tb", BRANCH)],
         )
         catalog.upsert_session(
@@ -130,6 +130,18 @@ def test_rebuild_picks_up_new_members(tmp_path: Path) -> None:
         assert catalog.rebuild_topics() == 1
         row = catalog.con.execute("SELECT member_count FROM topics").fetchone()
         assert int(row["member_count"]) == 3
+
+
+def test_rebuild_computes_topic_bounds_by_instant(tmp_path: Path) -> None:
+    cfg = _seed(tmp_path)
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
+        catalog.con.execute(
+            "UPDATE sessions SET started_at = ?, ended_at = ? WHERE session_id = 'tb'",
+            ("2026-11-01T01:00:00+02:00", "2026-11-01 23:59:59-02:00"),
+        )
+        assert catalog.rebuild_topics() == 1
+        topic = catalog.con.execute("SELECT timestamp_start, timestamp_end FROM topics").fetchone()
+    assert tuple(topic) == ("2026-11-01T01:00:00+02:00", "2026-11-01 23:59:59-02:00")
 
 
 def test_build_topic_drafts_skips_small_and_unbranched() -> None:
@@ -180,6 +192,22 @@ def test_topic_branch_filter(tmp_path: Path) -> None:
         SLUG, "quokka", SearchFilters(branches=["nope"]), limit=5, mode="fts5", level="topic"
     )
     assert missing == []
+
+
+def test_topic_combined_filters_require_one_chunk(tmp_path: Path) -> None:
+    cfg = _seed(tmp_path)
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
+        catalog.con.execute("UPDATE chunks SET model = 'planner' WHERE chunk_id = 'ta-c0'")
+        catalog.con.execute("UPDATE chunks SET model = 'builder' WHERE chunk_id = 'tb-c0'")
+    retriever = HybridRetriever(cfg)
+    assert retriever.search(SLUG, "quokka", SearchFilters(models=["planner"]), level="topic")
+    hits = retriever.search(
+        SLUG, "quokka", SearchFilters(harnesses=["codex"], models=["builder"]), level="topic"
+    )
+    assert [child["chunk_id"] for child in hits[0].child_chunks] == ["tb-c0"]
+    assert not retriever.search(
+        SLUG, "quokka", SearchFilters(harnesses=["codex"], models=["planner"]), level="topic"
+    )
 
 
 def test_get_topic_detail(tmp_path: Path) -> None:

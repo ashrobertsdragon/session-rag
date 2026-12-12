@@ -168,7 +168,7 @@ Configure semantic embeddings using either a local `llama.cpp` server (`llama-se
 | `timeout_seconds` / `query_timeout_seconds` | float | `60.0` / `5.0` | Batch indexing timeout vs interactive search timeout. |
 | `max_retries` | int | `3` | Retry attempts on HTTP 429/5xx or transport errors during indexing. |
 | `chunking_strategy` | string | `"per_chunk"` | `"per_chunk"` embeds each chunk alone; `"late_window"` (experimental) prepends a truncated window of sibling chunk text so pooled embeddings carry document context. |
-| `late_context_tokens` | int | `512` | Sibling-context token budget for `late_window`; `0` disables the prefix. Strategy and budget join the profile fingerprint, so switching strategies re-embeds into a fresh collection. |
+| `late_context_tokens` | int | `512` | Upper limit for sibling context in `late_window`. The effective budget also reserves model input tokens for the target chunk, labels, and document prefix. Set `0` to disable sibling context. |
 
 `[embeddings.llama_cpp]` settings:
 
@@ -262,7 +262,7 @@ Optional contextual indexing keys (Contextual Retrieval): each fresh chunk gets 
 
 ## `[claims]`
 
-Optional historical claims index (Graphiti-style bi-temporal provenance): each fresh chunk gets up to `max_claims_per_chunk` LLM-extracted claims (closed type vocabulary: proposal, decision, rejected_alternative, requirement, constraint, investigation, observation, finding, failure, attempted_fix, resolution) plus intra-chunk relations (challenges, contradicts, confirms, supersedes, implements, evaluates). Every claim stores its source session, turn range, speaker role, recorded timestamps, optional event timestamp, confidence, and extractor recipe version. Recording time and event time stay separate; relations are reported evidence with confidence, never computed truth — no automatic supersession or invalidation. Disabled by default; unchanged chunks reuse stored claims across syncs, and extraction failures leave chunks claim-free with a sync warning instead of failing. Runs on the `sync` path only.
+Optional historical claims index (Graphiti-style bi-temporal provenance): each chunk can have up to `max_claims_per_chunk` LLM-extracted claims (closed type vocabulary: proposal, decision, rejected_alternative, requirement, constraint, investigation, observation, finding, failure, attempted_fix, resolution) plus intra-chunk relations (challenges, contradicts, confirms, supersedes, implements, evaluates). Every claim stores its source session, turn range, speaker role, recorded timestamps, optional event timestamp, confidence, and extractor recipe version. Recording time and event time are stored separately. Relations capture reported evidence with confidence. Claim extraction is off by default and runs on explicit sync. Successful results are reused by content and recipe, including empty results. Failed attempts leave previous results for the same content available and are retried on later syncs.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -277,7 +277,9 @@ Optional historical claims index (Graphiti-style bi-temporal provenance): each f
 
 ## `[entities]`
 
-Optional LLM entity graph (LightRAG/KAG-style open entities with typed relations): each fresh chunk gets up to `max_entities_per_chunk` LLM-extracted entities (closed type vocabulary: file, symbol, tool, concept) plus intra-chunk relations (defines, uses, depends_on, related_to) with confidence. Entity identity is the exact normalized name with observed case preserved; mentions recount on merge so reruns converge. Unchanged chunks reuse stored entities across syncs, and extraction failures leave chunks entity-free with a sync warning instead of failing. Disabled by default; runs on the `sync` path only. Session entity summaries enrich member turn text at chunk build; entity mentions join graph expansion as a semantic leg; `search_entities` returns entities with descriptions, mention counts, and relations.
+Optional LLM entity graph. The extractor identifies files, symbols, tools, and concepts in each chunk and reports relationships within that chunk (`defines`, `uses`, `depends_on`, `related_to`). Entity identity uses the type and normalized, case-sensitive name. Mentions contribute to graph expansion, and `search_entities` returns entities with descriptions, mention counts, and relationships. Extraction leaves chunk evidence as stored.
+
+Entity extraction is off by default and runs on explicit sync. Unchanged chunks reuse successful results, including empty results. Missing or outdated results are eligible for extraction on the next sync even when their source files are unchanged. A failed attempt leaves prior results for the same content available for retrieval and is eligible for retry.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -285,10 +287,11 @@ Optional LLM entity graph (LightRAG/KAG-style open entities with typed relations
 | `model` | string or unset | `None` | Chat model id (required when enabled). |
 | `base_url` | string or unset | `None` | OpenAI-compatible `/chat/completions` endpoint; defaults to `https://api.openai.com/v1`. |
 | `api_key_env` / `api_key` | string or unset | `"OPENAI_API_KEY"` / `None` | Credential resolution (env first); required for non-localhost endpoints. |
-| `max_entities_per_chunk` | int | `12` | Maximum entities extracted per chunk (part of the recipe fingerprint). |
+| `max_entities_per_chunk` | int | `8` | Maximum entities extracted per chunk (part of the recipe fingerprint). |
+| `max_relations_per_chunk` | int | `10` | Maximum intra-chunk relationships extracted per chunk (part of the recipe fingerprint). |
 | `max_tokens` | int | `800` | Token budget for the extraction response. |
 | `timeout_seconds` | float | `30.0` | Per-request HTTP timeout. |
-| `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
+| `max_retries` | int | `1` | Retries on connection errors, timeouts, and 429/5xx responses, with `Retry-After` support. |
 
 ## `[projects.<slug>]` (Explicit Project Mappings)
 

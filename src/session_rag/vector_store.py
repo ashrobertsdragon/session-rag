@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from session_rag.config import QdrantConfig
+from session_rag.filters import normalize_search_bound
 from session_rag.models import ChunkRecord, SearchFilters
 from session_rag.project_resolver import GLOBAL_SLUG
 
@@ -85,24 +86,15 @@ def build_qdrant_filter(project_slug: str, filters: SearchFilters) -> dict[str, 
         must.append({"key": "harness", "match": {"any": list(filters.harnesses)}})
     if filters.record_kinds:
         must.append({"key": "record_kind", "match": {"any": list(filters.record_kinds)}})
-    if filters.since:
-        must.append(
-            {
-                "should": [
-                    {"key": "timestamp_end", "range": {"gte": filters.since}},
-                    {"key": "timestamp_start", "range": {"gte": filters.since}},
-                ]
-            }
-        )
-    if filters.until:
-        must.append(
-            {
-                "should": [
-                    {"key": "timestamp_start", "range": {"lte": filters.until}},
-                    {"key": "timestamp_end", "range": {"lte": filters.until}},
-                ]
-            }
-        )
+    for bound, operator in (
+        (normalize_search_bound(filters.since), "gte"),
+        (normalize_search_bound(filters.until, end_of_day=True), "lte"),
+    ):
+        if bound:
+            columns = ("timestamp_end", "timestamp_start")
+            if operator == "lte":
+                columns = columns[::-1]
+            must.append({"should": [{"key": key, "range": {operator: bound}} for key in columns]})
     out: dict[str, Any] = {"must": must}
     if filters.excludes_subagents():
         out["must_not"] = [{"key": "record_kind", "match": {"value": "subagent_transcript"}}]

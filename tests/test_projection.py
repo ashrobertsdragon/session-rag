@@ -11,7 +11,7 @@ import pytest
 
 from session_rag.claims import build_claim_records, parse_claims_response
 from session_rag.cli import main as cli_main
-from session_rag.config import AppConfig
+from session_rag.config import AppConfig, ProjectMappingConfig
 from session_rag.entities import (
     build_entity_records,
     entity_id_for,
@@ -22,13 +22,14 @@ from session_rag.mcp_server import create_mcp_server
 from session_rag.models import (
     ArtifactRecord,
     ChunkRecord,
+    ProjectInfo,
     SessionRecord,
     ToolCallSummary,
     TurnRecord,
 )
-from session_rag.projection import project_filesystem
+from session_rag.projection import project_filesystem, safe_filename
 from session_rag.retriever import ProjectReader
-from session_rag.store import ProjectCatalog
+from session_rag.store import ProjectCatalog, RegistryStore
 from session_rag.uris import entities_uri, parse_evidence_uri
 
 SLUG = "eval-projection"
@@ -213,6 +214,25 @@ def test_turn_files_split_and_render(tmp_path: Path) -> None:
     assert meta["uri"] == "session-rag://eval-projection/sessions/muse:default:s1"
 
 
+def test_sparse_turn_indices_are_preserved_in_filenames_and_links(tmp_path: Path) -> None:
+    cfg = _seed(tmp_path)
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as cat:
+        cat.con.execute(
+            "UPDATE turns SET turn_index = 5 + 3 * turn_index WHERE session_uid = ?",
+            ("muse:default:s1",),
+        )
+        cat.con.commit()
+
+    project_filesystem(cfg, SLUG, tmp_path / "fs", sections=["sessions"], turns_per_file=2)
+    turns = tmp_path / "fs" / SLUG / "sessions" / "muse%3Adefault%3As1" / "turns"
+    assert sorted(path.name for path in turns.iterdir()) == ["0005-0008.md", "0011-0011.md"]
+    first = (turns / "0005-0008.md").read_text()
+    uri = first.splitlines()[0].removeprefix("> Source: ")
+    back = ProjectReader(cfg).read_evidence_uri(uri)
+    assert back is not None
+    assert [turn["turn_index"] for turn in back["turns"]] == [5, 8]
+
+
 def test_safe_filenames_and_index_mapping(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     project_filesystem(cfg, SLUG, tmp_path / "fs")
@@ -228,6 +248,18 @@ def test_safe_filenames_and_index_mapping(tmp_path: Path) -> None:
     assert artifacts["artifacts"][0]["path"].endswith(".md")
     assert "%2F" in artifacts["artifacts"][0]["path"]
     assert (root / artifacts["artifacts"][0]["path"]).is_file()
+
+
+def test_long_encoded_filenames_keep_stable_distinct_suffixes() -> None:
+    prefix = "ü/" * 300
+    used: set[str] = set()
+    first = safe_filename(prefix + "one", used)
+    second = safe_filename(prefix + "two", used)
+    repeated = safe_filename(prefix + "one", used)
+    assert first == safe_filename(prefix + "one", set())
+    assert first != second
+    assert repeated == f"{first}~2"
+    assert len((repeated + ".md").encode()) <= 255
 
 
 def test_artifact_and_topic_files(tmp_path: Path) -> None:
@@ -275,6 +307,122 @@ def test_sections_filter_and_rerun_cleans(tmp_path: Path) -> None:
     assert (out / SLUG / "claims" / "index.json").is_file()
 
 
+@pytest.mark.parametrize("marker_kind", ["absent", "wrong_slug", "symlink", "directory"])
+def test_projection_refuses_unowned_directories(tmp_path: Path, marker_kind: str) -> None:
+    cfg = _seed(tmp_path)
+    out = tmp_path / "fs"
+    root = out / SLUG
+    root.mkdir(parents=True)
+    sentinel = root / "sentinel.txt"
+    sentinel.write_text("preserve me")
+    marker = root / ".session-rag-projection"
+    if marker_kind == "wrong_slug":
+        marker.write_text("some-other-project")
+    elif marker_kind == "symlink":
+        marker_source = out / "marker-source"
+        marker_source.write_text(SLUG)
+        marker.symlink_to(marker_source)
+    elif marker_kind == "directory":
+        marker.mkdir()
+
+    with pytest.raises(ValueError, match="fresh output directory"):
+        project_filesystem(cfg, SLUG, out)
+    assert sentinel.read_text() == "preserve me"
+
+
+def test_projection_refuses_symlink_destination(tmp_path: Path) -> None:
+    cfg = _seed(tmp_path)
+    out = tmp_path / "fs"
+    safe_out = tmp_path / "owned"
+    project_filesystem(cfg, SLUG, safe_out)
+    out.mkdir()
+    (out / SLUG).symlink_to(safe_out / SLUG, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        project_filesystem(cfg, SLUG, out, sections=["claims"])
+    assert (safe_out / SLUG / "sessions").is_dir()
+
+
+def test_projection_refuses_destinations_containing_source_or_catalog(tmp_path: Path) -> None:
+    cfg = _seed(tmp_path)
+    out = tmp_path / "fs"
+    source = out / SLUG / "repo"
+    source.mkdir(parents=True)
+    (source.parent / ".session-rag-projection").write_text(SLUG)
+    cfg.projects.append(ProjectMappingConfig(slug=SLUG, root=str(source)))
+
+    with pytest.raises(ValueError, match="contains protected path"):
+        project_filesystem(cfg, SLUG, out)
+    assert source.is_dir()
+
+    catalog = cfg.project_dir(SLUG) / "catalog.sqlite"
+    (catalog.parent / ".session-rag-projection").write_text(SLUG)
+    with pytest.raises(ValueError, match="contains protected path"):
+        project_filesystem(cfg, SLUG, cfg.projects_dir)
+    assert catalog.is_file()
+
+
+def test_projection_protects_registered_worktree_when_targeted_by_slug(tmp_path: Path) -> None:
+    cfg = _seed(tmp_path)
+    out = tmp_path / "fs"
+    worktree = out / SLUG
+    worktree.mkdir(parents=True)
+    (worktree / ".session-rag-projection").write_text(SLUG)
+    source = tmp_path / "repo"
+    source.mkdir()
+    with RegistryStore(cfg.store_dir) as registry:
+        registry.upsert_project(
+            ProjectInfo(
+                project_slug=SLUG,
+                project_root=str(source),
+                project_name="repo",
+                raw_workspace_path=str(worktree),
+                worktree=str(worktree),
+            )
+        )
+    before = cfg.registry_db_path.read_bytes()
+
+    with pytest.raises(ValueError, match="contains protected path"):
+        project_filesystem(cfg, SLUG, out)
+    assert worktree.is_dir()
+    assert cfg.registry_db_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("slug", ["", ".", "..", "../outside", "nested/slug", "nested\\slug"])
+def test_projection_rejects_unsafe_explicit_slugs(tmp_path: Path, slug: str) -> None:
+    cfg = AppConfig(store_dir=tmp_path / "store")
+    source = tmp_path / "repo"
+    source.mkdir()
+    cfg.projects.append(ProjectMappingConfig(slug=slug, root=str(source)))
+    with pytest.raises(ValueError, match="Unsafe project slug"):
+        project_filesystem(cfg, str(source), tmp_path / "fs")
+
+
+def test_projection_restores_previous_snapshot_when_publish_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _seed(tmp_path)
+    out = tmp_path / "fs"
+    root = out / SLUG
+    project_filesystem(cfg, SLUG, out, sections=["sessions"])
+    prior_index = (root / "index.json").read_bytes()
+    rename = Path.rename
+
+    def fail_publish(path: Path, target: Path) -> Path:
+        if path.name.startswith(".session-rag-staging-") and target == root:
+            raise OSError("publish failed")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_publish)
+    with pytest.raises(OSError, match="publish failed"):
+        project_filesystem(cfg, SLUG, out, sections=["claims"])
+    assert (root / "index.json").read_bytes() == prior_index
+    assert (root / "sessions").is_dir()
+    assert not (root / "claims").exists()
+    assert not list(out.glob(".session-rag-staging-*"))
+    assert not list(out.glob(".session-rag-previous-*"))
+
+
 def test_projection_errors(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     with pytest.raises(ValueError, match="Unknown projection section"):
@@ -291,6 +439,7 @@ def test_projection_is_read_only(tmp_path: Path) -> None:
     before = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
     project_filesystem(cfg, SLUG, tmp_path / "fs")
     assert hashlib.sha256(catalog_path.read_bytes()).hexdigest() == before
+    assert not cfg.registry_db_path.exists()
 
 
 def test_entity_uri_round_trip_and_read(tmp_path: Path) -> None:

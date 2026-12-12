@@ -229,6 +229,8 @@ class ChangelogEntry:
     content_hash: str | None
     recorded_at: str
     chunk: dict[str, Any] | None = None
+    session_uid: str | None = None
+    artifact_uid: str | None = None
 
 
 VALID_TEMPORAL_ORDERS = ("relevance", "newest", "oldest")
@@ -346,11 +348,12 @@ class SearchHit:
     tool_names: list[str] = field(default_factory=list)
     passage_id: str | None = None
     passage_snippet: str | None = None
+    passage_text: str | None = None
 
     def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "chunk_id": self.chunk_id,
-            "uri": chunk_uri(self.project_slug, self.chunk_id, self.passage_id),
+            "uri": chunk_uri(self.project_slug, self.chunk_id),
             "score": round(self.score, 6),
             "retrieval_source": self.source,
             "passage_id": self.passage_id,

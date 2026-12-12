@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from session_rag import retriever as retrieval
 from session_rag.config import AppConfig, load_config
+from session_rag.entities import build_entity_records, parse_entities_response
 from session_rag.graph import GraphEdge, make_edge, traverse
 from session_rag.models import ArtifactRecord, ChunkRecord, SearchFilters, SessionRecord
-from session_rag.retriever import HybridRetriever
+from session_rag.retriever import HybridRetriever, ProjectReader
+from session_rag.store import ProjectCatalog
 
 SLUG = "eval-expand"
 
@@ -80,8 +84,6 @@ def _session(uid: str, sid: str, branch: str | None) -> SessionRecord:
 
 
 def _seed(tmp_path: Path) -> AppConfig:
-    from session_rag.store import ProjectCatalog
-
     cfg = AppConfig(store_dir=tmp_path / "store")
     cfg.retriever.graph_max_hops = 2
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
@@ -221,6 +223,75 @@ def test_expansion_respects_view_filters(tmp_path: Path) -> None:
     assert "ar-c0" in ids
 
 
+def test_search_reuses_one_read_only_catalog_for_ranking_children_and_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _seed(tmp_path)
+    opened: list[str] = []
+
+    class MeasuredCatalog(ProjectCatalog):
+        def __init__(self, directory: Path, slug: str, *, read_only: bool = False) -> None:
+            super().__init__(directory, slug, read_only=read_only)
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                self.con.execute("CREATE TABLE writes_must_fail (n INT)")
+            opened.append(slug)
+
+    monkeypatch.setattr(retrieval, "ProjectCatalog", MeasuredCatalog)
+    reader = ProjectReader(cfg)
+    _, hits = reader.search_history(SLUG, "quokka widget", mode="fts5", expand_graph=True)
+    assert any(hit.source == "graph" for hit in hits)
+    assert opened == [SLUG]
+    opened.clear()
+    _, hits = reader.search_history(SLUG, "quokka", level="session", mode="fts5")
+    assert len(hits) >= 2 and any(hit.child_chunks for hit in hits)
+    assert opened == [SLUG]
+
+
+def test_ppr_graph_leg_ranks_seed_owners_before_reached_owners(tmp_path: Path) -> None:
+    cfg = AppConfig(store_dir=tmp_path / "store")
+    cfg.retriever.graph_ranker = "ppr"
+    cfg.retriever.graph_max_hops = 2
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
+        for sid, texts in (
+            ("seed", ["quokka evidence", "seed context"]),
+            ("reached", ["reached context"]),
+        ):
+            uid = f"muse:default:{sid}"
+            catalog.upsert_session(
+                _session(uid, sid, "feat"),
+                [
+                    _chunk(f"{sid}-{i}", text, uid, sid, "feat", "transcript")
+                    for i, text in enumerate(texts)
+                ],
+            )
+    hits = HybridRetriever(cfg).search(SLUG, "quokka", SearchFilters(), expand_graph=True)
+    assert [hit.chunk_id for hit in hits if hit.source == "graph"] == ["seed-1", "reached-0"]
+
+
+def test_entity_expansion_applies_filters_and_exclusions_before_limit(tmp_path: Path) -> None:
+    cfg = AppConfig(store_dir=tmp_path / "store")
+    excluded = [f"excluded-{i}" for i in range(6)]
+    wrong_model = [f"model-{i}" for i in range(6)]
+    draft = parse_entities_response('{"entities":[{"type":"symbol","name":"Widget"}]}', 4, 4)
+    with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
+        for sid in ["seed", *excluded, *wrong_model, "target"]:
+            uid = f"muse:default:{sid}"
+            chunk = _chunk(sid, f"evidence {sid}", uid, sid, None, "transcript")
+            chunk.model = "wrong" if sid in wrong_model else "right"
+            catalog.upsert_session(_session(uid, sid, None), [chunk])
+            catalog.insert_entities(
+                *build_entity_records(draft, chunk, "version", chunk.collected_at)
+            )
+    hits = HybridRetriever(cfg).search(
+        SLUG,
+        "seed",
+        SearchFilters(models=["right"], exclude_sessions=excluded),
+        expand_graph=True,
+    )
+    assert [hit.chunk_id for hit in hits] == ["seed", "target"]
+    assert hits[-1].source == "graph"
+
+
 def test_passage_level_expands(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     hits = HybridRetriever(cfg).search(
@@ -255,6 +326,29 @@ def _neighbors_fn(adj: dict[tuple[str, str], list[GraphEdge]]):
         return list(adj.get((node_type, node_id), []))
 
     return _neighbors
+
+
+def test_traverse_uses_best_path_at_each_hop_even_when_budget_is_full() -> None:
+    root = ("session", "root")
+    indirect = ("session", "indirect")
+    target = ("session", "target")
+    adj = {
+        root: [make_edge(*root, "weak", *target), make_edge(*root, "strong", *indirect)],
+        indirect: [make_edge(*indirect, "strong", *target)],
+    }
+    result = traverse({root: 1.0}, 2, _neighbors_fn(adj), {"weak": 0.1, "strong": 0.9}, 1.0, 5, 3)
+    assert result[target] == pytest.approx(0.81)
+
+
+def test_traverse_admits_best_candidate_across_frontier_and_skips_disabled_edges() -> None:
+    first, second = ("session", "a"), ("session", "b")
+    weak, strong, disabled = ("session", "weak"), ("session", "strong"), ("session", "disabled")
+    adj = {
+        first: [make_edge(*first, "active", *weak), make_edge(*first, "off", *disabled)],
+        second: [make_edge(*second, "active", *strong)],
+    }
+    result = traverse({first: 0.1, second: 1.0}, 1, _neighbors_fn(adj), {"active": 1}, 1.0, 5, 3)
+    assert result == {strong: 1.0}
 
 
 def test_traverse_scores_weights_and_decay() -> None:

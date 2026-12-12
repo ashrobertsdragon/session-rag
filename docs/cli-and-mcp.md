@@ -67,14 +67,14 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--exclude-session LIST` | None | Comma-separated `session_uid`/`session_id` exclusion list. |
 | `--graph-expansion` / `--no-graph-expansion` | config | Enable/disable bounded activity-graph expansion for this query. |
 | `--since ISO` | None | Lower bound: chunks overlapping `ISO` from below (`timestamp_end >= ISO` or `timestamp_start >= ISO`). |
-| `--until ISO` | None | Upper bound: chunks overlapping `ISO` from above (`timestamp_start <= ISO` or `timestamp_end <= ISO`). Combine with `--since` for bounded ranges. |
-| `--order` | `relevance` | `relevance` (BM25/RRF), `newest`, or `oldest`. Chronological orders apply order-then-limit over a bounded candidate pool and skip reranking. |
+| `--until ISO` | None | Inclusive upper bound on overlapping chunks. Date-only values include the entire UTC day. Combine with `--since` for bounded ranges. |
+| `--order` | `relevance` | `relevance` (BM25/RRF), `newest` (end time first), or `oldest` (start time first). Chronological orders fall back to the other endpoint, apply order-then-limit over a bounded candidate pool, and skip reranking. |
 | `--level` | `chunk` | `chunk` (evidence passages), `session` (session/artifact summaries with up to 3 expanded evidence children each; FTS-only, ignores `--mode`), `passage` (focused passages expanded to parent chunks; FTS-only, ignores `--mode`), or `topic` (workstream summaries with member evidence; FTS-only, ignores `--mode`). |
 | `--limit N` | `5` | Maximum hits to return. |
 | `--include-global` | `false` | Also search the `_global` store and merge by score. |
 | `--full-text` | `false` | Include full chunk text instead of snippets. |
-| `--presentation` | `snippet` | JSON hit presentation: `compact` (metadata + URIs), `snippet`, or `full`. `--full-text` forces `full`. |
-| `--max-tokens N` | None | Response-wide token budget estimate for JSON output; over-budget hits degrade to URI stubs. |
+| `--presentation` | `snippet` | Hit presentation for Markdown and JSON: `compact` (metadata and URIs), `snippet`, or `full`. `--full-text` forces `full`. |
+| `--max-tokens N` | None | Token budget estimate for the rendered output. Complete hits form a ranked prefix. Later hits become URI stubs when they fit, and the response reports omissions. |
 | `--mode` | config | Override retrieval mode: `hybrid`, `fts5`, or `vector`. |
 | `--format` | `markdown` | Output format: `markdown` or `json`. |
 
@@ -149,7 +149,7 @@ Outputs compacted JSONL lines for `chunk_changelog` entries with `seq > N` (see 
 uv run session-rag project-fs --project TARGET --output-dir DIR [--sections LIST] [--turns-per-file N] [--json]
 ```
 
-Renders a Stash-style navigable snapshot of one project under `<output_dir>/<slug>/`: `README.md` plus `index.json` at the root and in each section, per-session `meta.json` / `summary.md` / `turns/NNNN-MMMM.md` files, full-text artifact pages, topic pages with member links, and single-file `entities` / `claims` indexes. Filenames are percent-encoded record ids; every file cites its canonical `session-rag://` URI. Re-running replaces the `<slug>` tree; the catalog itself is never modified.
+Renders a Stash-style navigable snapshot of one project under `<output_dir>/<slug>/`. Browse `README.md` and the indexes, per-session metadata and turn files, artifact pages, topic pages, and entity and claim indexes. Turn filenames use the first and last stored turn indices, and each page cites its canonical `session-rag://` URI. Filenames use percent-encoded record IDs with a hash suffix for long IDs. A rerun replaces a snapshot with a matching ownership marker. Use a fresh output directory for earlier projections that lack a marker.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -203,10 +203,12 @@ Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:late
 ### `eval` — Run a frozen retrieval eval set
 
 ```bash
-uv run session-rag eval [--eval-set NAME|PATH] [--mode fts5|hybrid|vector] [--level chunk|session] [--k 5,10] [--limit 10] [--strip-context] [--json]
+uv run session-rag eval [--eval-set NAME|PATH] [--mode fts5|hybrid|vector] [--level chunk|session|passage|topic] [--k 5,10] [--limit 10] [--strip-context] [--json]
 ```
 
 Builds an isolated temporary catalog from a frozen eval set and reports mean recall@k, nDCG@k, evidence-set recall, MRR, and latency. Bundled sets: `history_retrieval_v1` (10 corpus chunks, 11 queries; FTS5 baseline MRR 1.0, recall@5 0.95, nDCG@5 0.9504), `context_keys_v1` (5 pronoun-heavy chunks with hand-written context keys; enriched recall@5 1.0 vs `--strip-context` 0.25), `hierarchy_v1` (3 sessions, 3 broad session-level queries; recall@5 1.0), and `passage_v1` (4 chunks incl. one long diluted chunk, 2 queries; passage MRR 1.0 vs chunk-level 0.667). `--level` defaults to the set's declared level. Run before and after retrieval changes to measure the delta; never edits real catalogs.
+
+Relevance judgments use chunk IDs for chunk and passage results and summary IDs for session and topic results. Topic IDs take the form `topic:<branch>`.
 
 ### `mcp` — Start the read-only stdio MCP server
 
@@ -251,7 +253,7 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `record_kinds: list[Literal["transcript", "subagent_transcript", "fts_fallback", "artifact", "memory"]] | None = None`
   - Composable view filters (AND-combined, enforced against catalog metadata on every backend including external retrievers): `branches`, `models`, `profiles`, `agent_roles`, `roles` *(chunk matches when any turn in its range has the role)*, `tools`, `has_tools: bool | None` *(tool activity vs discussion-only)*, `exclude_sessions` *(session_uid/session_id exclusion, e.g. own history)*. Views are not security boundaries.
   - `since: str | None = None` *(ISO-8601 UTC timestamp lower bound)*
-  - `until: str | None = None` *(ISO-8601 UTC timestamp upper bound; combine with `since` for ranges)*
+  - `until: str | None = None` *(ISO-8601 timestamp upper bound; date-only values include the entire UTC day)*
   - `order: Literal["relevance", "newest", "oldest"] = "relevance"` *(chronological orders skip reranking)*
   - `limit: int = 8` *(clamped to `1..25`)*
   - `include_global: bool = False`
@@ -260,9 +262,9 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `mode: Literal["hybrid", "fts5", "vector"] | None = None`
   - `level: Literal["chunk", "session", "passage", "topic"] = "chunk"` *(summary hits carry `summary_id`, `level`, and `child_chunks`; passage hits are parent chunks with `passage_id`/`passage_snippet`; topic hits are workstream summaries with `topic_branch`)*
   - `presentation: Literal["compact", "snippet", "full"] = "snippet"` *(hit fidelity; `include_full_text=True` forces `full`)*
-  - `max_tokens: int | None = None` *(response-wide token budget estimate, clamped to `1..100000`; over-budget hits degrade to URI stubs, membership never changes)*
+  - `max_tokens: int | None = None` *(serialized response budget estimate, clamped to `1..100000`; the complete ranked prefix is followed by URI stubs that fit)*
   - `expand_graph: bool | None = None` *(bounded activity-graph traversal from seed hits fused via RRF; default follows `retriever.graph_expansion`; chunk/passage levels only)*
-- **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`, `presentation` (`mode`, `tokenizer`, `used_tokens_estimate`, plus budget accounting when `max_tokens` is set).
+- **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`, `presentation` (`mode`, `tokenizer`, `used_tokens_estimate`, plus `max_tokens`, `returned_full`, `returned_stub`, `omitted_items`, and `over_budget` when budgeted). When metadata alone exceeds the budget, the response has zero hits and `over_budget: true`.
 
 #### 3. `list_project_sessions`
 List chronological sessions across all harnesses (most recent first).
@@ -285,8 +287,8 @@ Progressive-disclosure drill-down for a bounded range of **0-indexed** turns in 
   - `turn_end: int | None = None` *(0-indexed inclusive end turn)*
   - `max_turns: int = 20` *(clamped to `1..50`)*
   - `max_chars: int = 24000` *(clamped to `1000..100000`)*
-  - `max_tokens: int | None = None` *(response-wide token budget estimate, clamped to `1..100000`; over-budget turns degrade to single-turn URI stubs)*
-- **Returns**: `found`, `project_slug`, `uri`, `session`, `truncated`, `returned_turns`, `turns`, plus `presentation` budget accounting when `max_tokens` is set (or `{"found": false, "session_uid": ...}`).
+  - `max_tokens: int | None = None` *(serialized response budget estimate, clamped to `1..100000`; the complete prefix is followed by single-turn URI stubs that fit)*
+- **Returns**: `found`, `project_slug`, `uri`, `session`, `truncated`, `returned_turns`, and `turns` (or `{"found": false, "session_uid": ...}` for an unknown session). `presentation` reports omitted turns and whether metadata alone exceeded the budget when `max_tokens` is set.
 
 #### 5. `list_project_artifacts`
 List derived plans, walkthroughs, reviews, and memories across all harnesses.

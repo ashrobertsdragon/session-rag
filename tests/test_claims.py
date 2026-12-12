@@ -113,6 +113,9 @@ def test_parse_claims_response_validates() -> None:
                         {"relation": "nope", "target": 0},
                         {"relation": "confirms", "target": 99},
                         {"relation": "confirms", "target": 4},
+                        {"relation": "supersedes", "target": 2},
+                        {"relation": "supersedes", "target": True},
+                        {"relation": "supersedes", "target": 5},
                     ],
                 },
             ]
@@ -124,7 +127,7 @@ def test_parse_claims_response_validates() -> None:
     assert drafts[0].relates_to == [("supersedes", 1, 0.5)]
     assert drafts[2].event_at is None
     assert drafts[3].confidence == 1.0
-    assert drafts[3].relates_to == [("confirms", 99, None), ("confirms", 4, None)]
+    assert drafts[3].relates_to == [("confirms", 2, None)]
     bare = parse_claims_response('[{"type": "finding", "statement": "x"}]', 5)
     assert len(bare) == 1
     assert parse_claims_response('{"claims": []}', 5) == []
@@ -179,7 +182,7 @@ def test_prompt_names_closed_vocabularies() -> None:
     prompt = build_claims_prompt("T", "passage", 3)
     assert "rejected_alternative" in prompt
     assert "supersedes" in prompt
-    assert CLAIM_PROMPT_VERSION == 1
+    assert CLAIM_PROMPT_VERSION == 2
 
 
 def _claims_cfg() -> ClaimsConfig:
@@ -202,7 +205,7 @@ def test_extractor_reuses_matching_stored_claims() -> None:
     assert (claims, relations, ids, extracted, failed) == ([], [], [], 0, 0)
 
 
-def test_extractor_failure_marks_chunk_without_claims() -> None:
+def test_extractor_failure_does_not_report_success() -> None:
     client = _FakeClient(EnrichmentError("boom"))
     extractor = ClaimExtractor(_claims_cfg(), client)
     claims, relations, ids, extracted, failed = extractor.extract_owner_claims(
@@ -212,7 +215,7 @@ def test_extractor_failure_marks_chunk_without_claims() -> None:
         stored={},
         collected_at="2026-01-02T00:00:00Z",
     )
-    assert (claims, relations, ids, extracted, failed) == ([], [], ["c1"], 0, 1)
+    assert (claims, relations, ids, extracted, failed) == ([], [], [], 0, 1)
 
 
 def test_extractor_version_drift_triggers_regen() -> None:
@@ -247,7 +250,7 @@ def _seed_claims(tmp_path: Path) -> tuple[AppConfig, str]:
     )
     chunk = _chunk()
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "8"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION
         catalog.upsert_session(session, [chunk])
         drafts = parse_claims_response(
             json.dumps(
@@ -403,7 +406,7 @@ def test_pipeline_extracts_with_fake_client(tmp_path: Path, monkeypatch) -> None
             catalog,
             "session_uid",
             session.session_uid,
-            session.turns,
+            {0: "user"},
             session.title,
             [chunk],
             report,

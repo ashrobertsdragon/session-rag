@@ -96,17 +96,19 @@ def test_parse_entities_response_validates() -> None:
         {
             "entities": [
                 {"type": "symbol", "name": "Widget", "description": "UI widget class"},
+                {"type": "person", "name": "Ada"},
                 {"type": "file", "name": "store.py", "description": "state module"},
                 {"type": "symbol", "name": "Widget", "description": "dup dropped"},
-                {"type": "person", "name": "Ada"},
                 {"type": "tool", "name": "  "},
             ],
             "relations": [
-                {"source": 1, "relation": "defines", "target": 0, "strength": 0.8},
-                {"source": 0, "relation": "uses", "target": 0},
-                {"source": 0, "relation": "likes", "target": 1},
+                {"source": 2, "relation": "defines", "target": 3, "strength": 0.8},
+                {"source": 0, "relation": "uses", "target": 3},
+                {"source": 0, "relation": "likes", "target": 2},
                 {"source": 0, "relation": "uses", "target": 9},
-                {"source": 0, "relation": "related_to", "target": 1, "strength": 5},
+                {"source": 2, "relation": "uses", "target": 1},
+                {"source": False, "relation": "uses", "target": 2},
+                {"source": 0, "relation": "related_to", "target": 2, "strength": 5},
             ],
         }
     )
@@ -167,7 +169,7 @@ def test_build_entity_records_maps_relations() -> None:
 def test_prompt_names_closed_vocabularies() -> None:
     prompt = build_entities_prompt("T", "passage", 3, 4)
     assert "symbol" in prompt and "depends_on" in prompt
-    assert ENTITY_PROMPT_VERSION == 1
+    assert ENTITY_PROMPT_VERSION == 2
 
 
 def _entities_cfg() -> EntitiesConfig:
@@ -190,7 +192,7 @@ def test_extractor_reuse_failure_drift() -> None:
     out = failing.extract_owner_entities(
         [chunk], title="T", stored={}, collected_at="2026-01-02T00:00:00Z"
     )
-    assert (out[0], out[1], out[2], out[3], out[4], out[5]) == ([], [], [], ["c1"], 0, 1)
+    assert out == ([], [], [], [], 0, 1)
     regen = EntityExtractor(_entities_cfg(), _FakeClient(['{"entities": []}']))
     out = regen.extract_owner_entities(
         [chunk],
@@ -217,7 +219,7 @@ def _session(uid: str, sid: str) -> SessionRecord:
 def _seed(tmp_path: Path) -> AppConfig:
     cfg = AppConfig(store_dir=tmp_path / "store")
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "8"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION
         catalog.upsert_session(_session("muse:default:s1", "s1"), [_chunk()])
         chunk2 = _chunk("c2", "Widget renders via pyrefly", "muse:default:s2", "s2")
         catalog.upsert_session(_session("muse:default:s2", "s2"), [chunk2])

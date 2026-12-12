@@ -132,6 +132,13 @@ class _BaseHttpReranker:
             try:
                 resp = self._client.post(url, json=payload)
             except httpx.HTTPError as exc:
+                if (
+                    isinstance(exc, (httpx.ConnectError, httpx.TimeoutException))
+                    and attempt < self._max_retries
+                ):
+                    time.sleep(self._retry_delay(attempt))
+                    attempt += 1
+                    continue
                 raise RerankConnectionError(f"Rerank request to {url} failed: {exc}") from exc
             if resp.status_code in (401, 403):
                 raise RerankConfigError(

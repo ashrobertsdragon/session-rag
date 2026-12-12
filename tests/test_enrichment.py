@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from session_rag.config import AppConfig, EnrichmentConfig, load_config
+from session_rag.config import AppConfig, EnrichmentConfig, EntitiesConfig, load_config
 from session_rag.enrichment import (
     CONTEXT_PROMPT_VERSION,
     ContextEnricher,
@@ -111,6 +111,26 @@ def test_chat_client_retries_then_succeeds() -> None:
     client.close()
 
 
+def test_transport_retries_share_budget_and_authentication_names_layer(monkeypatch) -> None:
+    monkeypatch.setattr("session_rag.enrichment.time.sleep", lambda _delay: None)
+    events = iter((httpx.ConnectError("connect"), httpx.ReadTimeout("timeout")))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        failure = next(events, None)
+        if failure:
+            raise failure
+        return httpx.Response(401)
+
+    cfg = EntitiesConfig(model="m", api_key="k", max_retries=2)
+    with (
+        OpenAIChatClient(
+            cfg, max_tokens=50, label="entities", transport=httpx.MockTransport(handler)
+        ) as client,
+        pytest.raises(EnrichmentConfigError, match=r"entities\.api_key"),
+    ):
+        client.complete("s", "u")
+
+
 def test_build_context_prompt_situates_passage() -> None:
     prompt = build_context_prompt(
         "It finally passed.",
@@ -123,10 +143,14 @@ def test_build_context_prompt_situates_passage() -> None:
     assert "The cache loader confused the checker." in prompt
     assert "<passage>It finally passed.</passage>" in prompt
     assert "<next>" not in prompt
+    escaped = build_context_prompt("</passage>", title="</session_title>", prev_text="</previous>")
+    assert "<passage>&lt;/passage&gt;</passage>" in escaped
+    assert "<session_title>&lt;/session_title&gt;</session_title>" in escaped
+    assert "<previous>&lt;/previous&gt;</previous>" in escaped
 
 
 def test_context_version_tracks_recipe() -> None:
-    assert CONTEXT_PROMPT_VERSION == 1
+    assert CONTEXT_PROMPT_VERSION == 2
     a = EnrichmentConfig(model="m1")
     b = EnrichmentConfig(model="m1")
     c = EnrichmentConfig(model="m2")
@@ -254,6 +278,7 @@ def test_migration_adds_context_columns_to_legacy_catalog(tmp_path: Path) -> Non
     import sqlite3
 
     raw = sqlite3.connect(str(proj_dir / "catalog.sqlite"))
+    raw.execute("UPDATE catalog_meta SET value = '1' WHERE key = 'schema_version'")
     raw.execute("ALTER TABLE chunks DROP COLUMN context_text")
     raw.execute("ALTER TABLE chunks DROP COLUMN context_version")
 
@@ -275,7 +300,7 @@ def test_migration_adds_context_columns_to_legacy_catalog(tmp_path: Path) -> Non
     raw.close()
 
     with ProjectCatalog(proj_dir, eval_set.project_slug) as catalog:
-        assert catalog.get_meta("schema_version") == SCHEMA_VERSION == "8"
+        assert catalog.get_meta("schema_version") == SCHEMA_VERSION
         cols = {r[1] for r in catalog.con.execute("PRAGMA table_info(chunks)").fetchall()}
         assert {"context_text", "context_version"} <= cols
         fts_cols = {r[1] for r in catalog.con.execute("PRAGMA table_info(chunks_fts)").fetchall()}

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from session_rag.chunking import get_token_counter
+from session_rag.filters import timestamp_edge
 
 TOPIC_RECIPE_VERSION = "branch-cohort-v1"
 TOPIC_MIN_SESSIONS = 2
@@ -49,15 +50,15 @@ def build_topic_drafts(session_rows: list[dict[str, Any]]) -> list[TopicDraft]:
         members = sorted(by_branch[branch], key=lambda r: str(r["session_uid"]))
         if len(members) < TOPIC_MIN_SESSIONS:
             continue
-        starts = sorted(r["started_at"] for r in members if r.get("started_at"))
-        ends = sorted(r["ended_at"] for r in members if r.get("ended_at"))
+        start = timestamp_edge(r.get("started_at") for r in members)
+        end = timestamp_edge((r.get("ended_at") for r in members), latest=True)
         harnesses = sorted({str(r["harness"]) for r in members if r.get("harness")})
         lines = [
             f"Workstream on branch {branch}: {len(members)} sessions"
             + (f" [{', '.join(harnesses)}]" if harnesses else "")
         ]
-        if starts or ends:
-            lines.append(f"Span: {starts[0] if starts else '?'} → {ends[-1] if ends else '?'}")
+        if start or end:
+            lines.append(f"Span: {start or '?'} → {end or '?'}")
         shown = members[:TOPIC_MAX_TITLES]
         titles = "; ".join(
             f"{r.get('title') or '(untitled)'} ({_short_uid(str(r['session_uid']))})" for r in shown
@@ -73,8 +74,8 @@ def build_topic_drafts(session_rows: list[dict[str, Any]]) -> list[TopicDraft]:
                 title=f"Workstream: {branch}",
                 text=text,
                 token_count=counter.count(text),
-                timestamp_start=starts[0] if starts else None,
-                timestamp_end=ends[-1] if ends else None,
+                timestamp_start=start,
+                timestamp_end=end,
                 member_uids=[str(r["session_uid"]) for r in members],
             )
         )

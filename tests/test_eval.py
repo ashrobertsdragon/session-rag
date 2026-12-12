@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import pytest
 
+from session_rag.cli import main as cli_main
 from session_rag.config import AppConfig
 from session_rag.eval import (
     EvalQuery,
@@ -92,18 +94,33 @@ def test_eval_query_from_dict_validates_grades() -> None:
 
 
 def test_eval_query_from_dict_parses_filters() -> None:
+    expected = {
+        "harnesses": ["muse"],
+        "record_kinds": ["artifact"],
+        "since": "2026-11-20",
+        "until": "2026-11-30",
+        "order": "oldest",
+        "include_global": True,
+        "include_subagents": True,
+        "branches": ["feature"],
+        "models": ["muse-pro"],
+        "profiles": ["default"],
+        "agent_roles": ["reviewer"],
+        "roles": ["assistant"],
+        "tools": ["run_command"],
+        "has_tools": False,
+        "exclude_sessions": ["skipped"],
+    }
     q = EvalQuery.from_dict(
         {
             "query_id": "q1",
             "query": "hi",
             "relevant": {"c1": 1},
-            "filters": {"record_kinds": ["artifact"], "include_subagents": True},
+            "filters": expected,
             "mode": "fts5",
         }
     )
-    assert q.filters is not None
-    assert q.filters.record_kinds == ["artifact"]
-    assert q.filters.include_subagents is True
+    assert q.filters == SearchFilters(**expected)
     assert q.mode == "fts5"
 
 
@@ -130,6 +147,70 @@ def test_load_eval_set_from_path(tmp_path) -> None:
     eval_set = load_eval_set(str(path))
     assert eval_set.name == "custom"
     assert len(eval_set.queries) == 1
+
+
+def test_cli_topic_eval_and_markdown(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    eval_path = tmp_path / "topic.json"
+    eval_path.write_text(
+        json.dumps(
+            {
+                "level": "topic",
+                "project_slug": "eval-topic-workstream",
+                "sessions": [
+                    {
+                        "session_uid": f"muse:default:eval-topic-{i}",
+                        "title": "Cache tuning",
+                        "git_branch": "cache-tuning",
+                        "model": "muse-pro",
+                        "passages": [{"chunk_id": f"chunk-{i}", "text": "Tune the cache limit."}],
+                    }
+                    for i in range(2)
+                ],
+                "queries": [
+                    {
+                        "query_id": "topic",
+                        "query": "cache tuning",
+                        "relevant": {"topic:cache-tuning": 2},
+                        "filters": {"branches": ["cache-tuning"], "models": ["muse-pro"]},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        cli_main(
+            ["eval", "--eval-set", str(eval_path), "--level", "topic", "--mode", "fts5", "--json"]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["queries"][0]["retrieved"] == ["topic:cache-tuning"]
+    assert report["mean_mrr"] == 1.0
+
+    cfg = AppConfig(store_dir=tmp_path / "store")
+    corpus = load_eval_set(str(eval_path))
+    build_eval_catalog(corpus, cfg)
+    args = [
+        "--store-dir",
+        str(cfg.store_dir),
+        "query",
+        "cache tuning",
+        "--project",
+        corpus.project_slug,
+        "--level",
+        "topic",
+        "--mode",
+        "fts5",
+        "--presentation",
+        "compact",
+    ]
+    assert cli_main(args) == 0
+    markdown = capsys.readouterr().out
+    assert "## 1. Workstream: cache-tuning" in markdown
+    assert "[/]" not in markdown
+    assert "[Evidence `chunk-0`](session-rag://" in markdown
+    assert "Tune the cache limit" not in markdown
 
 
 def _run_baseline(tmp_path, mode: str = "fts5"):
