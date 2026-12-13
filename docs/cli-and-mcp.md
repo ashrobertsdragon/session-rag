@@ -72,6 +72,7 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--level` | `chunk` | `chunk` (evidence passages), `session` (session/artifact summaries with up to 3 expanded evidence children each; FTS-only, ignores `--mode`), `passage` (focused passages expanded to parent chunks; FTS-only, ignores `--mode`), or `topic` (workstream summaries with member evidence; FTS-only, ignores `--mode`). |
 | `--limit N` | `5` | Maximum hits to return. |
 | `--include-global` | `false` | Also search the `_global` store and merge by score. |
+| `--include-subagents` | `false` | Include `subagent_transcript` chunks (excluded by default). |
 | `--full-text` | `false` | Include full chunk text instead of snippets. |
 | `--presentation` | `snippet` | Hit presentation for Markdown and JSON: `compact` (metadata and URIs), `snippet`, or `full`. `--full-text` forces `full`. |
 | `--max-tokens N` | None | Token budget estimate for the rendered output. Complete hits form a ranked prefix. Later hits become URI stubs when they fit, and the response reports omissions. |
@@ -90,6 +91,7 @@ uv run session-rag timeline [OPTIONS]
 | `--harness LIST` | None | Comma-separated harness filter. |
 | `--branch LIST` | None | Comma-separated git branch filter. |
 | `--include-subagents` | `false` | Include `is_subagent = 1` sessions. |
+| `--include-summaries` | `false` | Include full `agf_summaries` arrays in JSON output. |
 | `--limit N` | `20` | Page size. |
 | `--offset N` | `0` | Pagination offset. |
 | `--json` | `false` | Emit JSON output. |
@@ -117,6 +119,7 @@ uv run session-rag artifacts [OPTIONS]
 | --- | --- | --- |
 | `--project TARGET` | `.` | Project path or slug. |
 | `--kind LIST` | None | Comma-separated kinds (`artifact,memory`). |
+| `--full-summary` | `false` | Return untruncated artifact summaries in JSON output. |
 | `--json` | `false` | Emit JSON output. |
 
 ### `export` — Export project chunks to JSONL / Parquet
@@ -172,7 +175,7 @@ uv run session-rag stats [--project TARGET] [--json]
 uv run session-rag validate-config
 ```
 
-Prints JSON reporting `config_path`, `store_dir`, `chunker_fingerprint`, `agf_enabled`, `agf_binary`, `agf_executable`, per-harness root existence checks, and `explicit_projects`.
+Prints JSON reporting `config_path`, `store_dir`, `chunker_fingerprint`, `agf_enabled`, `agf_binary`, `agf_executable`, per-harness root existence checks, `embeddings`, `qdrant`, `retriever`, `rerank`, `enrichment`, `claims`, `entities`, and `explicit_projects`.
 
 ### `init-integration` — Generate harness setup snippets
 
@@ -232,9 +235,9 @@ Every MCP tool is annotated with `readOnlyHint=True`, `destructiveHint=False`, `
 }
 ```
 
-When `mcp.auto_refresh = true` (and `--no-auto-refresh` is not passed), search and listing tools (`search_project_history`, `list_project_sessions`, `list_project_artifacts`, `get_project_export_status`) trigger `refresh_project_if_stale(target)` subject to `mcp.refresh_cooldown_seconds` (default `60`s). ID-based point lookups (`get_artifact`, `get_session_turns`) read directly from SQLite without refreshing on a cache hit, and retry once after a stale refresh only on a cache miss.
+When `mcp.auto_refresh = true` (and `--no-auto-refresh` is not passed), search and listing tools (`search_project_history`, `list_project_sessions`, `list_project_artifacts`, `search_claims`, `search_entities`, `get_project_export_status`) trigger `refresh_project_if_stale(target)` subject to `mcp.refresh_cooldown_seconds` (default `60`s). ID-based point lookups (`get_artifact`, `get_session_turns`) and `session-rag://` MCP resource template reads read directly from SQLite without refreshing on a cache hit, and retry once after a stale refresh only on a cache miss.
 
-All constrained parameters (`mode`, `harnesses`, `record_kinds`, `kinds`) expose JSON Schema `enum`s and descriptions and raise `ToolError` listing valid values on mismatch.
+All constrained parameters (`mode`, `order`, `level`, `presentation`, `harnesses`, `record_kinds`, `kinds`, `claim_types`, `entity_types`) expose JSON Schema `enum`s and descriptions and raise `ToolError` listing valid values on mismatch.
 
 ### Tools
 

@@ -28,7 +28,7 @@ By default, exports are written atomically to `<store_dir>/projects/<project_slu
 | --- | --- |
 | `chunks.jsonl` | Newline-delimited JSON objects matching the chunk export schema. |
 | `chunks.parquet` | Zstd-compressed PyArrow Parquet table using `PARQUET_SCHEMA` (`src/session_rag/exporters.py`). |
-| `manifest.json` | Export metadata (`schema_version`, `project_slug`, `exported_at`, `latest_changelog_seq`, `chunker_fingerprint`, `chunk_count`, `total_tokens`, `counts_by_harness`, `counts_by_kind`, and `files` with `path`, `sha256`, `size_bytes`). |
+| `manifest.json` | Export metadata (`schema_version` = `2`, `project_slug`, `exported_at`, `latest_changelog_seq`, `chunker_fingerprint`, `chunk_count`, `total_tokens`, `counts_by_harness`, `counts_by_kind`, and `files` with `path`, `sha256`, `size_bytes`). |
 
 Trigger or filter exports directly:
 
@@ -39,7 +39,7 @@ uv run session-rag export --project rag --harness claude,codex --since 2026-11-0
 
 ## Chunk Schema (JSONL & Parquet)
 
-Every row in `chunks.jsonl` and `chunks.parquet` contains these 35 strongly typed fields:
+Every row in `chunks.jsonl` and `chunks.parquet` contains these 37 strongly typed fields:
 
 | Field | Parquet Type | Description |
 | --- | --- | --- |
@@ -98,7 +98,9 @@ Each line on stdout is a JSON object representing the latest operation (`upsert`
   "chunk_id": "a1b2c3d4...",
   "content_hash": "...",
   "recorded_at": "2026-11-29T18:00:00Z",
-  "chunk": { "...": "full 35-field export dict (null when op == 'delete')" }
+  "session_uid": "claude:default:abc...",
+  "artifact_uid": null,
+  "chunk": { "...": "full 37-field export dict (null when op == 'delete')" }
 }
 ```
 
@@ -137,7 +139,15 @@ external_timeout_seconds = 10
        "record_kinds": null,
        "since": "2026-11-01T00:00:00Z",
        "until": null,
-       "include_subagents": false
+       "include_subagents": false,
+       "branches": null,
+       "models": null,
+       "profiles": null,
+       "agent_roles": null,
+       "roles": null,
+       "tools": null,
+       "has_tools": null,
+       "exclude_sessions": null
      }
    }
    ```
@@ -151,4 +161,4 @@ external_timeout_seconds = 10
    ]
    ```
 
-`HybridRetriever` (`src/session_rag/retriever.py`) combines the FTS5 results and external results using Reciprocal Rank Fusion (`score = sum(1 / (60 + rank))`), tagging `retrieval_source` as `"hybrid_rrf"`, `"fts5"`, or `"external"`. If the external command fails, times out, or returns non-JSON, `session-rag` logs a warning and gracefully falls back to FTS5 results.
+`HybridRetriever` (`src/session_rag/retriever.py`) combines the FTS5, Qdrant, external, and optional activity-graph legs using configurable weighted Reciprocal Rank Fusion (`score = sum(weight / (rrf_k + rank))`, `rrf_k = 60.0` default), tagging `retrieval_source` as `"hybrid_rrf"`, `"fts5"`, `"qdrant"`, `"external"`, or `"graph"` (with a `"+rerank"` suffix when cross-encoder reranked). If the external command fails, times out, or returns non-JSON, `session-rag` logs a warning and gracefully falls back to the remaining backends.

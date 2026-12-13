@@ -241,7 +241,7 @@ Optional cross-encoder reranking applied to the candidate shortlist after FTS5/v
 | `max_candidates` | int | `20` | Shortlist size sent to the reranker (top `limit` returned after reordering). |
 | `max_input_tokens` | int | `512` | Per-passage truncation budget before scoring. |
 | `timeout_seconds` | float | `15.0` | Per-request HTTP timeout. |
-| `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
+| `max_retries` | int | `1` | Retries on connection errors, timeouts, and 429/5xx responses, with `Retry-After` support. |
 
 The `llama_cpp` provider expects a `llama-server` started with `--reranking` and a GGUF rerank model (e.g. `Qwen3-Reranker-0.6B`); note this is a different model — and usually a different port — than the `[embeddings.llama_cpp]` embedding server.
 
@@ -258,7 +258,7 @@ Optional contextual indexing keys (Contextual Retrieval): each fresh chunk gets 
 | `max_context_tokens` | int | `150` | Token budget for the generated key (also sent as `max_tokens`). |
 | `neighbor_chars` | int | `1500` | Previous/next chunk characters included as prompt context. |
 | `timeout_seconds` | float | `30.0` | Per-request HTTP timeout. |
-| `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
+| `max_retries` | int | `1` | Retries on connection errors, timeouts, and 429/5xx responses, with `Retry-After` support. |
 
 ## `[claims]`
 
@@ -273,7 +273,7 @@ Optional historical claims index (Graphiti-style bi-temporal provenance): each c
 | `max_claims_per_chunk` | int | `5` | Maximum claims extracted per chunk (part of the recipe fingerprint). |
 | `max_tokens` | int | `600` | Token budget for the extraction response. |
 | `timeout_seconds` | float | `30.0` | Per-request HTTP timeout. |
-| `max_retries` | int | `1` | Retries on 429/5xx with `Retry-After` support. |
+| `max_retries` | int | `1` | Retries on connection errors, timeouts, and 429/5xx responses, with `Retry-After` support. |
 
 ## `[entities]`
 

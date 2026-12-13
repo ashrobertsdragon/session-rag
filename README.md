@@ -15,9 +15,9 @@ It unifies coding-agent history across four harnesses—**Codex**, **Antigravity
 - **Incremental & lock-safe**: Skips unchanged files by `(mtime_ns, size_bytes)` and `sha256` in `registry.sqlite`, and serializes per-project catalog writes with exclusive advisory `flock` (`.sync.lock`) and SQLite `BEGIN IMMEDIATE` WAL transactions.
 - **Secret redaction & sensitive-file denylist**: Never opens auth/credential files (`auth.json`, `*oauth*`, `*secret*`, `.env*`, `*.pem`, `*.key`) and redacts 13 built-in credential patterns (API keys, JWTs, PEM blocks, DB URIs, auth headers, env secrets) plus custom regexes before persisting or exporting.
 - **Turn- and heading-aware chunking**: Formats sessions and Markdown artifacts into ~1500–2000-token chunks (`cl100k_base` via `tiktoken`, with overlap and offline fallback) and tracks exact chunk deltas in `chunk_changelog`.
-- **Built-in FTS5 + Qdrant hybrid vector retrieval**: Searches locally via SQLite FTS5 BM25, built-in Qdrant semantic vector search (with local `llama.cpp` or OpenAI-compatible API embeddings), or an optional external semantic retriever via weighted Reciprocal Rank Fusion (RRF).
-- **Managed Qdrant & incremental embedding sync**: Dedicated `qdrant/qdrant:latest` Docker container (`127.0.0.1:6335`), multitenant per-profile collections (`project_slug` tenant index), and watermarked `chunk_changelog` delta syncing via `session-rag embed`.
-- **Read-only MCP server**: Exposes 7 read-only tools over stdio (`mcp` library) with optional cooldown-gated on-read auto-refresh and explicit untrusted-data framing.
+- **Built-in FTS5 + Qdrant hybrid vector retrieval**: Searches locally via SQLite FTS5 BM25, built-in Qdrant semantic vector search (with local `llama.cpp` or OpenAI-compatible API embeddings), or an optional external semantic retriever via weighted Reciprocal Rank Fusion (RRF), with multi-level retrieval (`chunk`, `session`, `passage`, `topic`), composable view filters, temporal ordering, dedup/MMR diversity, optional cross-encoder reranking, and bounded activity-graph expansion (BFS or experimental PPR).
+- **Managed Qdrant & incremental embedding sync**: Dedicated `qdrant/qdrant:latest` Docker container (`127.0.0.1:6335`), multitenant per-profile collections (`project_slug` tenant index), and watermarked `chunk_changelog` delta syncing via `session-rag embed` (with optional contextual enrichment, experimental `late_window` embedding, and opt-in claims/entity extraction).
+- **Read-only MCP server & filesystem projection**: Exposes 9 read-only tools and 6 `session-rag://` resource templates over stdio (`mcp` library) with token-budgeted presentation, optional cooldown-gated on-read auto-refresh, and explicit untrusted-data framing, plus `project-fs` read-only Markdown/JSON snapshots and `eval` retrieval baselines.
 - **Embedding-ready exports**: Writes atomic `chunks.jsonl`, zstd-compressed `chunks.parquet`, `manifest.json`, and an incremental `changes` JSONL changelog feed.
 
 ## Requirements
@@ -81,7 +81,7 @@ By default, state lives under `$XDG_DATA_HOME/session-rag` (falling back to `~/.
 └── projects/
     └── <project_slug>/
         ├── .sync.lock              # Exclusive advisory flock for concurrent hooks/syncs
-        ├── catalog.sqlite          # Normalized sessions, turns, artifacts, chunks, chunks_fts, chunk_changelog
+        ├── catalog.sqlite          # Normalized sessions, turns, artifacts, chunks, FTS5 indexes, summaries, passages, graph, topics, claims, entities, extraction_state, chunk_changelog
         ├── project.json            # Human-readable project manifest & stats
         └── exports/
             ├── chunks.jsonl        # Atomic JSONL chunk export
@@ -93,7 +93,7 @@ By default, state lives under `$XDG_DATA_HOME/session-rag` (falling back to `~/.
 
 - [Architecture & Data Flow](docs/architecture.md) — System design, project identity resolution, SQLite schemas, chunking, redaction, and concurrency model.
 - [Configuration Guide](docs/configuration.md) — `config.toml` reference, multi-profile harness roots, `agf` enrichment, filtering, redaction, and project mappings.
-- [CLI & MCP Reference](docs/cli-and-mcp.md) — Every CLI subcommand/flag and all 7 read-only MCP tools with parameters and response structure.
+- [CLI & MCP Reference](docs/cli-and-mcp.md) — Every CLI subcommand/flag and all 9 read-only MCP tools and 6 resource templates with parameters and response structure.
 - [RAG Exports & Retrieval Integration](docs/exports-and-rag.md) — `chunks.jsonl` / `chunks.parquet` schema, incremental `changes` feed, `post_sync_command`, and external vector retriever (RRF) protocol.
 
 See [config.example.toml](config.example.toml) for a commented configuration template, and [harness-forensics.md](harness-forensics.md) for local harness storage observations.
