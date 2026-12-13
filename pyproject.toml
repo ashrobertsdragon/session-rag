@@ -1,7 +1,3 @@
-[build-system]
-requires = ["hatchling>=1.25"]
-build-backend = "hatchling.build"
-
 [project]
 name = "session-rag"
 version = "0.1.0"
@@ -9,11 +5,11 @@ description = "Project-first AI agent session collector, per-project SQLite/FTS5
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "httpx>=0.27",
-    "mcp>=1.6",
-    "pyarrow>=18.0",
-    "tiktoken>=0.8",
-    "zstandard>=0.23",
+  "httpx>=0.27",
+  "mcp>=1.6",
+  "pyarrow>=18.0",
+  "tiktoken>=0.8",
+  "zstandard>=0.23",
 ]
 
 [project.scripts]
@@ -21,21 +17,35 @@ session-rag = "session_rag.cli:main"
 
 [dependency-groups]
 dev = [
-    "pytest>=8.0",
-    "ruff>=0.9",
+  "pytest>=9",
+  "ruff>=0.17",
 ]
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/session_rag"]
+[build-system]
+requires = ["uv_build>=0.9.5,<=1.0.0"]
+build-backend = "uv_build"
 
-[tool.pytest.ini_options]
+[tool.pytest]
+addopts = ["-rf"]
+minversion = "9.0"
+pythonpath = ["src"]
 testpaths = ["tests"]
-addopts = "-ra"
 
 [tool.ruff]
-line-length = 100
+line-length = 80
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
-ignore = ["E501"]
+ignore = ["A002", "ANN003", "ANN204", "ANN401", "D100", "D417"]
+select = ["A", "ANN", "D", "E", "F", "I", "N", "UP", "W"]
+
+[tool.ruff.lint.flake8-annotations]
+mypy-init-return = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+ignore-decorators = ["typing.overload"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py" = ["D104", "E402"]
+"**/{tests,docs}/*" = ["ANN001", "ANN201", "D", "E402", "E501", "I001"]
