@@ -1,4 +1,7 @@
-"""Qdrant REST vector store client (multitenant per-profile collection via httpx)."""
+"""Qdrant REST vector store client.
+
+Uses one multitenant per-profile collection via httpx.
+"""
 
 from __future__ import annotations
 
@@ -22,7 +25,10 @@ class VectorStoreConnectionError(VectorStoreError):
 
 
 class VectorStoreDimensionError(VectorStoreError):
-    """Raised when an existing Qdrant collection has a mismatched vector dimension."""
+    """Qdrant collection vector dimension mismatch.
+
+    Raised when an existing collection disagrees with the embedder.
+    """
 
 
 def chunk_id_to_point_id(chunk_id: str) -> str:
@@ -35,8 +41,13 @@ def chunk_id_to_point_id(chunk_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"session-rag:{chunk_id}"))
 
 
-def chunk_to_qdrant_payload(chunk: ChunkRecord | dict[str, Any]) -> dict[str, Any]:
-    """Build a compact filter/provenance payload (full text stays in catalog.sqlite)."""
+def chunk_to_qdrant_payload(
+    chunk: ChunkRecord | dict[str, Any],
+) -> dict[str, Any]:
+    """Build a compact filter/provenance payload.
+
+    Full text stays in catalog.sqlite; only metadata is stored.
+    """
     if isinstance(chunk, ChunkRecord):
         return {
             "chunk_id": chunk.chunk_id,
@@ -74,18 +85,29 @@ def chunk_to_qdrant_payload(chunk: ChunkRecord | dict[str, Any]) -> dict[str, An
     }
 
 
-def build_qdrant_filter(project_slug: str, filters: SearchFilters) -> dict[str, Any]:
+def build_qdrant_filter(
+    project_slug: str, filters: SearchFilters
+) -> dict[str, Any]:
     """Build Qdrant REST filter matching Fts5Retriever semantics."""
     must: list[dict[str, Any]] = []
     if filters.include_global and project_slug != GLOBAL_SLUG:
-        must.append({"key": "project_slug", "match": {"any": [project_slug, GLOBAL_SLUG]}})
+        must.append(
+            {
+                "key": "project_slug",
+                "match": {"any": [project_slug, GLOBAL_SLUG]},
+            }
+        )
     else:
         must.append({"key": "project_slug", "match": {"value": project_slug}})
 
     if filters.harnesses:
-        must.append({"key": "harness", "match": {"any": list(filters.harnesses)}})
+        must.append(
+            {"key": "harness", "match": {"any": list(filters.harnesses)}}
+        )
     if filters.record_kinds:
-        must.append({"key": "record_kind", "match": {"any": list(filters.record_kinds)}})
+        must.append(
+            {"key": "record_kind", "match": {"any": list(filters.record_kinds)}}
+        )
     for bound, operator in (
         (normalize_search_bound(filters.since), "gte"),
         (normalize_search_bound(filters.until, end_of_day=True), "lte"),
@@ -94,15 +116,27 @@ def build_qdrant_filter(project_slug: str, filters: SearchFilters) -> dict[str, 
             columns = ("timestamp_end", "timestamp_start")
             if operator == "lte":
                 columns = columns[::-1]
-            must.append({"should": [{"key": key, "range": {operator: bound}} for key in columns]})
+            must.append(
+                {
+                    "should": [
+                        {"key": key, "range": {operator: bound}}
+                        for key in columns
+                    ]
+                }
+            )
     out: dict[str, Any] = {"must": must}
     if filters.excludes_subagents():
-        out["must_not"] = [{"key": "record_kind", "match": {"value": "subagent_transcript"}}]
+        out["must_not"] = [
+            {"key": "record_kind", "match": {"value": "subagent_transcript"}}
+        ]
     return out
 
 
 class QdrantVectorStore:
-    """REST client for Qdrant v1.16+ collections, multitenant payload indexes, and point search."""
+    """REST client for Qdrant collections.
+
+    Manages multitenant payload indexes and point search.
+    """
 
     def __init__(
         self,
@@ -112,6 +146,7 @@ class QdrantVectorStore:
         for_query: bool = False,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        """Configure the client for one collection."""
         self.cfg = qdrant_cfg
         self.collection_name = collection_name
         self.base_url = qdrant_cfg.url.rstrip("/")
@@ -121,7 +156,11 @@ class QdrantVectorStore:
         if api_key:
             headers["api-key"] = api_key
 
-        timeout = qdrant_cfg.query_timeout_seconds if for_query else qdrant_cfg.timeout_seconds
+        timeout = (
+            qdrant_cfg.query_timeout_seconds
+            if for_query
+            else qdrant_cfg.timeout_seconds
+        )
         self._client = httpx.Client(
             timeout=timeout,
             headers=headers,
@@ -129,12 +168,15 @@ class QdrantVectorStore:
         )
 
     def close(self) -> None:
+        """Close the underlying HTTP client."""
         self._client.close()
 
     def __enter__(self) -> QdrantVectorStore:
+        """Return this store as a context manager."""
         return self
 
     def __exit__(self, *args: Any) -> None:
+        """Close the store on context manager exit."""
         self.close()
 
     def _request(
@@ -152,7 +194,9 @@ class QdrantVectorStore:
                 method,
                 url,
                 json=json_body,
-                timeout=timeout if timeout is not None else self._client.timeout,
+                timeout=timeout
+                if timeout is not None
+                else self._client.timeout,
             )
         except httpx.TransportError as exc:
             raise VectorStoreConnectionError(
@@ -164,7 +208,8 @@ class QdrantVectorStore:
         if not (200 <= resp.status_code < 300):
             preview = resp.text[:300].strip()
             raise VectorStoreError(
-                f"Qdrant {method} {path} failed with HTTP {resp.status_code}: {preview}"
+                f"Qdrant {method} {path} failed "
+                f"with HTTP {resp.status_code}: {preview}"
             )
         return resp
 
@@ -208,8 +253,12 @@ class QdrantVectorStore:
             }
 
         result = col_resp.json().get("result") or {}
-        vectors_cfg = ((result.get("config") or {}).get("params") or {}).get("vectors") or {}
-        vec_size = vectors_cfg.get("size") if isinstance(vectors_cfg, dict) else None
+        vectors_cfg = ((result.get("config") or {}).get("params") or {}).get(
+            "vectors"
+        ) or {}
+        vec_size = (
+            vectors_cfg.get("size") if isinstance(vectors_cfg, dict) else None
+        )
         return {
             "ok": True,
             "url": self.base_url,
@@ -239,15 +288,27 @@ class QdrantVectorStore:
             )
 
     def ensure_collection(self, vector_size: int) -> bool:
-        """Create multitenant collection + payload indexes if missing, or verify vector_size."""
-        resp = self._request("GET", f"/collections/{self.collection_name}", allow_404=True)
+        """Create the collection and payload indexes if missing.
+
+        Verifies vector_size against an existing collection.
+        """
+        resp = self._request(
+            "GET", f"/collections/{self.collection_name}", allow_404=True
+        )
         if resp.status_code == 200:
             result = resp.json().get("result") or {}
-            vectors_cfg = ((result.get("config") or {}).get("params") or {}).get("vectors") or {}
-            existing_size = vectors_cfg.get("size") if isinstance(vectors_cfg, dict) else None
+            vectors_cfg = (
+                (result.get("config") or {}).get("params") or {}
+            ).get("vectors") or {}
+            existing_size = (
+                vectors_cfg.get("size")
+                if isinstance(vectors_cfg, dict)
+                else None
+            )
             if existing_size is not None and int(existing_size) != vector_size:
                 raise VectorStoreDimensionError(
-                    f"Qdrant collection '{self.collection_name}' has vector size {existing_size}, "
+                    f"Qdrant collection '{self.collection_name}' "
+                    f"has vector size {existing_size}, "
                     f"but embedder produced size {vector_size}."
                 )
             self._ensure_payload_indexes()
@@ -269,10 +330,14 @@ class QdrantVectorStore:
         chunks: list[ChunkRecord | dict[str, Any]],
         vectors: list[list[float]],
     ) -> int:
-        """Upsert chunks + embedding vectors in batches; returns total upserted points."""
+        """Upsert chunks and vectors in batches.
+
+        Returns the total number of upserted points.
+        """
         if len(chunks) != len(vectors):
             raise ValueError(
-                f"Chunk/vector count mismatch: {len(chunks)} chunks vs {len(vectors)} vectors"
+                f"Chunk/vector count mismatch: {len(chunks)} chunks "
+                f"vs {len(vectors)} vectors"
             )
         if not chunks:
             return 0
@@ -301,7 +366,10 @@ class QdrantVectorStore:
         return total
 
     def delete_chunk_ids(self, chunk_ids: list[str]) -> int:
-        """Delete points by chunk_id in batches; ignores 404 if collection does not exist."""
+        """Delete points by chunk_id in batches.
+
+        Ignores 404 when the collection does not exist.
+        """
         if not chunk_ids:
             return 0
         bs = max(1, self.cfg.upsert_batch_size)
@@ -321,12 +389,22 @@ class QdrantVectorStore:
         return total
 
     def delete_project(self, project_slug: str) -> None:
-        """Delete all points belonging to one project_slug (no-op if collection missing)."""
+        """Delete all points for one project_slug.
+
+        No-op when the collection is missing.
+        """
         self._request(
             "POST",
             f"/collections/{self.collection_name}/points/delete?wait=true",
             json_body={
-                "filter": {"must": [{"key": "project_slug", "match": {"value": project_slug}}]}
+                "filter": {
+                    "must": [
+                        {
+                            "key": "project_slug",
+                            "match": {"value": project_slug},
+                        }
+                    ]
+                }
             },
             allow_404=True,
         )
@@ -335,7 +413,11 @@ class QdrantVectorStore:
         """Return exact point count for the collection or one project_slug."""
         body: dict[str, Any] = {"exact": True}
         if project_slug is not None:
-            body["filter"] = {"must": [{"key": "project_slug", "match": {"value": project_slug}}]}
+            body["filter"] = {
+                "must": [
+                    {"key": "project_slug", "match": {"value": project_slug}}
+                ]
+            }
         resp = self._request(
             "POST",
             f"/collections/{self.collection_name}/points/count",
@@ -355,7 +437,10 @@ class QdrantVectorStore:
         limit: int,
         score_threshold: float | None = None,
     ) -> list[tuple[str, str, float]]:
-        """Run filtered semantic vector search and return (chunk_id, project_slug, score)."""
+        """Run filtered vector search.
+
+        Returns (chunk_id, project_slug, score) tuples.
+        """
         body: dict[str, Any] = {
             "query": query_vector,
             "filter": build_qdrant_filter(project_slug, filters),

@@ -41,7 +41,9 @@ def test_bounded_range_selects_window(tmp_path: Path) -> None:
     hits = HybridRetriever(cfg).search(
         slug,
         "cache",
-        SearchFilters(since="2026-11-19T00:00:00Z", until="2026-11-20T10:00:10Z"),
+        SearchFilters(
+            since="2026-11-19T00:00:00Z", until="2026-11-20T10:00:10Z"
+        ),
         limit=10,
         mode="fts5",
     )
@@ -52,7 +54,11 @@ def test_bounded_range_selects_window(tmp_path: Path) -> None:
 def test_since_only_unchanged(tmp_path: Path) -> None:
     cfg, slug = _eval_cfg(tmp_path)
     hits = HybridRetriever(cfg).search(
-        slug, "cache", SearchFilters(since="2026-11-20T00:00:00Z"), limit=10, mode="fts5"
+        slug,
+        "cache",
+        SearchFilters(since="2026-11-20T00:00:00Z"),
+        limit=10,
+        mode="fts5",
     )
     assert sorted(h.chunk_id for h in hits) == ["eval-c1", "eval-c2"]
 
@@ -96,7 +102,9 @@ def test_spanning_chunk_overlaps_interior_window(tmp_path: Path) -> None:
     hits = HybridRetriever(cfg).search(
         eval_set.project_slug,
         "zephyr",
-        SearchFilters(since="2026-11-20T00:00:00Z", until="2026-11-20T12:00:00Z"),
+        SearchFilters(
+            since="2026-11-20T00:00:00Z", until="2026-11-20T12:00:00Z"
+        ),
         limit=5,
         mode="fts5",
     )
@@ -107,9 +115,13 @@ def test_spanning_chunk_overlaps_interior_window(tmp_path: Path) -> None:
 def test_newest_and_oldest_ordering(tmp_path: Path) -> None:
     cfg, slug = _eval_cfg(tmp_path)
     retriever = HybridRetriever(cfg)
-    newest = retriever.search(slug, "JWKS", SearchFilters(order="newest"), limit=5, mode="fts5")
+    newest = retriever.search(
+        slug, "JWKS", SearchFilters(order="newest"), limit=5, mode="fts5"
+    )
     assert [h.chunk_id for h in newest] == ["eval-d1", "eval-b2", "eval-b1"]
-    oldest = retriever.search(slug, "JWKS", SearchFilters(order="oldest"), limit=5, mode="fts5")
+    oldest = retriever.search(
+        slug, "JWKS", SearchFilters(order="oldest"), limit=5, mode="fts5"
+    )
     assert [h.chunk_id for h in oldest] == ["eval-b1", "eval-b2", "eval-d1"]
 
 
@@ -134,11 +146,19 @@ def test_undated_chunks_sink_last(tmp_path: Path) -> None:
     eval_set = load_eval_set(_write_span_set(tmp_path))
     build_eval_catalog(eval_set, cfg)
     hits = HybridRetriever(cfg).search(
-        eval_set.project_slug, "zephyr", SearchFilters(order="newest"), limit=5, mode="fts5"
+        eval_set.project_slug,
+        "zephyr",
+        SearchFilters(order="newest"),
+        limit=5,
+        mode="fts5",
     )
     assert [h.chunk_id for h in hits] == ["span-wide", "span-undated"]
     hits = HybridRetriever(cfg).search(
-        eval_set.project_slug, "zephyr", SearchFilters(order="oldest"), limit=5, mode="fts5"
+        eval_set.project_slug,
+        "zephyr",
+        SearchFilters(order="oldest"),
+        limit=5,
+        mode="fts5",
     )
     assert [h.chunk_id for h in hits] == ["span-wide", "span-undated"]
 
@@ -146,12 +166,17 @@ def test_undated_chunks_sink_last(tmp_path: Path) -> None:
 def test_invalid_order_raises(tmp_path: Path) -> None:
     cfg, slug = _eval_cfg(tmp_path)
     with pytest.raises(ValueError, match="Invalid temporal order"):
-        HybridRetriever(cfg).search(slug, "JWKS", SearchFilters(order="sideways"), limit=5)
+        HybridRetriever(cfg).search(
+            slug, "JWKS", SearchFilters(order="sideways"), limit=5
+        )
 
 
 class _ReverseReranker:
     def rerank(self, query: str, documents: list[str]) -> list[RerankHit]:
-        return [RerankHit(index=i, score=float(i + 1)) for i in range(len(documents))]
+        return [
+            RerankHit(index=i, score=float(i + 1))
+            for i in range(len(documents))
+        ]
 
     def close(self) -> None: ...
 
@@ -172,7 +197,10 @@ def test_temporal_order_skips_rerank(tmp_path: Path) -> None:
 
 def test_qdrant_filter_includes_until_range() -> None:
     filt = build_qdrant_filter(
-        "demo", SearchFilters(since="2026-11-01T00:00:00Z", until="2026-11-30T00:00:00Z")
+        "demo",
+        SearchFilters(
+            since="2026-11-01T00:00:00Z", until="2026-11-30T00:00:00Z"
+        ),
     )
     ranges = [c for c in filt["must"] if "should" in c]
     assert {
@@ -187,15 +215,28 @@ def test_qdrant_filter_includes_until_range() -> None:
 
 def test_qdrant_datetime_bounds_normalize_offset_and_end_of_day() -> None:
     filt = build_qdrant_filter(
-        "demo", SearchFilters(since="2026-11-20T01:00:00+01:00", until="2026-11-20")
+        "demo",
+        SearchFilters(since="2026-11-20T01:00:00+01:00", until="2026-11-20"),
     )
-    lower, upper = [condition["should"] for condition in filt["must"] if "should" in condition]
-    assert all(condition["range"] == {"gte": "2026-11-20T00:00:00Z"} for condition in lower)
-    assert all(condition["range"] == {"lte": "2026-11-20T23:59:59.999999Z"} for condition in upper)
+    lower, upper = [
+        condition["should"]
+        for condition in filt["must"]
+        if "should" in condition
+    ]
+    assert all(
+        condition["range"] == {"gte": "2026-11-20T00:00:00Z"}
+        for condition in lower
+    )
+    assert all(
+        condition["range"] == {"lte": "2026-11-20T23:59:59.999999Z"}
+        for condition in upper
+    )
 
 
 @pytest.mark.parametrize("level", ["chunk", "passage"])
-def test_search_compares_legacy_timestamps_by_utc_instant(tmp_path: Path, level: str) -> None:
+def test_search_compares_legacy_timestamps_by_utc_instant(
+    tmp_path: Path, level: str
+) -> None:
     cfg = AppConfig(store_dir=tmp_path / "store")
     path = Path(_write_span_set(tmp_path))
     data = json.loads(path.read_text())
@@ -222,7 +263,9 @@ def test_search_compares_legacy_timestamps_by_utc_instant(tmp_path: Path, level:
     retriever = HybridRetriever(cfg)
 
     def search(filters: SearchFilters) -> list[str]:
-        hits = retriever.search(eval_set.project_slug, "zephyr", filters, mode="fts5", level=level)
+        hits = retriever.search(
+            eval_set.project_slug, "zephyr", filters, mode="fts5", level=level
+        )
         return [hit.chunk_id for hit in hits]
 
     assert search(SearchFilters(order="newest")) == [
@@ -238,11 +281,15 @@ def test_search_compares_legacy_timestamps_by_utc_instant(tmp_path: Path, level:
         "span-undated",
     ]
     assert search(
-        SearchFilters(since="2026-11-20T01:00:00+01:00", until="2026-11-20", order="newest")
+        SearchFilters(
+            since="2026-11-20T01:00:00+01:00",
+            until="2026-11-20",
+            order="newest",
+        )
     ) == ["span-wide", "early-end"]
-    assert search(SearchFilters(since="2026-11-20T23:59:59.999999Z", until="2026-11-20")) == [
-        "span-wide"
-    ]
+    assert search(
+        SearchFilters(since="2026-11-20T23:59:59.999999Z", until="2026-11-20")
+    ) == ["span-wide"]
 
 
 def test_external_payload_includes_until(tmp_path: Path, monkeypatch) -> None:
@@ -257,7 +304,7 @@ def test_external_payload_includes_until(tmp_path: Path, monkeypatch) -> None:
         stdout = json.dumps([{"chunk_id": "eval-b1", "score": 0.9}])
         stderr = ""
 
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd, **kwargs) -> Any:
         seen["cmd"] = cmd
         seen["payload"] = json.loads(kwargs["input"])
         return _Proc()

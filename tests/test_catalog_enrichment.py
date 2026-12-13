@@ -6,6 +6,7 @@ import asyncio
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,7 +14,11 @@ from session_rag.chunking import chunk_session
 from session_rag.claims import ClaimDraft, build_claim_records
 from session_rag.config import AppConfig
 from session_rag.enrichment import EnrichmentError
-from session_rag.entities import EntityDraft, ExtractionDraft, build_entity_records
+from session_rag.entities import (
+    EntityDraft,
+    ExtractionDraft,
+    build_entity_records,
+)
 from session_rag.mcp_server import create_mcp_server
 from session_rag.models import SessionRecord, TurnRecord
 from session_rag.pipeline import SyncPipeline
@@ -68,9 +73,15 @@ def test_migration_and_upsert_preserve_live_evidence(tmp_path: Path) -> None:
         )
         seq_before = catalog.latest_changelog_seq()
         rowid = catalog.con.execute("SELECT rowid FROM chunks").fetchone()[0]
-        catalog.con.execute("UPDATE catalog_meta SET value = '8' WHERE key = 'schema_version'")
-        catalog.con.execute("ALTER TABLE chunk_changelog DROP COLUMN session_uid")
-        catalog.con.execute("ALTER TABLE chunk_changelog DROP COLUMN artifact_uid")
+        catalog.con.execute(
+            "UPDATE catalog_meta SET value = '8' WHERE key = 'schema_version'"
+        )
+        catalog.con.execute(
+            "ALTER TABLE chunk_changelog DROP COLUMN session_uid"
+        )
+        catalog.con.execute(
+            "ALTER TABLE chunk_changelog DROP COLUMN artifact_uid"
+        )
         catalog.con.execute("ALTER TABLE chunks DROP COLUMN passage_recipe")
         catalog.con.execute("DROP TABLE extraction_state")
         catalog.con.execute(
@@ -87,23 +98,55 @@ def test_migration_and_upsert_preserve_live_evidence(tmp_path: Path) -> None:
 
     with ProjectCatalog(project_dir, "project") as catalog:
         assert catalog.get_meta("schema_version") == SCHEMA_VERSION
-        assert catalog.con.execute("SELECT COUNT(*) FROM claims_fts").fetchone()[0] == 1
-        assert catalog.con.execute("SELECT COUNT(*) FROM entities_fts").fetchone()[0] == 1
-        assert catalog.con.execute("SELECT mention_count FROM entities").fetchone()[0] == 1
+        assert (
+            catalog.con.execute("SELECT COUNT(*) FROM claims_fts").fetchone()[0]
+            == 1
+        )
+        assert (
+            catalog.con.execute("SELECT COUNT(*) FROM entities_fts").fetchone()[
+                0
+            ]
+            == 1
+        )
+        assert (
+            catalog.con.execute(
+                "SELECT mention_count FROM entities"
+            ).fetchone()[0]
+            == 1
+        )
         states = {chunk.chunk_id: (chunk.content_hash, "initial")}
-        assert catalog.load_claim_states("session_uid", session.session_uid) == states
-        assert catalog.load_entity_states("session_uid", session.session_uid) == states
+        assert (
+            catalog.load_claim_states("session_uid", session.session_uid)
+            == states
+        )
+        assert (
+            catalog.load_entity_states("session_uid", session.session_uid)
+            == states
+        )
         assert catalog.get_changes()[0].session_uid == session.session_uid
 
-        fresh = replace(chunk, context_text="", context_version=None, collected_at="later")
+        fresh = replace(
+            chunk, context_text="", context_version=None, collected_at="later"
+        )
         assert catalog.upsert_session(session, [fresh], passage_tokens=4) == 0
         assert catalog.latest_changelog_seq() == seq_before
-        assert catalog.con.execute("SELECT COUNT(*) FROM passages_fts").fetchone()[0] > 1
+        assert (
+            catalog.con.execute("SELECT COUNT(*) FROM passages_fts").fetchone()[
+                0
+            ]
+            > 1
+        )
         assert catalog.con.execute(
             "SELECT rowid, context_text, context_version FROM chunks"
         ).fetchone()[:] == (rowid, "stored context", "ctx-old")
-        assert catalog.load_claim_states("session_uid", session.session_uid) == states
-        assert catalog.load_entity_states("session_uid", session.session_uid) == states
+        assert (
+            catalog.load_claim_states("session_uid", session.session_uid)
+            == states
+        )
+        assert (
+            catalog.load_entity_states("session_uid", session.session_uid)
+            == states
+        )
 
         renamed = replace(fresh, title="renamed catalog")
         assert catalog.upsert_session(session, [renamed], passage_tokens=4) == 1
@@ -113,17 +156,44 @@ def test_migration_and_upsert_preserve_live_evidence(tmp_path: Path) -> None:
             ).fetchone()[0]
             == "renamed catalog"
         )
-        assert catalog.con.execute("SELECT rowid FROM chunks").fetchone()[0] == rowid
+        assert (
+            catalog.con.execute("SELECT rowid FROM chunks").fetchone()[0]
+            == rowid
+        )
 
-        changed = replace(renamed, text="replacement words", content_hash="different")
+        changed = replace(
+            renamed, text="replacement words", content_hash="different"
+        )
         assert catalog.upsert_session(session, [changed], passage_tokens=4) == 1
-        assert catalog.con.execute("SELECT rowid FROM chunks").fetchone()[0] == rowid
-        assert catalog.con.execute("SELECT context_text FROM chunks").fetchone()[0] == ""
-        for table in ("claims", "claims_fts", "entities", "entities_fts", "extraction_state"):
-            assert catalog.con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
-        assert catalog.con.execute("SELECT text FROM passages_fts").fetchone()[0] == changed.text
+        assert (
+            catalog.con.execute("SELECT rowid FROM chunks").fetchone()[0]
+            == rowid
+        )
+        assert (
+            catalog.con.execute("SELECT context_text FROM chunks").fetchone()[0]
+            == ""
+        )
+        for table in (
+            "claims",
+            "claims_fts",
+            "entities",
+            "entities_fts",
+            "extraction_state",
+        ):
+            assert (
+                catalog.con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[
+                    0
+                ]
+                == 0
+            )
+        assert (
+            catalog.con.execute("SELECT text FROM passages_fts").fetchone()[0]
+            == changed.text
+        )
 
-        catalog.replace_chunk_claims({chunk.chunk_id: changed.content_hash}, "empty", [], [])
+        catalog.replace_chunk_claims(
+            {chunk.chunk_id: changed.content_hash}, "empty", [], []
+        )
         assert catalog.upsert_session(session, []) == 1
         [entry] = catalog.get_changes(seq_before)
         assert (entry.op, entry.session_uid, entry.artifact_uid) == (
@@ -131,16 +201,32 @@ def test_migration_and_upsert_preserve_live_evidence(tmp_path: Path) -> None:
             session.session_uid,
             None,
         )
-        assert catalog.con.execute("SELECT COUNT(*) FROM extraction_state").fetchone()[0] == 0
-        assert catalog.con.execute("SELECT COUNT(*) FROM passages_fts").fetchone()[0] == 0
+        assert (
+            catalog.con.execute(
+                "SELECT COUNT(*) FROM extraction_state"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            catalog.con.execute("SELECT COUNT(*) FROM passages_fts").fetchone()[
+                0
+            ]
+            == 0
+        )
 
 
-def test_failed_database_replace_leaves_prior_extraction(tmp_path: Path) -> None:
+def test_failed_database_replace_leaves_prior_extraction(
+    tmp_path: Path,
+) -> None:
     cfg = AppConfig(store_dir=tmp_path / "store")
     session = _source()
     [chunk] = chunk_session(session, cfg.chunking, cfg.content)
     claims, relations = build_claim_records(
-        [ClaimDraft("finding", "prior result")], chunk, None, "old", chunk.collected_at
+        [ClaimDraft("finding", "prior result")],
+        chunk,
+        None,
+        "old",
+        chunk.collected_at,
     )
     with ProjectCatalog(cfg.project_dir("project"), "project") as catalog:
         catalog.upsert_session(session, [chunk])
@@ -152,11 +238,14 @@ def test_failed_database_replace_leaves_prior_extraction(tmp_path: Path) -> None
                 [replace(claims[0], chunk_id="missing")],
                 [],
             )
-        assert catalog.load_claim_states("session_uid", session.session_uid) == {
-            chunk.chunk_id: (chunk.content_hash, "old")
-        }
+        assert catalog.load_claim_states(
+            "session_uid", session.session_uid
+        ) == {chunk.chunk_id: (chunk.content_hash, "old")}
         assert (
-            catalog.con.execute("SELECT statement FROM claims_fts").fetchone()[0] == "prior result"
+            catalog.con.execute("SELECT statement FROM claims_fts").fetchone()[
+                0
+            ]
+            == "prior result"
         )
 
 
@@ -173,14 +262,20 @@ def test_mcp_refresh_then_explicit_sync_reuses_clients_and_retries(
     stage = "results"
 
     class FakeChat:
-        def __init__(self, _cfg, *, label: str = "enrichment", max_tokens: int | None = None):
+        def __init__(
+            self,
+            _cfg,
+            *,
+            label: str = "enrichment",
+            max_tokens: int | None = None,
+        ):
             self.label = label
             opened.append(label)
 
         def __enter__(self) -> FakeChat:
             return self
 
-        def __exit__(self, *_args) -> None:
+        def __exit__(self, *_args: Any) -> None:
             closed.append(self.label)
 
         def complete(self, system: str, user: str) -> str:
@@ -210,10 +305,16 @@ def test_mcp_refresh_then_explicit_sync_reuses_clients_and_retries(
     with ProjectCatalog(project_dir, slug, read_only=True) as catalog:
         chunk_count = catalog.stats()["chunk_count"]
         assert chunk_count > 1
-        assert catalog.stats()["claim_count"] == catalog.stats()["entity_count"] == 0
+        assert (
+            catalog.stats()["claim_count"]
+            == catalog.stats()["entity_count"]
+            == 0
+        )
 
     pipeline = SyncPipeline(cfg)
-    synced = pipeline.sync(target_project=slug, use_agf=False, export_formats=())
+    synced = pipeline.sync(
+        target_project=slug, use_agf=False, export_formats=()
+    )
     assert synced.sessions_upserted == synced.artifacts_upserted == 0
     assert (
         synced.chunks_enriched
@@ -227,21 +328,35 @@ def test_mcp_refresh_then_explicit_sync_reuses_clients_and_retries(
 
     stage = "fail"
     cfg.claims.model = cfg.entities.model = "second"
-    failed = pipeline.sync(target_project=slug, use_agf=False, export_formats=())
-    assert failed.warnings and failed.claims_extracted == failed.entities_extracted == 0
+    failed = pipeline.sync(
+        target_project=slug, use_agf=False, export_formats=()
+    )
+    assert (
+        failed.warnings
+        and failed.claims_extracted == failed.entities_extracted == 0
+    )
     with ProjectCatalog(project_dir, slug, read_only=True) as catalog:
         assert catalog.stats()["claim_count"] == chunk_count
         assert catalog.stats()["entity_count"] == 1
         assert (
-            catalog.con.execute("SELECT mention_count FROM entities").fetchone()[0] == chunk_count
+            catalog.con.execute(
+                "SELECT mention_count FROM entities"
+            ).fetchone()[0]
+            == chunk_count
         )
 
     stage = "empty"
     pipeline.sync(target_project=slug, use_agf=False, export_formats=())
     with ProjectCatalog(project_dir, slug, read_only=True) as catalog:
-        assert catalog.stats()["claim_count"] == catalog.stats()["entity_count"] == 0
         assert (
-            catalog.con.execute("SELECT COUNT(*) FROM extraction_state").fetchone()[0]
+            catalog.stats()["claim_count"]
+            == catalog.stats()["entity_count"]
+            == 0
+        )
+        assert (
+            catalog.con.execute(
+                "SELECT COUNT(*) FROM extraction_state"
+            ).fetchone()[0]
             == 2 * chunk_count
         )
     assert opened == [

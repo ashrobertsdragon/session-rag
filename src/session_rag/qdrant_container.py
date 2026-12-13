@@ -1,4 +1,4 @@
-"""Docker container lifecycle helpers for the dedicated local Qdrant vector database."""
+"""Docker lifecycle helpers for the local Qdrant vector database."""
 
 from __future__ import annotations
 
@@ -37,7 +37,9 @@ def _wait_for_readyz(url: str, timeout_seconds: float = 30.0) -> bool:
     return False
 
 
-def _run_docker(args: list[str], *, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+def _run_docker(
+    args: list[str], *, timeout: float = 30.0
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             ["docker", *args],
@@ -65,7 +67,8 @@ def qdrant_up(cfg: AppConfig, timeout_seconds: float = 30.0) -> dict[str, Any]:
             start = _run_docker(["start", name])
             if start.returncode != 0:
                 raise RuntimeError(
-                    f"Failed to start Qdrant container '{name}': {start.stderr.strip() or start.stdout.strip()}"
+                    f"Failed to start Qdrant container '{name}': "
+                    f"{start.stderr.strip() or start.stdout.strip()}"
                 )
             action = "started"
     else:
@@ -90,7 +93,8 @@ def qdrant_up(cfg: AppConfig, timeout_seconds: float = 30.0) -> dict[str, Any]:
         create = _run_docker(run_args, timeout=60.0)
         if create.returncode != 0:
             raise RuntimeError(
-                f"Failed to create Qdrant container '{name}': {create.stderr.strip() or create.stdout.strip()}"
+                f"Failed to create Qdrant container '{name}': "
+                f"{create.stderr.strip() or create.stdout.strip()}"
             )
         action = "created"
 
@@ -98,7 +102,8 @@ def qdrant_up(cfg: AppConfig, timeout_seconds: float = 30.0) -> dict[str, Any]:
     if not ready:
         logs = qdrant_logs(cfg, tail=50)
         raise RuntimeError(
-            f"Qdrant container '{name}' did not become ready at {cfg.qdrant.url}/readyz within {timeout_seconds}s.\n{logs}"
+            f"Qdrant container '{name}' did not become ready "
+            f"at {cfg.qdrant.url}/readyz within {timeout_seconds}s.\n{logs}"
         )
 
     return {
@@ -114,7 +119,7 @@ def qdrant_up(cfg: AppConfig, timeout_seconds: float = 30.0) -> dict[str, Any]:
 
 
 def qdrant_down(cfg: AppConfig) -> dict[str, Any]:
-    """Stop and remove the Qdrant container while preserving the host storage directory."""
+    """Stop and remove the Qdrant container, keeping host storage."""
     name = cfg.qdrant.container_name
     storage_dir = cfg.qdrant_storage_dir()
     inspect = _run_docker(["inspect", name])
@@ -129,7 +134,8 @@ def qdrant_down(cfg: AppConfig) -> dict[str, Any]:
     rm = _run_docker(["rm", "-f", name])
     if rm.returncode != 0:
         raise RuntimeError(
-            f"Failed to remove Qdrant container '{name}': {rm.stderr.strip() or rm.stdout.strip()}"
+            f"Failed to remove Qdrant container '{name}': "
+            f"{rm.stderr.strip() or rm.stdout.strip()}"
         )
     return {
         "container_name": name,
@@ -140,7 +146,7 @@ def qdrant_down(cfg: AppConfig) -> dict[str, Any]:
 
 
 def qdrant_status(cfg: AppConfig) -> dict[str, Any]:
-    """Return structured status for the Qdrant Docker container and HTTP /readyz endpoint."""
+    """Report Qdrant container status plus the HTTP /readyz state."""
     name = cfg.qdrant.container_name
     storage_dir = cfg.qdrant_storage_dir()
     status_info: dict[str, Any] = {
@@ -173,9 +179,12 @@ def qdrant_status(cfg: AppConfig) -> dict[str, Any]:
                     status_info["running"] = bool(state.get("Running", False))
                     status_info["state"] = str(state.get("Status") or "unknown")
                     status_info["image"] = str(
-                        (cinfo.get("Config") or {}).get("Image") or cfg.qdrant.image
+                        (cinfo.get("Config") or {}).get("Image")
+                        or cfg.qdrant.image
                     )
-                    status_info["ports"] = (cinfo.get("NetworkSettings") or {}).get("Ports") or {}
+                    status_info["ports"] = (
+                        cinfo.get("NetworkSettings") or {}
+                    ).get("Ports") or {}
             except json.JSONDecodeError:
                 pass
 
@@ -194,7 +203,8 @@ def qdrant_logs(cfg: AppConfig, tail: int = 100) -> str:
     proc = _run_docker(["logs", "--tail", str(max(1, tail)), name])
     if proc.returncode != 0:
         raise RuntimeError(
-            f"Failed to read logs for '{name}': {proc.stderr.strip() or proc.stdout.strip()}"
+            f"Failed to read logs for '{name}': "
+            f"{proc.stderr.strip() or proc.stdout.strip()}"
         )
     parts = [p for p in (proc.stdout, proc.stderr) if p]
     return "\n".join(parts).strip()

@@ -1,4 +1,4 @@
-"""Turn-aware and Markdown-section-aware chunker (~1500-2000 tokens) for RAG ingestion."""
+"""Turn-aware chunker (~1500-2000 tokens) for RAG ingestion."""
 
 from __future__ import annotations
 
@@ -9,7 +9,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from session_rag.config import ChunkingConfig, ContentConfig
-from session_rag.models import ArtifactRecord, ChunkRecord, SessionRecord, TurnRecord
+from session_rag.models import (
+    ArtifactRecord,
+    ChunkRecord,
+    SessionRecord,
+    TurnRecord,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,19 +28,26 @@ class TokenCounter:
     """cl100k_base token counter with graceful offline fallback."""
 
     def __init__(self) -> None:
+        """Initialize the counter, loading tiktoken when available."""
         self._enc = None
         try:
             import tiktoken
 
             self._enc = tiktoken.get_encoding("cl100k_base")
         except Exception as exc:
-            logger.debug("tiktoken encoding unavailable (%s); using heuristic token counter", exc)
+            logger.debug(
+                "tiktoken encoding unavailable (%s); "
+                "using heuristic token counter",
+                exc,
+            )
 
     @property
     def name(self) -> str:
+        """Return the active counter backend name."""
         return "cl100k_base" if self._enc is not None else "heuristic-4char"
 
     def count(self, text: str) -> int:
+        """Return the token count for the given text."""
         if not text:
             return 0
         if self._enc is not None:
@@ -43,6 +55,7 @@ class TokenCounter:
         return max(1, (len(text) + 3) // 4)
 
     def slice_tail(self, text: str, max_tokens: int) -> str:
+        """Return the last max_tokens of text."""
         if max_tokens <= 0 or not text:
             return ""
         if self._enc is not None:
@@ -53,7 +66,10 @@ class TokenCounter:
         max_chars = max_tokens * 4
         return text[-max_chars:]
 
-    def split_by_tokens(self, text: str, max_tokens: int, overlap_tokens: int) -> list[str]:
+    def split_by_tokens(
+        self, text: str, max_tokens: int, overlap_tokens: int
+    ) -> list[str]:
+        """Split text into overlapping token windows."""
         if max_tokens <= 0:
             return [text]
         if self.count(text) <= max_tokens:
@@ -87,6 +103,7 @@ _SHARED_COUNTER: TokenCounter | None = None
 
 
 def get_token_counter() -> TokenCounter:
+    """Return the shared process-wide token counter."""
     global _SHARED_COUNTER
     if _SHARED_COUNTER is None:
         _SHARED_COUNTER = TokenCounter()
@@ -134,10 +151,14 @@ def render_turn(turn: TurnRecord, content_cfg: ContentConfig) -> str:
         meta_bits.append(turn.timestamp)
     meta_suffix = f" ({', '.join(meta_bits)})" if meta_bits else ""
 
-    lines: list[str] = [f"### Turn {turn.turn_index} — {role_label}{meta_suffix}"]
+    lines: list[str] = [
+        f"### Turn {turn.turn_index} — {role_label}{meta_suffix}"
+    ]
 
     if content_cfg.include_thinking and turn.thinking:
-        thinking = _truncate_text(turn.thinking.strip(), content_cfg.max_thinking_chars)
+        thinking = _truncate_text(
+            turn.thinking.strip(), content_cfg.max_thinking_chars
+        )
         lines.append("<thinking>")
         lines.append(thinking)
         lines.append("</thinking>")
@@ -166,7 +187,10 @@ def _split_oversized_text(
     overlap_tokens: int,
     counter: TokenCounter,
 ) -> list[str]:
-    """Split a large block along paragraph -> line -> token boundaries within budget_tokens."""
+    """Split a large block within budget_tokens.
+
+    Falls back along paragraph, line, then token boundaries.
+    """
     if counter.count(text) <= budget_tokens:
         return [text]
 
@@ -210,7 +234,11 @@ def _split_oversized_text(
                         pieces.append("\n".join(line_buf).strip())
                         line_buf = []
                         line_toks = 0
-                    pieces.extend(counter.split_by_tokens(ln, budget_tokens, overlap_tokens))
+                    pieces.extend(
+                        counter.split_by_tokens(
+                            ln, budget_tokens, overlap_tokens
+                        )
+                    )
                 elif line_toks + lt + 1 > budget_tokens and line_buf:
                     pieces.append("\n".join(line_buf).strip())
                     line_buf = [ln]
@@ -256,14 +284,22 @@ def _session_header(session: SessionRecord) -> str:
 
 
 def strip_chunk_header(text: str) -> str:
-    """Remove the leading synthetic [Project: ...] header and optional Section: line from chunk text."""
+    """Remove synthetic metadata headers from chunk text.
+
+    Strips the leading [Project: ...] header and Section: line.
+    """
     body = _SYNTHETIC_HEADER_RE.sub("", text, count=1)
     body = _SECTION_LINE_RE.sub("", body, count=1)
     return body.lstrip("\n")
 
 
-def extract_body_snippet(text: str, query: str = "", max_chars: int = 300) -> str:
-    """Return a clean body excerpt without synthetic metadata headers, centered on a query match if found."""
+def extract_body_snippet(
+    text: str, query: str = "", max_chars: int = 300
+) -> str:
+    """Return a clean body excerpt without metadata headers.
+
+    Centers the excerpt on a query match when one is found.
+    """
     body = strip_chunk_header(text).strip()
     if not body:
         body = text.strip()
@@ -302,7 +338,9 @@ def extract_body_snippet(text: str, query: str = "", max_chars: int = 300) -> st
     return body[:end].rstrip() + " …"
 
 
-def _make_chunk_id(owner_uid: str, record_kind: str, chunk_index: int, content_hash: str) -> str:
+def _make_chunk_id(
+    owner_uid: str, record_kind: str, chunk_index: int, content_hash: str
+) -> str:
     raw = f"{owner_uid}:{record_kind}:{chunk_index}:{content_hash}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
@@ -314,7 +352,10 @@ def chunk_session(
     collected_at: str | None = None,
     counter: TokenCounter | None = None,
 ) -> list[ChunkRecord]:
-    """Chunk a normalized SessionRecord into ~1500-2000 token turn-aware chunks."""
+    """Chunk a SessionRecord into turn-aware chunks.
+
+    Targets ~1500-2000 tokens per chunk.
+    """
     if not session.turns:
         return []
     tc = counter or get_token_counter()
@@ -331,7 +372,11 @@ def chunk_session(
         rendered = render_turn(turn, content_cfg)
         if not rendered:
             continue
-        units.append(_RenderedTurnUnit(turn=turn, rendered=rendered, tokens=tc.count(rendered)))
+        units.append(
+            _RenderedTurnUnit(
+                turn=turn, rendered=rendered, tokens=tc.count(rendered)
+            )
+        )
 
     if not units:
         return []
@@ -355,14 +400,18 @@ def chunk_session(
         if unit.tokens > max_body:
             if cur_parts:
                 emit_current()
-            sub_pieces = _split_oversized_text(unit.rendered, target_body, overlap, tc)
+            sub_pieces = _split_oversized_text(
+                unit.rendered, target_body, overlap, tc
+            )
             for piece in sub_pieces:
                 raw_chunks.append((piece, [unit.turn]))
             continue
 
         if cur_parts and (cur_tokens + unit.tokens + 2 > target_body):
             prev_tail = emit_current()
-            if prev_tail and (tc.count(prev_tail) + unit.tokens + 4 <= max_body):
+            if prev_tail and (
+                tc.count(prev_tail) + unit.tokens + 4 <= max_body
+            ):
                 cur_parts.append(f"…{prev_tail.strip()}")
                 cur_tokens += tc.count(prev_tail) + 2
 
@@ -378,7 +427,9 @@ def chunk_session(
     for idx, (body, turns_in_chunk) in enumerate(raw_chunks):
         full_text = f"{header}\n\n{body}".strip()
         content_hash = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
-        chunk_id = _make_chunk_id(session.session_uid, session.record_kind, idx, content_hash)
+        chunk_id = _make_chunk_id(
+            session.session_uid, session.record_kind, idx, content_hash
+        )
 
         t_start = min(t.turn_index for t in turns_in_chunk)
         t_end = max(t.turn_index for t in turns_in_chunk)
@@ -386,7 +437,8 @@ def chunk_session(
         ts_start = timestamps[0] if timestamps else session.started_at
         ts_end = timestamps[-1] if timestamps else session.ended_at
         has_thinking = (
-            any(bool(t.thinking) for t in turns_in_chunk) and content_cfg.include_thinking
+            any(bool(t.thinking) for t in turns_in_chunk)
+            and content_cfg.include_thinking
         )
         tool_names = sorted(
             {
@@ -431,8 +483,11 @@ def chunk_session(
                 timestamp_start=ts_start,
                 timestamp_end=ts_end,
                 has_thinking=has_thinking,
-                has_tool_calls=bool(tool_names) and content_cfg.include_tool_summaries,
-                tool_names=tool_names if content_cfg.include_tool_summaries else [],
+                has_tool_calls=bool(tool_names)
+                and content_cfg.include_tool_summaries,
+                tool_names=tool_names
+                if content_cfg.include_tool_summaries
+                else [],
                 redaction_count=redactions,
                 collected_at=now,
             )
@@ -480,7 +535,10 @@ def chunk_artifact(
     collected_at: str | None = None,
     counter: TokenCounter | None = None,
 ) -> list[ChunkRecord]:
-    """Chunk a Markdown artifact or memory file along heading boundaries (~1500-2000 tokens)."""
+    """Chunk a Markdown artifact along heading boundaries.
+
+    Targets ~1500-2000 tokens per chunk.
+    """
     if not artifact.content.strip():
         return []
     tc = counter or get_token_counter()
@@ -497,7 +555,11 @@ def chunk_artifact(
     base_header = "[" + " | ".join(header_bits) + "]"
     sections = _split_markdown_sections(artifact.content)
     max_prefix_tokens = max(
-        (tc.count(f"{base_header}\nSection: {bc}") + 2 if bc else tc.count(base_header) + 2)
+        (
+            tc.count(f"{base_header}\nSection: {bc}") + 2
+            if bc
+            else tc.count(base_header) + 2
+        )
         for bc, _ in sections
     )
 
@@ -521,7 +583,9 @@ def chunk_artifact(
         sec_tokens = tc.count(sec_text)
         if sec_tokens > max_body:
             flush()
-            for piece in _split_oversized_text(sec_text, target_body, overlap, tc):
+            for piece in _split_oversized_text(
+                sec_text, target_body, overlap, tc
+            ):
                 raw_bodies.append((bc, piece))
             continue
         if cur_parts and cur_tokens + sec_tokens + 2 > target_body:
@@ -538,7 +602,9 @@ def chunk_artifact(
         prefix = f"{base_header}\nSection: {bc}" if bc else base_header
         full_text = f"{prefix}\n\n{body}".strip()
         content_hash = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
-        chunk_id = _make_chunk_id(artifact.artifact_uid, artifact.record_kind, idx, content_hash)
+        chunk_id = _make_chunk_id(
+            artifact.artifact_uid, artifact.record_kind, idx, content_hash
+        )
 
         records.append(
             ChunkRecord(

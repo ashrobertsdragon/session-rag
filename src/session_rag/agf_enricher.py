@@ -1,4 +1,4 @@
-"""Optional ./agf metadata enrichment layer (paginated search, per-profile CLAUDE_CONFIG_DIR)."""
+"""Optional agf enrichment layer with paginated search per profile."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class AgfSessionMetadata:
+    """Normalized agf session metadata for one session."""
+
     agent: str
     profile: str
     session_id: str
@@ -31,18 +33,26 @@ class AgfSessionMetadata:
 
 @dataclass(slots=True)
 class AgfIndex:
-    records: dict[tuple[str, str, str], AgfSessionMetadata] = field(default_factory=dict)
+    """Lookup index of agf session metadata by harness/profile/id."""
+
+    records: dict[tuple[str, str, str], AgfSessionMetadata] = field(
+        default_factory=dict
+    )
     warnings: list[str] = field(default_factory=list)
     available: bool = False
 
-    def lookup(self, harness: str, profile: str, session_id: str) -> AgfSessionMetadata | None:
+    def lookup(
+        self, harness: str, profile: str, session_id: str
+    ) -> AgfSessionMetadata | None:
+        """Return metadata for a session, with default-profile fallback."""
         hit = self.records.get((harness, profile, session_id))
         if hit is not None:
             return hit
-        # Also match default profile fallback if session_id is unique across profiles
+        # Fall back to the default profile for the same session id.
         return self.records.get((harness, "default", session_id))
 
     def enrich_session(self, session: SessionRecord) -> bool:
+        """Enrich a session record from agf metadata. Return True on hit."""
         meta = self.lookup(session.harness, session.profile, session.session_id)
         if meta is None:
             return False
@@ -123,7 +133,9 @@ def _run_agf_paginated(
             if not agent or not sid:
                 continue
             summaries = [
-                str(x) for x in (s.get("summaries") or []) if isinstance(x, str) and x.strip()
+                str(x)
+                for x in (s.get("summaries") or [])
+                if isinstance(x, str) and x.strip()
             ]
             results.append(
                 AgfSessionMetadata(
@@ -158,12 +170,14 @@ def collect_agf_index(
     agf_cfg: AgfConfig,
     claude_roots: dict[str, Path] | None = None,
 ) -> AgfIndex:
-    """Fetch normalized session metadata from ./agf across default env and Claude profiles."""
+    """Fetch agf session metadata across default env and profiles."""
     index = AgfIndex()
     if not agf_cfg.enabled:
         return index
     if not agf_cfg.binary:
-        index.warnings.append("agf binary not found; skipping agf metadata enrichment")
+        index.warnings.append(
+            "agf binary not found; skipping agf metadata enrichment"
+        )
         return index
 
     binary = agf_cfg.binary
@@ -172,7 +186,9 @@ def collect_agf_index(
         return index
 
     index.available = True
-    rows, err = _run_agf_paginated(binary, agf_cfg.timeout_seconds, profile="default")
+    rows, err = _run_agf_paginated(
+        binary, agf_cfg.timeout_seconds, profile="default"
+    )
     if err:
         index.warnings.append(err)
     for r in rows:

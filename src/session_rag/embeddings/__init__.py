@@ -13,7 +13,10 @@ from session_rag.embeddings.base import (
     l2_normalize,
     prepare_text_for_embedding,
 )
-from session_rag.embeddings.llama_cpp import LlamaCppEmbedder, LlamaCppServerManager
+from session_rag.embeddings.llama_cpp import (
+    LlamaCppEmbedder,
+    LlamaCppServerManager,
+)
 from session_rag.embeddings.openai_compat import OpenAICompatibleEmbedder
 
 __all__ = [

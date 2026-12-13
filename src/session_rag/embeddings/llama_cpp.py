@@ -1,4 +1,7 @@
-"""Managed/connectable local llama.cpp server (`llama-server --embeddings`) provider."""
+"""Managed local llama.cpp embedding server provider.
+
+Connects to or spawns `llama-server --embeddings`.
+"""
 
 from __future__ import annotations
 
@@ -54,6 +57,7 @@ class LlamaCppServerManager:
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        """Store the server config, paths, and transport."""
         self.cfg = llama_cfg
         self.runtime_dir = runtime_dir
         self._transport = transport
@@ -63,10 +67,12 @@ class LlamaCppServerManager:
 
     @property
     def base_url(self) -> str:
+        """Return the base URL of the llama-server."""
         return f"http://{self.cfg.host}:{self.cfg.port}"
 
     @property
     def openai_base_url(self) -> str:
+        """Return the OpenAI-compatible base URL."""
         return f"{self.base_url}/v1"
 
     @contextlib.contextmanager
@@ -92,7 +98,9 @@ class LlamaCppServerManager:
     def _write_state(self, state: dict[str, Any]) -> None:
         ensure_private_dir(self.runtime_dir)
         tmp = self.state_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.write_text(
+            json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
         chmod_private_file(tmp)
         os.replace(tmp, self.state_path)
 
@@ -104,33 +112,40 @@ class LlamaCppServerManager:
         if not self.log_path.is_file():
             return ""
         try:
-            content = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            content = self.log_path.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()
             return "\n".join(content[-lines:])
         except OSError:
             return ""
 
     def build_command(self) -> list[str]:
-        """Build the `llama-server --embeddings` argv list after validating binary and model."""
+        """Build the validated llama-server argv list."""
         binary = self.cfg.binary
         if not binary:
             raise EmbeddingConfigError(
-                "llama-server binary not found. Set embeddings.llama_cpp.binary or install llama.cpp."
+                "llama-server binary not found. Set "
+                "embeddings.llama_cpp.binary or install llama.cpp."
             )
         bin_path = Path(binary)
         if not (bin_path.is_file() and os.access(bin_path, os.X_OK)):
-            raise EmbeddingConfigError(f"llama-server binary is not executable: {binary}")
+            raise EmbeddingConfigError(
+                f"llama-server binary is not executable: {binary}"
+            )
 
         if self.cfg.model_path is not None:
             if not self.cfg.model_path.is_file():
                 raise EmbeddingConfigError(
-                    f"Configured embeddings.llama_cpp.model_path does not exist: {self.cfg.model_path}"
+                    "Configured embeddings.llama_cpp.model_path does "
+                    f"not exist: {self.cfg.model_path}"
                 )
             model_args = ["-m", str(self.cfg.model_path)]
         elif self.cfg.hf_repo:
             model_args = ["-hf", self.cfg.hf_repo]
         else:
             raise EmbeddingConfigError(
-                "Configure either embeddings.llama_cpp.model_path or embeddings.llama_cpp.hf_repo."
+                "Configure either embeddings.llama_cpp.model_path or "
+                "embeddings.llama_cpp.hf_repo."
             )
 
         cmd = [
@@ -162,7 +177,9 @@ class LlamaCppServerManager:
         """Probe GET /health on the configured llama-server URL."""
         health_url = f"{self.base_url}/health"
         try:
-            with httpx.Client(timeout=timeout, transport=self._transport) as client:
+            with httpx.Client(
+                timeout=timeout, transport=self._transport
+            ) as client:
                 resp = client.get(health_url)
             if resp.status_code == 200:
                 status_val = "ok"
@@ -190,7 +207,9 @@ class LlamaCppServerManager:
         return {
             "base_url": self.base_url,
             "binary": self.cfg.binary,
-            "model_path": str(self.cfg.model_path) if self.cfg.model_path else None,
+            "model_path": str(self.cfg.model_path)
+            if self.cfg.model_path
+            else None,
             "hf_repo": self.cfg.hf_repo,
             "managed_pid": pid if managed_alive else None,
             "managed_alive": managed_alive,
@@ -200,7 +219,10 @@ class LlamaCppServerManager:
         }
 
     def start(self, *, wait: bool = True) -> dict[str, Any]:
-        """Start a detached llama-server if not already running and optionally wait until ready."""
+        """Start a detached llama-server unless already running.
+
+        Waits until the server reports ready when asked.
+        """
         with self._lock():
             current = self.health()
             if current["ready"]:
@@ -232,14 +254,19 @@ class LlamaCppServerManager:
             if not wait:
                 return {**self.status(), "already_running": False}
 
-            deadline = time.monotonic() + max(1.0, self.cfg.startup_timeout_seconds)
+            deadline = time.monotonic() + max(
+                1.0, self.cfg.startup_timeout_seconds
+            )
             while time.monotonic() < deadline:
                 rc = proc.poll()
                 if rc is not None:
                     tail = self._read_log_tail()
                     self._remove_state()
                     raise EmbeddingConnectionError(
-                        f"llama-server exited prematurely with code {rc}.\n{tail}".strip()
+                        (
+                            "llama-server exited prematurely with "
+                            f"code {rc}.\n{tail}"
+                        ).strip()
                     )
                 h = self.health(timeout=1.5)
                 if h["ready"]:
@@ -250,18 +277,24 @@ class LlamaCppServerManager:
             self._terminate_pid(proc.pid)
             self._remove_state()
             raise EmbeddingConnectionError(
-                f"Timed out waiting for llama-server at {self.base_url}/health after "
+                f"Timed out waiting for llama-server at "
+                f"{self.base_url}/health after "
                 f"{self.cfg.startup_timeout_seconds}s.\n{tail}".strip()
             )
 
     def ensure_running(self) -> bool:
-        """Ensure llama-server is ready; returns True if this call spawned it, False if already up."""
+        """Ensure llama-server is ready, starting it if needed.
+
+        Returns True when this call spawns the server.
+        """
         if self.health()["ready"]:
             return False
         if not self.cfg.auto_start:
             raise EmbeddingConnectionError(
-                f"llama-server is not reachable at {self.base_url} and auto_start=false. "
-                "Start it via `session-rag embed-server start` or enable auto_start."
+                f"llama-server is not reachable at {self.base_url} "
+                "and auto_start=false. "
+                "Start it via `session-rag embed-server start` or "
+                "enable auto_start."
             )
         res = self.start(wait=True)
         return not bool(res.get("already_running", False))
@@ -290,14 +323,21 @@ class LlamaCppServerManager:
                 return {"stopped": False, "reason": "not_managed"}
             if not _pid_alive(pid):
                 self._remove_state()
-                return {"stopped": False, "pid": pid, "reason": "already_exited"}
+                return {
+                    "stopped": False,
+                    "pid": pid,
+                    "reason": "already_exited",
+                }
             self._terminate_pid(pid)
             self._remove_state()
             return {"stopped": True, "pid": pid}
 
 
 class LlamaCppEmbedder:
-    """Embedding provider backed by a local or managed `llama-server --embeddings`."""
+    """Embedding provider backed by llama-server.
+
+    Uses a local or managed `llama-server --embeddings` process.
+    """
 
     def __init__(
         self,
@@ -306,6 +346,7 @@ class LlamaCppEmbedder:
         for_query: bool = False,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        """Store the app config and build the embedding client."""
         self.cfg = cfg
         self.llama_cfg = cfg.embeddings.llama_cpp
         self.manager = LlamaCppServerManager(
@@ -330,16 +371,19 @@ class LlamaCppEmbedder:
             self._checked_server = True
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embed a batch of documents."""
         if not texts:
             return []
         self._ensure_ready()
         return self._client.embed_documents(texts)
 
     def embed_query(self, text: str) -> list[float]:
+        """Embed a single query string."""
         self._ensure_ready()
         return self._client.embed_query(text)
 
     def health_check(self) -> dict[str, Any]:
+        """Report server status plus embedding health."""
         st = self.manager.status()
         if st["ready"]:
             client_health = self._client.health_check()
@@ -347,13 +391,16 @@ class LlamaCppEmbedder:
         return {**st, "ok": False}
 
     def close(self) -> None:
+        """Close the client, stopping a spawned server."""
         self._client.close()
         if self._spawned_server and not self.llama_cfg.keep_alive:
             self.manager.stop()
             self._spawned_server = False
 
     def __enter__(self) -> LlamaCppEmbedder:
+        """Return this embedder for use as a context manager."""
         return self
 
     def __exit__(self, *args: Any) -> None:
+        """Close the embedder when leaving the context."""
         self.close()

@@ -100,7 +100,9 @@ def _seed(tmp_path: Path) -> AppConfig:
                 role="assistant",
                 text="Widget added",
                 thinking="check store.py first",
-                tool_calls=[ToolCallSummary(tool_name="Edit", target="store.py")],
+                tool_calls=[
+                    ToolCallSummary(tool_name="Edit", target="store.py")
+                ],
             ),
             TurnRecord(turn_index=2, role="user", text="thanks"),
         ],
@@ -115,7 +117,9 @@ def _seed(tmp_path: Path) -> AppConfig:
         project_slug=SLUG,
         title="widget followup",
         git_branch="feat/widget",
-        turns=[TurnRecord(turn_index=0, role="user", text="polish Widget docs")],
+        turns=[
+            TurnRecord(turn_index=0, role="user", text="polish Widget docs")
+        ],
     )
     artifact = ArtifactRecord(
         artifact_uid="muse:default:plan/notes.md",
@@ -130,16 +134,24 @@ def _seed(tmp_path: Path) -> AppConfig:
         updated_at="2026-01-03T00:00:00Z",
         content="# Widget plan\n\nShip the Widget.",
     )
-    chunk_a = _chunk("pc1", "add Widget to store", uid="muse:default:s1", sid="s1")
-    chunk_b = _chunk("pc2", "polish Widget docs", uid="codex:default:s2", sid="s2")
-    chunk_art = _chunk("ac1", "Ship the Widget.", aid="muse:default:plan/notes.md")
+    chunk_a = _chunk(
+        "pc1", "add Widget to store", uid="muse:default:s1", sid="s1"
+    )
+    chunk_b = _chunk(
+        "pc2", "polish Widget docs", uid="codex:default:s2", sid="s2"
+    )
+    chunk_art = _chunk(
+        "ac1", "Ship the Widget.", aid="muse:default:plan/notes.md"
+    )
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
         catalog.upsert_session(session_a, [chunk_a])
         catalog.upsert_session(session_b, [chunk_b])
         catalog.upsert_artifact(artifact, [chunk_art])
         assert catalog.rebuild_topics() == 1
         drafts = parse_claims_response(
-            json.dumps({"claims": [{"type": "decision", "statement": "ship Widget"}]}),
+            json.dumps(
+                {"claims": [{"type": "decision", "statement": "ship Widget"}]}
+            ),
             5,
         )
         claims, relations = build_claim_records(
@@ -150,8 +162,16 @@ def _seed(tmp_path: Path) -> AppConfig:
             json.dumps(
                 {
                     "entities": [
-                        {"type": "symbol", "name": "Widget", "description": "UI widget"},
-                        {"type": "file", "name": "store.py", "description": "state file"},
+                        {
+                            "type": "symbol",
+                            "name": "Widget",
+                            "description": "UI widget",
+                        },
+                        {
+                            "type": "file",
+                            "name": "store.py",
+                            "description": "state file",
+                        },
                     ],
                     "relations": [
                         {
@@ -190,14 +210,21 @@ def test_projection_layout_and_indexes(tmp_path: Path) -> None:
     assert summary["sections"]["claims"]["count"] == 1
     assert (root / "README.md").read_text().startswith("# eval-projection")
     assert "READ-ONLY SNAPSHOT" in (root / "README.md").read_text()
-    assert json.loads((root / "index.json").read_text())["total_files"] == summary["total_files"]
-    assert summary["total_files"] == sum(1 for _ in root.rglob("*") if _.is_file())
+    assert (
+        json.loads((root / "index.json").read_text())["total_files"]
+        == summary["total_files"]
+    )
+    assert summary["total_files"] == sum(
+        1 for _ in root.rglob("*") if _.is_file()
+    )
 
 
 def test_turn_files_split_and_render(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     project_filesystem(cfg, SLUG, tmp_path / "fs", turns_per_file=2)
-    turns_dir = tmp_path / "fs" / SLUG / "sessions" / "muse%3Adefault%3As1" / "turns"
+    turns_dir = (
+        tmp_path / "fs" / SLUG / "sessions" / "muse%3Adefault%3As1" / "turns"
+    )
     files = sorted(p.name for p in turns_dir.iterdir())
     assert files == ["0000-0001.md", "0002-0002.md"]
     first = (turns_dir / files[0]).read_text()
@@ -208,13 +235,24 @@ def test_turn_files_split_and_render(tmp_path: Path) -> None:
     assert "check store.py first" in first
     assert "- Edit store.py" in first
     meta = json.loads(
-        (tmp_path / "fs" / SLUG / "sessions" / "muse%3Adefault%3As1" / "meta.json").read_text()
+        (
+            tmp_path
+            / "fs"
+            / SLUG
+            / "sessions"
+            / "muse%3Adefault%3As1"
+            / "meta.json"
+        ).read_text()
     )
     assert len(meta["turn_files"]) == 2
-    assert meta["uri"] == "session-rag://eval-projection/sessions/muse:default:s1"
+    assert (
+        meta["uri"] == "session-rag://eval-projection/sessions/muse:default:s1"
+    )
 
 
-def test_sparse_turn_indices_are_preserved_in_filenames_and_links(tmp_path: Path) -> None:
+def test_sparse_turn_indices_are_preserved_in_filenames_and_links(
+    tmp_path: Path,
+) -> None:
     cfg = _seed(tmp_path)
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as cat:
         cat.con.execute(
@@ -223,9 +261,16 @@ def test_sparse_turn_indices_are_preserved_in_filenames_and_links(tmp_path: Path
         )
         cat.con.commit()
 
-    project_filesystem(cfg, SLUG, tmp_path / "fs", sections=["sessions"], turns_per_file=2)
-    turns = tmp_path / "fs" / SLUG / "sessions" / "muse%3Adefault%3As1" / "turns"
-    assert sorted(path.name for path in turns.iterdir()) == ["0005-0008.md", "0011-0011.md"]
+    project_filesystem(
+        cfg, SLUG, tmp_path / "fs", sections=["sessions"], turns_per_file=2
+    )
+    turns = (
+        tmp_path / "fs" / SLUG / "sessions" / "muse%3Adefault%3As1" / "turns"
+    )
+    assert sorted(path.name for path in turns.iterdir()) == [
+        "0005-0008.md",
+        "0011-0011.md",
+    ]
     first = (turns / "0005-0008.md").read_text()
     uri = first.splitlines()[0].removeprefix("> Source: ")
     back = ProjectReader(cfg).read_evidence_uri(uri)
@@ -282,18 +327,26 @@ def test_entity_and_claim_indexes(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     project_filesystem(cfg, SLUG, tmp_path / "fs")
     root = tmp_path / "fs" / SLUG
-    entities = json.loads((root / "entities" / "index.json").read_text())["entities"]
+    entities = json.loads((root / "entities" / "index.json").read_text())[
+        "entities"
+    ]
     widget = next(e for e in entities if e["name"] == "Widget")
     assert widget["entity_type"] == "symbol"
     assert widget["mention_count"] == 1
     assert widget["uri"] == entities_uri(SLUG, widget["entity_id"])
     assert parse_evidence_uri(widget["uri"]).kind == "entity"
-    assert widget["mention_uris"] == ["session-rag://eval-projection/chunks/pc1"]
-    assert {(r["direction"], r["relation"]) for r in widget["relations"]} == {("in", "uses")}
+    assert widget["mention_uris"] == [
+        "session-rag://eval-projection/chunks/pc1"
+    ]
+    assert {(r["direction"], r["relation"]) for r in widget["relations"]} == {
+        ("in", "uses")
+    }
     claims = json.loads((root / "claims" / "index.json").read_text())["claims"]
     assert claims[0]["statement"] == "ship Widget"
     assert claims[0]["uri"] == "session-rag://eval-projection/chunks/pc1"
-    assert claims[0]["turns_uri"].startswith("session-rag://eval-projection/sessions/")
+    assert claims[0]["turns_uri"].startswith(
+        "session-rag://eval-projection/sessions/"
+    )
 
 
 def test_sections_filter_and_rerun_cleans(tmp_path: Path) -> None:
@@ -307,8 +360,12 @@ def test_sections_filter_and_rerun_cleans(tmp_path: Path) -> None:
     assert (out / SLUG / "claims" / "index.json").is_file()
 
 
-@pytest.mark.parametrize("marker_kind", ["absent", "wrong_slug", "symlink", "directory"])
-def test_projection_refuses_unowned_directories(tmp_path: Path, marker_kind: str) -> None:
+@pytest.mark.parametrize(
+    "marker_kind", ["absent", "wrong_slug", "symlink", "directory"]
+)
+def test_projection_refuses_unowned_directories(
+    tmp_path: Path, marker_kind: str
+) -> None:
     cfg = _seed(tmp_path)
     out = tmp_path / "fs"
     root = out / SLUG
@@ -343,7 +400,9 @@ def test_projection_refuses_symlink_destination(tmp_path: Path) -> None:
     assert (safe_out / SLUG / "sessions").is_dir()
 
 
-def test_projection_refuses_destinations_containing_source_or_catalog(tmp_path: Path) -> None:
+def test_projection_refuses_destinations_containing_source_or_catalog(
+    tmp_path: Path,
+) -> None:
     cfg = _seed(tmp_path)
     out = tmp_path / "fs"
     source = out / SLUG / "repo"
@@ -362,7 +421,9 @@ def test_projection_refuses_destinations_containing_source_or_catalog(tmp_path: 
     assert catalog.is_file()
 
 
-def test_projection_protects_registered_worktree_when_targeted_by_slug(tmp_path: Path) -> None:
+def test_projection_protects_registered_worktree_when_targeted_by_slug(
+    tmp_path: Path,
+) -> None:
     cfg = _seed(tmp_path)
     out = tmp_path / "fs"
     worktree = out / SLUG
@@ -388,8 +449,12 @@ def test_projection_protects_registered_worktree_when_targeted_by_slug(tmp_path:
     assert cfg.registry_db_path.read_bytes() == before
 
 
-@pytest.mark.parametrize("slug", ["", ".", "..", "../outside", "nested/slug", "nested\\slug"])
-def test_projection_rejects_unsafe_explicit_slugs(tmp_path: Path, slug: str) -> None:
+@pytest.mark.parametrize(
+    "slug", ["", ".", "..", "../outside", "nested/slug", "nested\\slug"]
+)
+def test_projection_rejects_unsafe_explicit_slugs(
+    tmp_path: Path, slug: str
+) -> None:
     cfg = AppConfig(store_dir=tmp_path / "store")
     source = tmp_path / "repo"
     source.mkdir()
@@ -461,14 +526,18 @@ def test_entity_uri_round_trip_and_read(tmp_path: Path) -> None:
     assert via_uri is not None and via_uri["entity_id"] == eid
     assert reader.read_evidence_uri(entities_uri(SLUG, "ghost")) is None
     _, found = reader.search_entities(SLUG, "Widget")
-    assert found and found[0]["uri"] == entities_uri(SLUG, found[0]["entity_id"])
+    assert found and found[0]["uri"] == entities_uri(
+        SLUG, found[0]["entity_id"]
+    )
 
 
 def test_mcp_entity_resource(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     server = create_mcp_server(cfg, auto_refresh=False)
     templates = asyncio.run(server.list_resource_templates())
-    assert "session-rag://{slug}/entities/{entity_id}" in [t.uri_template for t in templates]
+    assert "session-rag://{slug}/entities/{entity_id}" in [
+        t.uri_template for t in templates
+    ]
     eid = entity_id_for("symbol", normalize_entity_name("Widget"))
     back = _read_resource(server, entities_uri(SLUG, eid))
     assert back["data"]["found"] is True
@@ -477,7 +546,9 @@ def test_mcp_entity_resource(tmp_path: Path) -> None:
     assert missing["data"]["found"] is False
 
 
-def test_cli_project_fs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_project_fs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     cfg = _seed(tmp_path)
     rc = cli_main(
         [
@@ -499,4 +570,6 @@ def test_cli_project_fs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert sorted(summary["sections"]) == ["sessions", "topics"]
     assert (tmp_path / "fs" / SLUG / "sessions" / "index.json").is_file()
     with pytest.raises(SystemExit):
-        cli_main(["--store-dir", str(cfg.store_dir), "project-fs", "--project", SLUG])
+        cli_main(
+            ["--store-dir", str(cfg.store_dir), "project-fs", "--project", SLUG]
+        )

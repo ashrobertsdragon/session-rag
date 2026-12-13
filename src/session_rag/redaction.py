@@ -1,4 +1,4 @@
-"""Secret and credential redaction applied before persisting or exporting session data."""
+"""Redact secrets before persisting or exporting data."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from session_rag.models import ArtifactRecord, SessionRecord
 
 @dataclass(slots=True)
 class RedactionRule:
+    """One named secret pattern and its replacement."""
+
     name: str
     pattern: re.Pattern[str]
     replacement: str
@@ -17,16 +19,22 @@ class RedactionRule:
 
 @dataclass(slots=True)
 class RedactionStats:
+    """Redaction hit counts by rule."""
+
     total_hits: int = 0
     hits_by_rule: dict[str, int] = field(default_factory=dict)
 
     def add(self, rule_name: str, count: int) -> None:
+        """Record hits for a rule."""
         if count <= 0:
             return
         self.total_hits += count
-        self.hits_by_rule[rule_name] = self.hits_by_rule.get(rule_name, 0) + count
+        self.hits_by_rule[rule_name] = (
+            self.hits_by_rule.get(rule_name, 0) + count
+        )
 
     def merge(self, other: RedactionStats) -> None:
+        """Fold another stats object into this one."""
         self.total_hits += other.total_hits
         for k, v in other.hits_by_rule.items():
             self.hits_by_rule[k] = self.hits_by_rule.get(k, 0) + v
@@ -37,7 +45,8 @@ def _default_rules() -> list[RedactionRule]:
         RedactionRule(
             name="PEM_PRIVATE_KEY",
             pattern=re.compile(
-                r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+                r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+                r"[\s\S]+?-----END [A-Z0-9 ]*PRIVATE KEY-----"
             ),
             replacement="[REDACTED:PEM_PRIVATE_KEY]",
         ),
@@ -48,7 +57,9 @@ def _default_rules() -> list[RedactionRule]:
         ),
         RedactionRule(
             name="OPENAI_KEY",
-            pattern=re.compile(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b"),
+            pattern=re.compile(
+                r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b"
+            ),
             replacement="[REDACTED:OPENAI_KEY]",
         ),
         RedactionRule(
@@ -117,7 +128,10 @@ def _default_rules() -> list[RedactionRule]:
 class Redactor:
     """Applies built-in and custom secret redaction rules."""
 
-    def __init__(self, enabled: bool = True, extra_patterns: list[str] | None = None) -> None:
+    def __init__(
+        self, enabled: bool = True, extra_patterns: list[str] | None = None
+    ) -> None:
+        """Build a redactor with default and custom rules."""
         self.enabled = enabled
         self.rules: list[RedactionRule] = _default_rules()
         for idx, pat in enumerate(extra_patterns or [], start=1):
@@ -129,7 +143,10 @@ class Redactor:
                 )
             )
 
-    def redact_text(self, text: str | None) -> tuple[str | None, RedactionStats]:
+    def redact_text(
+        self, text: str | None
+    ) -> tuple[str | None, RedactionStats]:
+        """Redact secrets from text and count hits."""
         stats = RedactionStats()
         if not self.enabled or not text:
             return text, stats
@@ -141,6 +158,7 @@ class Redactor:
         return current, stats
 
     def redact_session(self, session: SessionRecord) -> RedactionStats:
+        """Redact secrets across a session in place."""
         total = RedactionStats()
         if not self.enabled:
             return total
@@ -182,6 +200,7 @@ class Redactor:
         return total
 
     def redact_artifact(self, artifact: ArtifactRecord) -> RedactionStats:
+        """Redact secrets across an artifact in place."""
         total = RedactionStats()
         if not self.enabled:
             return total

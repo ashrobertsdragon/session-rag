@@ -1,4 +1,4 @@
-"""Muse Code harness parser: framed session.jsonl and linked subagent/*/session.jsonl."""
+"""Muse Code parser: framed session.jsonl plus linked subagents."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class DiscoveredMuseSession:
+    """One discovered Muse session file with parent linkage."""
+
     path: Path
     profile: str
     session_id: str
@@ -33,7 +35,7 @@ def discover_muse_sessions(
     muse_roots: dict[str, Path],
     collection: CollectionConfig,
 ) -> list[DiscoveredMuseSession]:
-    """Discover Muse session.jsonl files under <root>/sessions/YYYY/MM/DD/<id>/."""
+    """Discover Muse session.jsonl files under dated session dirs."""
     discovered: list[DiscoveredMuseSession] = []
     for profile, root in muse_roots.items():
         sessions_dir = root / "sessions"
@@ -80,9 +82,14 @@ def peek_muse_workspace(path: Path) -> str | None:
         pl = obj.get("payload")
         if not isinstance(pl, dict):
             continue
-        if pt in ("runtime.session.metadata", "session.workspace_branch.observed"):
+        if pt in (
+            "runtime.session.metadata",
+            "session.workspace_branch.observed",
+        ):
             rec = pl.get("record")
-            if isinstance(rec, dict) and isinstance(rec.get("workspace_root"), str):
+            if isinstance(rec, dict) and isinstance(
+                rec.get("workspace_root"), str
+            ):
                 wr = rec["workspace_root"].strip()
                 if wr:
                     return wr
@@ -137,7 +144,9 @@ def parse_muse_session(
     def flush_pending_assistant(ts: str | None) -> None:
         if not pending_thinking and not pending_tools:
             return
-        thinking_str = "\n".join(pending_thinking).strip() if pending_thinking else None
+        thinking_str = (
+            "\n".join(pending_thinking).strip() if pending_thinking else None
+        )
         turns.append(
             TurnRecord(
                 turn_index=len(turns),
@@ -167,15 +176,24 @@ def parse_muse_session(
         if pt == "runtime.session.metadata":
             rec = pl.get("record")
             if isinstance(rec, dict):
-                if isinstance(rec.get("workspace_root"), str) and rec["workspace_root"].strip():
+                if (
+                    isinstance(rec.get("workspace_root"), str)
+                    and rec["workspace_root"].strip()
+                ):
                     raw_workspace = rec["workspace_root"].strip()
-                if isinstance(rec.get("model_id"), str) and rec["model_id"].strip():
+                if (
+                    isinstance(rec.get("model_id"), str)
+                    and rec["model_id"].strip()
+                ):
                     model = rec["model_id"].strip()
 
         elif pt == "session.workspace_branch.observed":
             rec = pl.get("record")
             if isinstance(rec, dict):
-                if isinstance(rec.get("reference"), str) and rec["reference"].strip():
+                if (
+                    isinstance(rec.get("reference"), str)
+                    and rec["reference"].strip()
+                ):
                     git_branch = rec["reference"].strip()
                 if (
                     not raw_workspace
@@ -186,7 +204,11 @@ def parse_muse_session(
 
         elif pt == "run.model.configured":
             rec = pl.get("record")
-            if isinstance(rec, dict) and isinstance(rec.get("model_id"), str) and rec["model_id"]:
+            if (
+                isinstance(rec, dict)
+                and isinstance(rec.get("model_id"), str)
+                and rec["model_id"]
+            ):
                 model = rec["model_id"].strip()
 
         elif pt == "session.name.changed":
@@ -246,14 +268,19 @@ def parse_muse_session(
                             or (tc_obj.get("function") or {}).get("name")
                             or "tool"
                         )
-                        call_id = str(tc_obj.get("id") or tc_obj.get("call_id") or "") or None
+                        call_id = (
+                            str(tc_obj.get("id") or tc_obj.get("call_id") or "")
+                            or None
+                        )
                         args = (
                             tc_obj.get("arguments")
                             or tc_obj.get("args")
                             or tc_obj.get("input")
                             or (tc_obj.get("function") or {}).get("arguments")
                         )
-                        tc = build_tool_summary(tname, args, content_cfg, call_id=call_id)
+                        tc = build_tool_summary(
+                            tname, args, content_cfg, call_id=call_id
+                        )
                         pending_tools.append(tc)
                         if call_id:
                             tool_by_call_id[call_id] = tc
@@ -264,9 +291,20 @@ def parse_muse_session(
                     for res in results:
                         if not isinstance(res, dict):
                             continue
-                        cid = str(res.get("call_id") or res.get("tool_call_id") or "") or None
+                        cid = (
+                            str(
+                                res.get("call_id")
+                                or res.get("tool_call_id")
+                                or ""
+                            )
+                            or None
+                        )
                         is_err = bool(res.get("is_error") or res.get("error"))
-                        out = res.get("error") or res.get("output") or res.get("content")
+                        out = (
+                            res.get("error")
+                            or res.get("output")
+                            or res.get("content")
+                        )
                         st, preview = summarize_tool_output(
                             out,
                             status="error" if is_err else None,
@@ -282,7 +320,11 @@ def parse_muse_session(
                 atext = str(ev.get("text") or "").strip()
                 if not atext and not pending_thinking and not pending_tools:
                     continue
-                thinking_str = "\n".join(pending_thinking).strip() if pending_thinking else None
+                thinking_str = (
+                    "\n".join(pending_thinking).strip()
+                    if pending_thinking
+                    else None
+                )
                 turns.append(
                     TurnRecord(
                         turn_index=len(turns),
@@ -333,7 +375,9 @@ def parse_muse_session(
         harness="muse",
         profile=source.profile,
         session_id=source.session_id,
-        record_kind="subagent_transcript" if source.is_subagent else "transcript",
+        record_kind="subagent_transcript"
+        if source.is_subagent
+        else "transcript",
         source_path=str(source.path),
         raw_workspace_path=raw_workspace,
         parent_session_id=parent_session_id,

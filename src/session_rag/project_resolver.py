@@ -1,4 +1,4 @@
-"""Project-first identity resolution: Git root, worktree unification, and slug registry."""
+"""Project identity resolution with Git roots and slug registry."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def _stop_boundaries() -> set[str]:
 
 
 def _resolve_git_main_root(path: Path) -> tuple[Path | None, str | None]:
-    """Walk up from an existing path to locate a Git repo root (resolving worktrees to main root).
+    """Walk up from a path to find its Git root, resolving worktrees.
 
     Returns (main_repo_root, worktree_root_if_worktree).
     """
@@ -67,13 +67,18 @@ def _resolve_git_main_root(path: Path) -> tuple[Path | None, str | None]:
         if dot_git.is_dir():
             return cur, None
         if dot_git.is_file():
-            # Git worktree: .git file contains "gitdir: /path/to/main/.git/worktrees/<name>"
+            # Git worktree: .git file holds a gitdir pointer to
+            # <main>/.git/worktrees/<name>.
             try:
-                line = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+                line = dot_git.read_text(
+                    encoding="utf-8", errors="replace"
+                ).strip()
                 if line.startswith("gitdir:"):
                     raw_gitdir = line.split(":", 1)[1].strip()
                     gitdir = (
-                        Path(raw_gitdir) if os.path.isabs(raw_gitdir) else (cur / raw_gitdir)
+                        Path(raw_gitdir)
+                        if os.path.isabs(raw_gitdir)
+                        else (cur / raw_gitdir)
                     ).resolve()
                     commondir_file = gitdir / "commondir"
                     if commondir_file.is_file():
@@ -84,7 +89,10 @@ def _resolve_git_main_root(path: Path) -> tuple[Path | None, str | None]:
                         if common_dir.name == ".git":
                             return common_dir.parent, str(cur)
                     # Fallback: <main>/.git/worktrees/<name>
-                    if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                    if (
+                        gitdir.parent.name == "worktrees"
+                        and gitdir.parent.parent.name == ".git"
+                    ):
                         return gitdir.parent.parent.parent, str(cur)
             except OSError:
                 pass
@@ -97,16 +105,21 @@ def _resolve_git_main_root(path: Path) -> tuple[Path | None, str | None]:
 
 
 class ProjectResolver:
-    """Resolves raw harness workspace paths/URIs into canonical ProjectInfo records."""
+    """Canonical ProjectInfo resolution for raw harness paths."""
 
     def __init__(
         self,
         explicit_mappings: list[ProjectMappingConfig] | None = None,
         existing_slugs_by_root: dict[str, str] | None = None,
     ) -> None:
-        self._explicit: list[ProjectMappingConfig] = list(explicit_mappings or [])
+        """Store explicit mappings and slugs already registered by root."""
+        self._explicit: list[ProjectMappingConfig] = list(
+            explicit_mappings or []
+        )
         self._root_to_slug: dict[str, str] = dict(existing_slugs_by_root or {})
-        self._slug_to_root: dict[str, str] = {v: k for k, v in self._root_to_slug.items()}
+        self._slug_to_root: dict[str, str] = {
+            v: k for k, v in self._root_to_slug.items()
+        }
         for m in self._explicit:
             norm_root = normalize_workspace_path(m.root) or m.root
             self._root_to_slug[norm_root] = m.slug
@@ -115,7 +128,9 @@ class ProjectResolver:
     def _match_explicit(self, norm_path: str) -> ProjectInfo | None:
         for m in self._explicit:
             m_root = normalize_workspace_path(m.root) or m.root
-            if norm_path == m_root or norm_path.startswith(m_root.rstrip("/") + "/"):
+            if norm_path == m_root or norm_path.startswith(
+                m_root.rstrip("/") + "/"
+            ):
                 wt = norm_path if "/.worktrees/" in norm_path else None
                 return ProjectInfo(
                     project_slug=m.slug,
@@ -126,7 +141,9 @@ class ProjectResolver:
                 )
             for alias in m.aliases:
                 a_norm = normalize_workspace_path(alias) or alias
-                if norm_path == a_norm or norm_path.startswith(a_norm.rstrip("/") + "/"):
+                if norm_path == a_norm or norm_path.startswith(
+                    a_norm.rstrip("/") + "/"
+                ):
                     return ProjectInfo(
                         project_slug=m.slug,
                         project_root=m_root,
@@ -154,9 +171,8 @@ class ProjectResolver:
         stops = _stop_boundaries()
         parent_str = os.path.normpath(str(p.parent))
 
-        # Prefer descriptive parent-child slug when parent is a real org/grouping dir like ProsePal
-        # (e.g. ~/projects/ProsePal/monorepo -> prosepal-monorepo), but keep simple base slug
-        # when directly under a generic container dir (e.g. .../projects/rag -> rag).
+        # Prefer parent-child slugs under real org dirs, but keep the
+        # base slug directly under generic container dirs.
         is_generic_parent = (
             parent_str in stops
             or not p.parent.name
@@ -166,7 +182,11 @@ class ProjectResolver:
         if is_generic_parent:
             candidates = [base, f"{base}-{short_hash}"]
         else:
-            candidates = [_slugify(f"{p.parent.name}-{p.name}"), base, f"{base}-{short_hash}"]
+            candidates = [
+                _slugify(f"{p.parent.name}-{p.name}"),
+                base,
+                f"{base}-{short_hash}",
+            ]
 
         for cand in candidates:
             if cand == GLOBAL_SLUG:
@@ -183,7 +203,7 @@ class ProjectResolver:
         return fallback
 
     def resolve(self, raw_path: str | None) -> ProjectInfo:
-        """Resolve any workspace path, file:// URI, subdir, or worktree to a ProjectInfo."""
+        """Resolve any workspace path, URI, subdir, or worktree."""
         norm = normalize_workspace_path(raw_path)
         home = os.path.normpath(str(Path.home()))
         if not norm or norm in ("/", home):
@@ -201,14 +221,16 @@ class ProjectResolver:
         if explicit is not None:
             return explicit
 
-        # 2. If path exists on disk, resolve symlinks and inspect Git repo/worktree
+        # 2. Existing path: resolve symlinks, inspect Git repo/worktree.
         path_obj = Path(norm)
         worktree: str | None = None
         canonical_root: str | None = None
 
         if path_obj.exists():
             resolved_existing = path_obj.resolve()
-            explicit_after_symlink = self._match_explicit(str(resolved_existing))
+            explicit_after_symlink = self._match_explicit(
+                str(resolved_existing)
+            )
             if explicit_after_symlink is not None:
                 return explicit_after_symlink
             git_root, wt = _resolve_git_main_root(resolved_existing)
@@ -218,12 +240,15 @@ class ProjectResolver:
             else:
                 canonical_root = str(resolved_existing)
         else:
-            # 3. Historical/deleted path: strip /.worktrees/<name> or walk up to existing Git root
+            # 3. Deleted path: strip /.worktrees/<name> segments or
+            # walk up to an existing Git root.
             stripped = _WORKTREE_SEGMENT_RE.sub("", norm)
             if stripped != norm:
                 worktree = norm
                 if Path(stripped).exists():
-                    git_root, _ = _resolve_git_main_root(Path(stripped).resolve())
+                    git_root, _ = _resolve_git_main_root(
+                        Path(stripped).resolve()
+                    )
                     canonical_root = str(git_root or Path(stripped).resolve())
                 else:
                     canonical_root = stripped
@@ -246,16 +271,20 @@ class ProjectResolver:
 
                 if canonical_root is None:
                     # Check if norm sits beneath any already-registered root
-                    for known_root in sorted(self._root_to_slug, key=len, reverse=True):
+                    for known_root in sorted(
+                        self._root_to_slug, key=len, reverse=True
+                    ):
                         if known_root and (
-                            norm == known_root or norm.startswith(known_root.rstrip("/") + "/")
+                            norm == known_root
+                            or norm.startswith(known_root.rstrip("/") + "/")
                         ):
                             canonical_root = known_root
                             break
                 if canonical_root is None:
                     canonical_root = norm
 
-        # Re-check explicit mapping on the canonical root (in case a subdir resolved to a configured root)
+        # Re-check explicit mappings on the canonical root in case a
+        # subdir resolved to a configured root.
         explicit_canon = self._match_explicit(canonical_root)
         if explicit_canon is not None:
             explicit_canon.raw_workspace_path = norm
@@ -274,7 +303,7 @@ class ProjectResolver:
         )
 
     def resolve_slug_or_path(self, target: str) -> ProjectInfo:
-        """Resolve either an explicit project_slug (if registered) or a filesystem path."""
+        """Resolve a registered slug, or a filesystem path otherwise."""
         if target == GLOBAL_SLUG:
             return ProjectInfo(
                 project_slug=GLOBAL_SLUG,
@@ -294,7 +323,7 @@ class ProjectResolver:
         if target == "." or "/" in target or target.startswith("~"):
             abs_path = os.path.abspath(os.path.expanduser(target))
             return self.resolve(abs_path)
-        # Otherwise check if it's an existing directory in cwd, else treat as slug
+        # Otherwise treat existing cwd entries as paths, else as slugs.
         cand = Path(target)
         if cand.exists():
             return self.resolve(str(cand.resolve()))

@@ -1,4 +1,4 @@
-"""Incremental changelog-driven embedding sync from per-project SQLite catalogs to Qdrant."""
+"""Sync catalog chunks into Qdrant vectors incrementally."""
 
 from __future__ import annotations
 
@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from session_rag.config import AppConfig
-from session_rag.embeddings import EmbeddingProvider, LlamaCppServerManager, create_embedder
+from session_rag.embeddings import (
+    EmbeddingProvider,
+    LlamaCppServerManager,
+    create_embedder,
+)
 from session_rag.enrichment import embed_text
 from session_rag.late_chunking import (
     STRATEGY_LATE_WINDOW,
@@ -21,7 +25,12 @@ from session_rag.late_chunking import (
 )
 from session_rag.models import ChangelogEntry, ChunkRecord
 from session_rag.project_resolver import ProjectResolver
-from session_rag.store import ProjectCatalog, RegistryStore, chmod_private_file, ensure_private_dir
+from session_rag.store import (
+    ProjectCatalog,
+    RegistryStore,
+    chmod_private_file,
+    ensure_private_dir,
+)
 from session_rag.vector_store import QdrantVectorStore
 
 
@@ -31,7 +40,7 @@ def _utc_now() -> str:
 
 @contextlib.contextmanager
 def embed_lock(project_dir: Path) -> Iterator[None]:
-    """Exclusive per-project lock for embedding sync, separate from .sync.lock."""
+    """Acquire an exclusive per-project embedding lock."""
     ensure_private_dir(project_dir.parent)
     ensure_private_dir(project_dir)
     lock_path = project_dir / ".embed.lock"
@@ -45,10 +54,12 @@ def embed_lock(project_dir: Path) -> Iterator[None]:
 
 
 def watermark_seq_key(profile_fp: str) -> str:
+    """Build the changelog-seq watermark key for a profile."""
     return f"qdrant_sync_seq:{profile_fp}"
 
 
 def watermark_meta_key(profile_fp: str) -> str:
+    """Build the sync-metadata watermark key for a profile."""
     return f"qdrant_sync_meta:{profile_fp}"
 
 
@@ -61,26 +72,38 @@ def _chunk_field(chunk: Any, name: str) -> Any:
 def _late_siblings(
     chunks: list[ChunkRecord],
 ) -> dict[tuple[str | None, str | None], list[tuple[str, int, str]]]:
-    siblings: dict[tuple[str | None, str | None], list[tuple[str, int, str]]] = {}
+    siblings: dict[
+        tuple[str | None, str | None], list[tuple[str, int, str]]
+    ] = {}
     for chunk in chunks:
         owner = (chunk.session_uid, chunk.artifact_uid)
         if owner != (None, None):
-            siblings.setdefault(owner, []).append((chunk.chunk_id, chunk.chunk_index, chunk.text))
+            siblings.setdefault(owner, []).append(
+                (chunk.chunk_id, chunk.chunk_index, chunk.text)
+            )
     return siblings
 
 
-def _changed_owner_chunks(cat: ProjectCatalog, entries: list[ChangelogEntry]) -> list[ChunkRecord]:
-    owners = dict.fromkeys((entry.session_uid, entry.artifact_uid) for entry in entries)
+def _changed_owner_chunks(
+    cat: ProjectCatalog, entries: list[ChangelogEntry]
+) -> list[ChunkRecord]:
+    owners = dict.fromkeys(
+        (entry.session_uid, entry.artifact_uid) for entry in entries
+    )
     if any(
-        entry.op == "delete" and entry.session_uid is None and entry.artifact_uid is None
+        entry.op == "delete"
+        and entry.session_uid is None
+        and entry.artifact_uid is None
         for entry in entries
     ):
         return cat.iter_chunks()
     return [chunk for owner in owners for chunk in cat.owner_chunks(*owner)]
 
 
-def read_project_embedding_status(catalog: ProjectCatalog, cfg: AppConfig) -> dict[str, Any]:
-    """Read per-project embedding watermark and pending changelog delta count."""
+def read_project_embedding_status(
+    catalog: ProjectCatalog, cfg: AppConfig
+) -> dict[str, Any]:
+    """Read a project's embedding watermark and pending delta count."""
     fp = cfg.embeddings.profile_fingerprint()
     raw_seq = catalog.get_meta(watermark_seq_key(fp))
     synced_seq = int(raw_seq) if raw_seq is not None else 0
@@ -113,6 +136,8 @@ def read_project_embedding_status(catalog: ProjectCatalog, cfg: AppConfig) -> di
 
 @dataclass(slots=True)
 class EmbedProjectReport:
+    """Per-project embedding sync outcome."""
+
     project_slug: str
     collection_name: str
     profile_fingerprint: str
@@ -125,6 +150,7 @@ class EmbedProjectReport:
     dry_run: bool = False
 
     def to_dict(self) -> dict[str, Any]:
+        """Return the report as a JSON-serializable dict."""
         return {
             "project_slug": self.project_slug,
             "collection_name": self.collection_name,
@@ -141,6 +167,8 @@ class EmbedProjectReport:
 
 @dataclass(slots=True)
 class EmbedReport:
+    """Multi-project embedding sync outcome."""
+
     collection_name: str
     profile_fingerprint: str
     provider: str
@@ -151,13 +179,16 @@ class EmbedReport:
 
     @property
     def total_upserted(self) -> int:
+        """Return the total upserted chunk count."""
         return sum(p.chunks_upserted for p in self.projects)
 
     @property
     def total_deleted(self) -> int:
+        """Return the total deleted chunk count."""
         return sum(p.chunks_deleted for p in self.projects)
 
     def to_dict(self) -> dict[str, Any]:
+        """Return the report as a JSON-serializable dict."""
         return {
             "collection_name": self.collection_name,
             "profile_fingerprint": self.profile_fingerprint,
@@ -181,6 +212,7 @@ class EmbeddingSyncer:
         embedder: EmbeddingProvider | None = None,
         vector_store: QdrantVectorStore | None = None,
     ) -> None:
+        """Store config and optional injected clients."""
         self.cfg = cfg
         self._injected_embedder = embedder
         self._injected_store = vector_store
@@ -188,7 +220,9 @@ class EmbeddingSyncer:
     def _acquire_clients(
         self,
     ) -> tuple[EmbeddingProvider, QdrantVectorStore, bool, bool]:
-        emb = self._injected_embedder or create_embedder(self.cfg, for_query=False)
+        emb = self._injected_embedder or create_embedder(
+            self.cfg, for_query=False
+        )
         store = self._injected_store or QdrantVectorStore(
             self.cfg.qdrant,
             self.cfg.qdrant_collection_name(),
@@ -204,11 +238,16 @@ class EmbeddingSyncer:
     def _embed_input_texts(
         self,
         chunks: list[Any],
-        siblings: dict[tuple[str | None, str | None], list[tuple[str, int, str]]],
+        siblings: dict[
+            tuple[str | None, str | None], list[tuple[str, int, str]]
+        ],
     ) -> list[str]:
         if self.cfg.embeddings.chunking_strategy != STRATEGY_LATE_WINDOW:
             return [
-                embed_text(_chunk_field(c, "text"), _chunk_field(c, "context_text") or "")
+                embed_text(
+                    _chunk_field(c, "text"),
+                    _chunk_field(c, "context_text") or "",
+                )
                 for c in chunks
             ]
         items = [
@@ -260,7 +299,9 @@ class EmbeddingSyncer:
         seq_key = watermark_seq_key(fp)
         meta_key = watermark_meta_key(fp)
         batch_size = max(1, self.cfg.embeddings.batch_size)
-        late_window = self.cfg.embeddings.chunking_strategy == STRATEGY_LATE_WINDOW
+        late_window = (
+            self.cfg.embeddings.chunking_strategy == STRATEGY_LATE_WINDOW
+        )
 
         with embed_lock(proj_dir), ProjectCatalog(proj_dir, slug) as cat:
             raw_seq = cat.get_meta(seq_key)
@@ -310,7 +351,9 @@ class EmbeddingSyncer:
                 siblings = _late_siblings(live_chunks) if late_window else {}
                 for start in range(0, len(live_chunks), batch_size):
                     batch = live_chunks[start : start + batch_size]
-                    vectors = embedder.embed_documents(self._embed_input_texts(batch, siblings))
+                    vectors = embedder.embed_documents(
+                        self._embed_input_texts(batch, siblings)
+                    )
                     if not collection_ready:
                         vec_dim = len(vectors[0])
                         vector_store.ensure_collection(vec_dim)
@@ -363,9 +406,13 @@ class EmbeddingSyncer:
                     collection_ready,
                 )
 
-            deletes = [entry.chunk_id for entry in entries if entry.op == "delete"]
+            deletes = [
+                entry.chunk_id for entry in entries if entry.op == "delete"
+            ]
             changed_chunks = [
-                entry.chunk for entry in entries if entry.op == "upsert" and entry.chunk is not None
+                entry.chunk
+                for entry in entries
+                if entry.op == "upsert" and entry.chunk is not None
             ]
             upserts = changed_chunks
             siblings = {}
@@ -375,9 +422,15 @@ class EmbeddingSyncer:
                 affected_ids = {chunk.chunk_id for chunk in sibling_chunks}
                 upserts = [
                     *sibling_chunks,
-                    *(chunk for chunk in changed_chunks if chunk["chunk_id"] not in affected_ids),
+                    *(
+                        chunk
+                        for chunk in changed_chunks
+                        if chunk["chunk_id"] not in affected_ids
+                    ),
                 ]
-            live_count = int(cat.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+            live_count = int(
+                cat.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+            )
             cat.con.commit()
             last_seq = entries[-1].seq
 
@@ -403,7 +456,9 @@ class EmbeddingSyncer:
 
             for start in range(0, len(upserts), batch_size):
                 batch = upserts[start : start + batch_size]
-                vectors = embedder.embed_documents(self._embed_input_texts(batch, siblings))
+                vectors = embedder.embed_documents(
+                    self._embed_input_texts(batch, siblings)
+                )
                 if not collection_ready:
                     vec_dim = len(vectors[0])
                     vector_store.ensure_collection(vec_dim)
@@ -412,7 +467,9 @@ class EmbeddingSyncer:
                     vec_dim = len(vectors[0])
                 total_upserted += vector_store.upsert_chunks(batch, vectors)
 
-            total_deleted = vector_store.delete_chunk_ids(deletes) if deletes else 0
+            total_deleted = (
+                vector_store.delete_chunk_ids(deletes) if deletes else 0
+            )
             cat.set_meta(seq_key, str(last_seq))
 
             cat.set_meta(
@@ -485,14 +542,16 @@ class EmbeddingSyncer:
         rebuild: bool = False,
         dry_run: bool = False,
     ) -> EmbedReport:
-        """Embed a single target project or all registered projects, reusing clients."""
+        """Embed a target project or every registered project."""
         with RegistryStore(self.cfg.store_dir) as registry:
             if target_project:
                 resolver = ProjectResolver(
                     explicit_mappings=self.cfg.projects,
                     existing_slugs_by_root=registry.existing_slugs_by_root(),
                 )
-                slugs = [resolver.resolve_slug_or_path(target_project).project_slug]
+                slugs = [
+                    resolver.resolve_slug_or_path(target_project).project_slug
+                ]
             else:
                 slugs = [p["project_slug"] for p in registry.list_projects()]
 
@@ -540,14 +599,19 @@ class EmbeddingSyncer:
         return report
 
     def status(self, *, target_project: str | None = None) -> dict[str, Any]:
-        """Inspect Qdrant health, local llama-server status, and per-project sync lag."""
+        """Report Qdrant health and per-project embed lag.
+
+        Include the local llama-server status when configured.
+        """
         with RegistryStore(self.cfg.store_dir) as registry:
             if target_project:
                 resolver = ProjectResolver(
                     explicit_mappings=self.cfg.projects,
                     existing_slugs_by_root=registry.existing_slugs_by_root(),
                 )
-                slugs = [resolver.resolve_slug_or_path(target_project).project_slug]
+                slugs = [
+                    resolver.resolve_slug_or_path(target_project).project_slug
+                ]
             else:
                 slugs = [p["project_slug"] for p in registry.list_projects()]
 
@@ -564,7 +628,9 @@ class EmbeddingSyncer:
 
         llama_status: dict[str, Any] | None = None
         if self.cfg.embeddings.provider == "llama_cpp":
-            mgr = LlamaCppServerManager(self.cfg.embeddings.llama_cpp, self.cfg.runtime_dir())
+            mgr = LlamaCppServerManager(
+                self.cfg.embeddings.llama_cpp, self.cfg.runtime_dir()
+            )
             llama_status = mgr.status()
 
         project_statuses: list[dict[str, Any]] = []

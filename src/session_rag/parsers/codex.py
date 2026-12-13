@@ -1,4 +1,4 @@
-"""Codex harness parser: active JSONL, archived .jsonl.zst, subagents, and memories."""
+"""Codex parser: active JSONL, archived rollouts, and memories."""
 
 from __future__ import annotations
 
@@ -10,7 +10,12 @@ from typing import Any
 
 from session_rag.config import CollectionConfig, ContentConfig
 from session_rag.filters import is_sensitive_filename
-from session_rag.models import ArtifactRecord, SessionRecord, ToolCallSummary, TurnRecord
+from session_rag.models import (
+    ArtifactRecord,
+    SessionRecord,
+    ToolCallSummary,
+    TurnRecord,
+)
 from session_rag.parsers import (
     build_tool_summary,
     extract_markdown_title,
@@ -21,11 +26,15 @@ from session_rag.parsers import (
 
 logger = logging.getLogger(__name__)
 
-_ROLLOUT_ID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
+_ROLLOUT_ID_RE = re.compile(
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+)
 
 
 @dataclass(slots=True)
 class DiscoveredCodexSource:
+    """One discovered Codex source file with profile context."""
+
     path: Path
     profile: str
     kind: str  # session | memory
@@ -35,7 +44,7 @@ def discover_codex_sources(
     codex_roots: dict[str, Path],
     collection: CollectionConfig,
 ) -> list[DiscoveredCodexSource]:
-    """Discover Codex active sessions, archived .zst rollouts, and memory markdown files."""
+    """Discover Codex sessions, archived rollouts, and memories."""
     sources: list[DiscoveredCodexSource] = []
     for profile, root in codex_roots.items():
         if not root.is_dir():
@@ -45,7 +54,11 @@ def discover_codex_sources(
         if sessions_dir.is_dir():
             for p in sorted(sessions_dir.rglob("*.jsonl")):
                 if p.is_file() and not is_sensitive_filename(p):
-                    sources.append(DiscoveredCodexSource(path=p, profile=profile, kind="session"))
+                    sources.append(
+                        DiscoveredCodexSource(
+                            path=p, profile=profile, kind="session"
+                        )
+                    )
 
         if collection.include_codex_archives:
             arch_dir = root / "archived_sessions"
@@ -54,9 +67,13 @@ def discover_codex_sources(
                     if not p.is_file() or is_sensitive_filename(p):
                         continue
                     name_low = p.name.lower()
-                    if name_low.endswith(".jsonl") or name_low.endswith(".jsonl.zst"):
+                    if name_low.endswith(".jsonl") or name_low.endswith(
+                        ".jsonl.zst"
+                    ):
                         sources.append(
-                            DiscoveredCodexSource(path=p, profile=profile, kind="session")
+                            DiscoveredCodexSource(
+                                path=p, profile=profile, kind="session"
+                            )
                         )
 
         if collection.include_memories:
@@ -65,7 +82,9 @@ def discover_codex_sources(
                 for p in sorted(mem_dir.rglob("*.md")):
                     if p.is_file() and not is_sensitive_filename(p):
                         sources.append(
-                            DiscoveredCodexSource(path=p, profile=profile, kind="memory")
+                            DiscoveredCodexSource(
+                                path=p, profile=profile, kind="memory"
+                            )
                         )
 
     return sources
@@ -83,7 +102,11 @@ def peek_codex_workspace(path: Path) -> str | None:
                 if isinstance(cwd, str) and cwd.strip():
                     return cwd
                 roots = pl.get("runtime_workspace_roots")
-                if isinstance(roots, list) and roots and isinstance(roots[0], str):
+                if (
+                    isinstance(roots, list)
+                    and roots
+                    and isinstance(roots[0], str)
+                ):
                     return roots[0]
             break
     return None
@@ -99,9 +122,11 @@ def _extract_codex_content_text(content: Any) -> str:
                 parts.append(item)
             elif isinstance(item, dict):
                 ctype = item.get("type")
-                if ctype in ("input_text", "output_text", "text") and isinstance(
-                    item.get("text"), str
-                ):
+                if ctype in (
+                    "input_text",
+                    "output_text",
+                    "text",
+                ) and isinstance(item.get("text"), str):
                     parts.append(item["text"])
         return "\n".join(p.strip() for p in parts if p and p.strip()).strip()
     return ""
@@ -145,7 +170,7 @@ def parse_codex_session(
     content_cfg: ContentConfig,
     collection_cfg: CollectionConfig,
 ) -> SessionRecord | None:
-    """Parse a Codex JSONL or .jsonl.zst rollout file into a canonical SessionRecord."""
+    """Parse a Codex JSONL or .jsonl.zst rollout into a SessionRecord."""
     session_id: str | None = None
     raw_workspace: str | None = None
     parent_session_id: str | None = None
@@ -162,7 +187,9 @@ def parse_codex_session(
     def flush_pending_assistant(ts: str | None) -> None:
         if not pending_thinking and not pending_tools:
             return
-        thinking_str = "\n".join(pending_thinking).strip() if pending_thinking else None
+        thinking_str = (
+            "\n".join(pending_thinking).strip() if pending_thinking else None
+        )
         turns.append(
             TurnRecord(
                 turn_index=len(turns),
@@ -204,12 +231,20 @@ def parse_codex_session(
                     raw_workspace = cwd
                 else:
                     roots = pl.get("runtime_workspace_roots")
-                    if isinstance(roots, list) and roots and isinstance(roots[0], str):
+                    if (
+                        isinstance(roots, list)
+                        and roots
+                        and isinstance(roots[0], str)
+                    ):
                         raw_workspace = roots[0]
             if parent_session_id is None and pl.get("parent_thread_id"):
                 parent_session_id = str(pl["parent_thread_id"])
-            if agent_role is None and (pl.get("agent_role") or pl.get("agent_nickname")):
-                agent_role = str(pl.get("agent_role") or pl.get("agent_nickname"))
+            if agent_role is None and (
+                pl.get("agent_role") or pl.get("agent_nickname")
+            ):
+                agent_role = str(
+                    pl.get("agent_role") or pl.get("agent_nickname")
+                )
             if pl.get("model_provider") and not model:
                 model = str(pl["model_provider"])
             meta_ts = parse_timestamp(pl.get("timestamp"))
@@ -219,7 +254,11 @@ def parse_codex_session(
         elif rec_type == "turn_context":
             if isinstance(pl.get("model"), str) and pl["model"]:
                 model = pl["model"]
-            if not raw_workspace and isinstance(pl.get("cwd"), str) and pl["cwd"]:
+            if (
+                not raw_workspace
+                and isinstance(pl.get("cwd"), str)
+                and pl["cwd"]
+            ):
                 raw_workspace = pl["cwd"]
 
         elif rec_type == "response_item":
@@ -232,8 +271,14 @@ def parse_codex_session(
             elif ptype in ("function_call", "custom_tool_call"):
                 tool_name = str(pl.get("name") or ptype)
                 call_id = str(pl["call_id"]) if pl.get("call_id") else None
-                raw_args = pl.get("arguments") if ptype == "function_call" else pl.get("input")
-                tc = build_tool_summary(tool_name, raw_args, content_cfg, call_id=call_id)
+                raw_args = (
+                    pl.get("arguments")
+                    if ptype == "function_call"
+                    else pl.get("input")
+                )
+                tc = build_tool_summary(
+                    tool_name, raw_args, content_cfg, call_id=call_id
+                )
                 pending_tools.append(tc)
                 if call_id:
                     tool_by_call_id[call_id] = tc
@@ -243,7 +288,8 @@ def parse_codex_session(
                 if call_id and call_id in tool_by_call_id:
                     tc = tool_by_call_id[call_id]
                     st, preview = summarize_tool_output(
-                        pl.get("output"), max_chars=content_cfg.max_tool_output_chars
+                        pl.get("output"),
+                        max_chars=content_cfg.max_tool_output_chars,
                     )
                     tc.status = st or tc.status
                     if preview:
@@ -267,7 +313,11 @@ def parse_codex_session(
                         )
                     )
                 else:
-                    thinking_str = "\n".join(pending_thinking).strip() if pending_thinking else None
+                    thinking_str = (
+                        "\n".join(pending_thinking).strip()
+                        if pending_thinking
+                        else None
+                    )
                     turns.append(
                         TurnRecord(
                             turn_index=len(turns),
@@ -287,7 +337,11 @@ def parse_codex_session(
                 if text:
                     author = pl.get("author") or "agent"
                     recipient = pl.get("recipient") or ""
-                    prefix = f"[{author} -> {recipient}] " if recipient else f"[{author}] "
+                    prefix = (
+                        f"[{author} -> {recipient}] "
+                        if recipient
+                        else f"[{author}] "
+                    )
                     turns.append(
                         TurnRecord(
                             turn_index=len(turns),
@@ -340,7 +394,7 @@ _HEADER_KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.+)$")
 
 
 def _parse_leading_kv_header(content: str) -> dict[str, str]:
-    """Parse a leading contiguous key: value header block (with optional --- YAML fences)."""
+    """Parse a leading key-value header block, fences optional."""
     lines = content.splitlines()
     if not lines:
         return {}
@@ -369,7 +423,9 @@ def _parse_leading_kv_header(content: str) -> dict[str, str]:
     return header
 
 
-def parse_codex_memory(path: Path, profile: str, root: Path) -> ArtifactRecord | None:
+def parse_codex_memory(
+    path: Path, profile: str, root: Path
+) -> ArtifactRecord | None:
     """Parse a Codex markdown memory or rollout summary file."""
     try:
         content = path.read_text(encoding="utf-8", errors="replace").strip()
@@ -384,7 +440,7 @@ def parse_codex_memory(path: Path, profile: str, root: Path) -> ArtifactRecord |
     title = extract_markdown_title(content, path.stem)
     header = _parse_leading_kv_header(content)
 
-    # Prefer frontmatter/header updated_at over file mtime when valid ISO-8601/epoch
+    # Prefer header updated_at over file mtime when it parses.
     updated_at = mtime_iso
     raw_updated = header.get("updated_at")
     if raw_updated:
@@ -392,13 +448,16 @@ def parse_codex_memory(path: Path, profile: str, root: Path) -> ArtifactRecord |
         if (
             parsed_updated
             and parsed_updated != raw_updated
-            or (parsed_updated and re.match(r"^\d{4}-\d{2}-\d{2}T", parsed_updated))
+            or (
+                parsed_updated
+                and re.match(r"^\d{4}-\d{2}-\d{2}T", parsed_updated)
+            )
         ):
             updated_at = parsed_updated
 
     session_id = header.get("thread_id") or None
 
-    # Best-effort extraction of an explicit workspace path from header or top of rollout summaries
+    # Best-effort workspace path from header or rollout summary top.
     raw_workspace: str | None = None
     for key in ("cwd", "workspace", "repo", "project"):
         val = header.get(key)
@@ -407,7 +466,11 @@ def parse_codex_memory(path: Path, profile: str, root: Path) -> ArtifactRecord |
             break
     if raw_workspace is None:
         for line in content.splitlines()[:25]:
-            m = re.search(r"(?:cwd|workspace|repo|project)\s*[:=]\s*`?(/[^\s`]+)`?", line, re.I)
+            m = re.search(
+                r"(?:cwd|workspace|repo|project)\s*[:=]\s*`?(/[^\s`]+)`?",
+                line,
+                re.I,
+            )
             if m:
                 raw_workspace = m.group(1).rstrip(".,;:)]}>\"'")
                 break

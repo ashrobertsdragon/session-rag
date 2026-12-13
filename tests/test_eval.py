@@ -12,6 +12,8 @@ from session_rag.cli import main as cli_main
 from session_rag.config import AppConfig
 from session_rag.eval import (
     EvalQuery,
+    EvalReport,
+    EvalSet,
     build_eval_catalog,
     dcg_at_k,
     evidence_set_recall,
@@ -84,13 +86,19 @@ def test_evidence_set_recall_requires_all_relevant() -> None:
 
 
 def test_eval_query_from_dict_validates_grades() -> None:
-    q = EvalQuery.from_dict({"query_id": "q1", "query": "hi", "relevant": {"c1": 2}})
+    q = EvalQuery.from_dict(
+        {"query_id": "q1", "query": "hi", "relevant": {"c1": 2}}
+    )
     assert q.relevant == {"c1": 2}
     assert q.filters is None
     with pytest.raises(ValueError, match="must be a"):
-        EvalQuery.from_dict({"query_id": "q1", "query": "hi", "relevant": ["c1"]})
+        EvalQuery.from_dict(
+            {"query_id": "q1", "query": "hi", "relevant": ["c1"]}
+        )
     with pytest.raises(ValueError, match="non-negative"):
-        EvalQuery.from_dict({"query_id": "q1", "query": "hi", "relevant": {"c1": -1}})
+        EvalQuery.from_dict(
+            {"query_id": "q1", "query": "hi", "relevant": {"c1": -1}}
+        )
 
 
 def test_eval_query_from_dict_parses_filters() -> None:
@@ -149,7 +157,9 @@ def test_load_eval_set_from_path(tmp_path) -> None:
     assert len(eval_set.queries) == 1
 
 
-def test_cli_topic_eval_and_markdown(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_topic_eval_and_markdown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     eval_path = tmp_path / "topic.json"
     eval_path.write_text(
         json.dumps(
@@ -162,7 +172,12 @@ def test_cli_topic_eval_and_markdown(tmp_path: Path, capsys: pytest.CaptureFixtu
                         "title": "Cache tuning",
                         "git_branch": "cache-tuning",
                         "model": "muse-pro",
-                        "passages": [{"chunk_id": f"chunk-{i}", "text": "Tune the cache limit."}],
+                        "passages": [
+                            {
+                                "chunk_id": f"chunk-{i}",
+                                "text": "Tune the cache limit.",
+                            }
+                        ],
                     }
                     for i in range(2)
                 ],
@@ -171,7 +186,10 @@ def test_cli_topic_eval_and_markdown(tmp_path: Path, capsys: pytest.CaptureFixtu
                         "query_id": "topic",
                         "query": "cache tuning",
                         "relevant": {"topic:cache-tuning": 2},
-                        "filters": {"branches": ["cache-tuning"], "models": ["muse-pro"]},
+                        "filters": {
+                            "branches": ["cache-tuning"],
+                            "models": ["muse-pro"],
+                        },
                     }
                 ],
             }
@@ -180,7 +198,16 @@ def test_cli_topic_eval_and_markdown(tmp_path: Path, capsys: pytest.CaptureFixtu
     )
     assert (
         cli_main(
-            ["eval", "--eval-set", str(eval_path), "--level", "topic", "--mode", "fts5", "--json"]
+            [
+                "eval",
+                "--eval-set",
+                str(eval_path),
+                "--level",
+                "topic",
+                "--mode",
+                "fts5",
+                "--json",
+            ]
         )
         == 0
     )
@@ -213,19 +240,25 @@ def test_cli_topic_eval_and_markdown(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert "Tune the cache limit" not in markdown
 
 
-def _run_baseline(tmp_path, mode: str = "fts5"):
+def _run_baseline(tmp_path, mode: str = "fts5") -> tuple[EvalSet, EvalReport]:
     cfg = AppConfig(store_dir=tmp_path / "store")
     eval_set = load_eval_set("history_retrieval_v1")
     build_eval_catalog(eval_set, cfg)
     retriever = HybridRetriever(cfg)
 
-    def retrieve(query: str, filters: SearchFilters, limit: int, m: str | None):
+    def retrieve(
+        query: str, filters: SearchFilters, limit: int, m: str | None
+    ) -> list[str]:
         return [
             h.chunk_id
-            for h in retriever.search(eval_set.project_slug, query, filters, limit=limit, mode=m)
+            for h in retriever.search(
+                eval_set.project_slug, query, filters, limit=limit, mode=m
+            )
         ]
 
-    return eval_set, run_eval(retrieve, eval_set, k_values=(5, 10), limit=10, default_mode=mode)
+    return eval_set, run_eval(
+        retrieve, eval_set, k_values=(5, 10), limit=10, default_mode=mode
+    )
 
 
 def test_build_eval_catalog_indexes_frozen_chunks(tmp_path) -> None:

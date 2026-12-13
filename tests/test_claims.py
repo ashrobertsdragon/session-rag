@@ -50,7 +50,9 @@ class _FakeClient:
         pass
 
 
-def _chunk(chunk_id: str = "c1", text: str = "we decided quokka") -> ChunkRecord:
+def _chunk(
+    chunk_id: str = "c1", text: str = "we decided quokka"
+) -> ChunkRecord:
     return ChunkRecord(
         chunk_id=chunk_id,
         session_uid="muse:default:s1",
@@ -99,12 +101,22 @@ def test_parse_claims_response_validates() -> None:
                     "statement": "Adopt quokka widget",
                     "event_at": "2026-10-15T00:00:00Z",
                     "confidence": 0.9,
-                    "relates_to": [{"relation": "supersedes", "target": 1, "confidence": 0.5}],
+                    "relates_to": [
+                        {
+                            "relation": "supersedes",
+                            "target": 1,
+                            "confidence": 0.5,
+                        }
+                    ],
                 },
                 {"type": "proposal", "statement": "Try quokka first"},
                 {"type": "bogus", "statement": "dropped"},
                 {"type": "finding", "statement": "  "},
-                {"type": "observation", "statement": "kept", "event_at": "someday"},
+                {
+                    "type": "observation",
+                    "statement": "kept",
+                    "event_at": "someday",
+                },
                 {
                     "type": "failure",
                     "statement": "broke",
@@ -122,7 +134,12 @@ def test_parse_claims_response_validates() -> None:
         }
     )
     drafts = parse_claims_response(raw, 10)
-    assert [d.claim_type for d in drafts] == ["decision", "proposal", "observation", "failure"]
+    assert [d.claim_type for d in drafts] == [
+        "decision",
+        "proposal",
+        "observation",
+        "failure",
+    ]
     assert drafts[0].event_at == "2026-10-15T00:00:00Z"
     assert drafts[0].relates_to == [("supersedes", 1, 0.5)]
     assert drafts[2].event_at is None
@@ -140,9 +157,15 @@ def test_parse_claims_response_validates() -> None:
 
 
 def test_ids_are_deterministic() -> None:
-    assert claim_id_for("c", 0, "decision", "s") == claim_id_for("c", 0, "decision", "s")
-    assert claim_id_for("c", 0, "decision", "s") != claim_id_for("c", 1, "decision", "s")
-    assert relation_id_for("a", "confirms", "b") == relation_id_for("a", "confirms", "b")
+    assert claim_id_for("c", 0, "decision", "s") == claim_id_for(
+        "c", 0, "decision", "s"
+    )
+    assert claim_id_for("c", 0, "decision", "s") != claim_id_for(
+        "c", 1, "decision", "s"
+    )
+    assert relation_id_for("a", "confirms", "b") == relation_id_for(
+        "a", "confirms", "b"
+    )
 
 
 def test_chunk_speaker_role() -> None:
@@ -158,13 +181,23 @@ def test_build_claim_records_copies_provenance() -> None:
     chunk = _chunk()
     drafts = [
         ClaimDraft(
-            "proposal", "Try quokka", None, 0.8, [("confirms", 9, None), ("confirms", 0, None)]
+            "proposal",
+            "Try quokka",
+            None,
+            0.8,
+            [("confirms", 9, None), ("confirms", 0, None)],
         ),
         ClaimDraft(
-            "decision", "Adopt quokka", "2026-10-15T00:00:00Z", 0.9, [("supersedes", 0, 0.4)]
+            "decision",
+            "Adopt quokka",
+            "2026-10-15T00:00:00Z",
+            0.9,
+            [("supersedes", 0, 0.4)],
         ),
     ]
-    claims, relations = build_claim_records(drafts, chunk, "mixed", "v1", "2026-01-02T00:00:00Z")
+    claims, relations = build_claim_records(
+        drafts, chunk, "mixed", "v1", "2026-01-02T00:00:00Z"
+    )
     assert [c.claim_type for c in claims] == ["proposal", "decision"]
     assert claims[1].recorded_start == "2026-11-01T00:00:00Z"
     assert claims[1].event_at == "2026-10-15T00:00:00Z"
@@ -244,8 +277,14 @@ def _seed_claims(tmp_path: Path) -> tuple[AppConfig, str]:
         project_slug=SLUG,
         title="quokka history",
         turns=[
-            TurnRecord(turn_index=0, role="user", text="should we adopt quokka widget"),
-            TurnRecord(turn_index=1, role="assistant", text="yes, quokka widget approved"),
+            TurnRecord(
+                turn_index=0, role="user", text="should we adopt quokka widget"
+            ),
+            TurnRecord(
+                turn_index=1,
+                role="assistant",
+                text="yes, quokka widget approved",
+            ),
         ],
     )
     chunk = _chunk()
@@ -256,13 +295,18 @@ def _seed_claims(tmp_path: Path) -> tuple[AppConfig, str]:
             json.dumps(
                 {
                     "claims": [
-                        {"type": "proposal", "statement": "propose quokka widget adoption"},
+                        {
+                            "type": "proposal",
+                            "statement": "propose quokka widget adoption",
+                        },
                         {
                             "type": "decision",
                             "statement": "approve quokka widget for production",
                             "event_at": "2026-10-15T00:00:00Z",
                             "confidence": 0.9,
-                            "relates_to": [{"relation": "supersedes", "target": 0}],
+                            "relates_to": [
+                                {"relation": "supersedes", "target": 0}
+                            ],
                         },
                     ]
                 }
@@ -283,7 +327,10 @@ def test_search_claims_returns_provenance_and_relations(tmp_path: Path) -> None:
     assert {c["claim_type"] for c in found} == {"proposal", "decision"}
     decision = next(c for c in found if c["claim_type"] == "decision")
     assert decision["uri"] == f"session-rag://{slug}/chunks/c1"
-    assert decision["turns_uri"] == f"session-rag://{slug}/sessions/muse:default:s1/turns/0-1"
+    assert (
+        decision["turns_uri"]
+        == f"session-rag://{slug}/sessions/muse:default:s1/turns/0-1"
+    )
     assert decision["event_at"] == "2026-10-15T00:00:00Z"
     assert decision["recorded_start"] == "2026-11-01T00:00:00Z"
     assert decision["speaker_role"] == "mixed"
@@ -301,11 +348,17 @@ def test_search_claims_returns_provenance_and_relations(tmp_path: Path) -> None:
     assert [(r["direction"], r["relation"]) for r in proposal["relations"]] == [
         ("in", "supersedes")
     ]
-    _, only_decisions = ProjectReader(cfg).search_claims(slug, "quokka", claim_types=["decision"])
+    _, only_decisions = ProjectReader(cfg).search_claims(
+        slug, "quokka", claim_types=["decision"]
+    )
     assert [c["claim_type"] for c in only_decisions] == ["decision"]
-    _, by_session = ProjectReader(cfg).search_claims(slug, "quokka", session_uid="muse:default:s1")
+    _, by_session = ProjectReader(cfg).search_claims(
+        slug, "quokka", session_uid="muse:default:s1"
+    )
     assert len(by_session) == 2
-    _, none_session = ProjectReader(cfg).search_claims(slug, "quokka", session_uid="ghost")
+    _, none_session = ProjectReader(cfg).search_claims(
+        slug, "quokka", session_uid="ghost"
+    )
     assert none_session == []
     _, empty = ProjectReader(cfg).search_claims(slug, "   ")
     assert empty == []
@@ -336,7 +389,11 @@ def test_mcp_search_claims(tmp_path: Path) -> None:
 
     result, _ = asyncio.run(_run())
     structured = getattr(result, "structured_content", None)
-    data = structured["data"] if structured else json.loads(result.content[0].text)["data"]
+    data = (
+        structured["data"]
+        if structured
+        else json.loads(result.content[0].text)["data"]
+    )
     assert data["claim_count"] == 2
 
     async def _run_bad() -> None:
@@ -344,13 +401,20 @@ def test_mcp_search_claims(tmp_path: Path) -> None:
 
         with _pytest.raises(Exception, match="claim_types"):
             await server.call_tool(
-                "search_claims", {"query": "quokka", "project_path": slug, "claim_types": ["bogus"]}
+                "search_claims",
+                {
+                    "query": "quokka",
+                    "project_path": slug,
+                    "claim_types": ["bogus"],
+                },
             )
 
     asyncio.run(_run_bad())
 
 
-def test_pipeline_extracts_with_fake_client(tmp_path: Path, monkeypatch) -> None:
+def test_pipeline_extracts_with_fake_client(
+    tmp_path: Path, monkeypatch
+) -> None:
     from session_rag import pipeline as pipeline_module
     from session_rag.pipeline import SyncPipeline
 
@@ -392,7 +456,7 @@ def test_pipeline_extracts_with_fake_client(tmp_path: Path, monkeypatch) -> None
         def __enter__(self):
             return self
 
-        def __exit__(self, *args):
+        def __exit__(self, *args: Any):
             self.close()
 
     monkeypatch.setattr(pipeline_module, "OpenAIChatClient", _FakeChat)

@@ -1,4 +1,4 @@
-"""Cross-encoder reranking over a candidate shortlist (llama.cpp or Cohere-compatible HTTP).
+"""Cross-encoder reranking over a candidate shortlist.
 
 A reranker scores each (query, passage) pair jointly, unlike independently
 embedded query/document vectors, and typically repairs ranking errors where
@@ -38,7 +38,10 @@ class RerankError(RuntimeError):
 
 
 class RerankConnectionError(RerankError):
-    """Raised when a rerank endpoint cannot be reached or returns invalid data."""
+    """Rerank endpoint connection failure.
+
+    Raised when an endpoint cannot be reached or returns invalid data.
+    """
 
 
 class RerankConfigError(RerankError):
@@ -56,13 +59,21 @@ class RerankHit:
 class Reranker(Protocol):
     """Unified interface for cross-encoder rerank providers."""
 
-    def rerank(self, query: str, documents: list[str]) -> list[RerankHit]: ...
+    def rerank(self, query: str, documents: list[str]) -> list[RerankHit]:
+        """Score documents against the query."""
+        ...
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Release the provider's network resources."""
+        ...
 
-    def __enter__(self) -> Reranker: ...
+    def __enter__(self) -> Reranker:
+        """Return the reranker as a context manager."""
+        ...
 
-    def __exit__(self, *args: Any) -> None: ...
+    def __exit__(self, *args: Any) -> None:
+        """Close the reranker on context manager exit."""
+        ...
 
 
 def _is_localhost(url: str) -> bool:
@@ -71,24 +82,33 @@ def _is_localhost(url: str) -> bool:
 
 
 def _parse_result_items(payload: Any) -> list[RerankHit]:
-    """Parse llama-server (Jina object / TEI bare list) and Cohere result shapes."""
-    items: Any = payload.get("results", []) if isinstance(payload, dict) else payload
+    """Parse rerank result items into RerankHit records.
+
+    Handles llama-server Jina/TEI and Cohere response shapes.
+    """
+    items: Any = (
+        payload.get("results", []) if isinstance(payload, dict) else payload
+    )
     if not isinstance(items, list):
-        raise RerankConnectionError(f"Unexpected rerank response shape: {type(payload).__name__}")
+        raise RerankConnectionError(
+            f"Unexpected rerank response shape: {type(payload).__name__}"
+        )
     hits: list[RerankHit] = []
     for item in items:
         if not isinstance(item, dict) or "index" not in item:
             continue
         raw_score = item.get("relevance_score", item.get("score", 0.0))
         try:
-            hits.append(RerankHit(index=int(item["index"]), score=float(raw_score)))
+            hits.append(
+                RerankHit(index=int(item["index"]), score=float(raw_score))
+            )
         except (TypeError, ValueError):
             continue
     return hits
 
 
 class _BaseHttpReranker:
-    """Shared httpx lifecycle, retry, and response handling for rerank clients."""
+    """Shared HTTP lifecycle and retry logic for rerank clients."""
 
     def __init__(
         self,
@@ -104,7 +124,9 @@ class _BaseHttpReranker:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         self._max_retries = max(0, max_retries)
-        self._client = httpx.Client(timeout=timeout_seconds, headers=headers, transport=transport)
+        self._client = httpx.Client(
+            timeout=timeout_seconds, headers=headers, transport=transport
+        )
 
     def close(self) -> None:
         self._client.close()
@@ -115,7 +137,9 @@ class _BaseHttpReranker:
     def __exit__(self, *args: Any) -> None:
         self.close()
 
-    def _retry_delay(self, attempt: int, resp: httpx.Response | None = None) -> float:
+    def _retry_delay(
+        self, attempt: int, resp: httpx.Response | None = None
+    ) -> float:
         if resp is not None:
             ra = resp.headers.get("Retry-After")
             if ra:
@@ -133,33 +157,47 @@ class _BaseHttpReranker:
                 resp = self._client.post(url, json=payload)
             except httpx.HTTPError as exc:
                 if (
-                    isinstance(exc, (httpx.ConnectError, httpx.TimeoutException))
+                    isinstance(
+                        exc, (httpx.ConnectError, httpx.TimeoutException)
+                    )
                     and attempt < self._max_retries
                 ):
                     time.sleep(self._retry_delay(attempt))
                     attempt += 1
                     continue
-                raise RerankConnectionError(f"Rerank request to {url} failed: {exc}") from exc
+                raise RerankConnectionError(
+                    f"Rerank request to {url} failed: {exc}"
+                ) from exc
             if resp.status_code in (401, 403):
                 raise RerankConfigError(
-                    f"Rerank endpoint {url} rejected credentials (HTTP {resp.status_code})"
+                    f"Rerank endpoint {url} rejected credentials "
+                    f"(HTTP {resp.status_code})"
                 )
-            if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_retries:
+            if (
+                resp.status_code in _RETRYABLE_STATUS_CODES
+                and attempt < self._max_retries
+            ):
                 time.sleep(self._retry_delay(attempt, resp))
                 attempt += 1
                 continue
             if resp.status_code >= 400:
                 raise RerankError(
-                    f"Rerank endpoint {url} returned HTTP {resp.status_code}: {resp.text[:200]}"
+                    f"Rerank endpoint {url} returned "
+                    f"HTTP {resp.status_code}: {resp.text[:200]}"
                 )
             try:
                 return resp.json()
             except ValueError as exc:
-                raise RerankConnectionError(f"Rerank endpoint {url} returned invalid JSON") from exc
+                raise RerankConnectionError(
+                    f"Rerank endpoint {url} returned invalid JSON"
+                ) from exc
 
 
 class LlamaCppReranker(_BaseHttpReranker):
-    """Client for llama-server ``POST /v1/rerank`` (Jina-style ``documents`` format)."""
+    """Client for llama-server reranking.
+
+    Uses ``POST /v1/rerank`` with the Jina-style ``documents`` format.
+    """
 
     def __init__(
         self,
@@ -167,6 +205,7 @@ class LlamaCppReranker(_BaseHttpReranker):
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        """Configure the llama-server rerank client."""
         super().__init__(
             cfg.effective_base_url(),
             api_key=cfg.resolve_api_key(),
@@ -177,6 +216,7 @@ class LlamaCppReranker(_BaseHttpReranker):
         self.cfg = cfg
 
     def rerank(self, query: str, documents: list[str]) -> list[RerankHit]:
+        """Rerank documents by relevance, best first."""
         if not documents:
             return []
         payload: dict[str, Any] = {"query": query, "documents": documents}
@@ -197,16 +237,24 @@ class CohereCompatibleReranker(_BaseHttpReranker):
         require_api_key: bool | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        """Configure the Cohere-compatible rerank client."""
         base_url = cfg.effective_base_url()
         if not cfg.model:
-            raise RerankConfigError("rerank.model is required for the cohere_compatible provider")
-        need_key = (not _is_localhost(base_url)) if require_api_key is None else require_api_key
+            raise RerankConfigError(
+                "rerank.model is required for the cohere_compatible provider"
+            )
+        need_key = (
+            (not _is_localhost(base_url))
+            if require_api_key is None
+            else require_api_key
+        )
         api_key = cfg.resolve_api_key()
         if need_key and not api_key:
             env_hint = cfg.api_key_env or "COHERE_API_KEY"
             raise RerankConfigError(
                 f"API key required for rerank endpoint {base_url}; "
-                f"set environment variable {env_hint} or configure rerank.api_key."
+                f"set environment variable {env_hint} or configure "
+                "rerank.api_key."
             )
         super().__init__(
             base_url,
@@ -218,6 +266,7 @@ class CohereCompatibleReranker(_BaseHttpReranker):
         self.cfg = cfg
 
     def rerank(self, query: str, documents: list[str]) -> list[RerankHit]:
+        """Rerank documents by relevance, best first."""
         if not documents:
             return []
         data = self._post(

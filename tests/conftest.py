@@ -38,7 +38,11 @@ def _write_zstd_jsonl(path: Path, records: list[dict]) -> None:
 def _init_git_repo(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repo,
+        check=True,
+    )
     subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
     (repo / "README.md").write_text("# Alpha App\n", encoding="utf-8")
     subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
@@ -70,7 +74,15 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
     # Real git worktree + subdirectory inside alpha_repo
     alpha_worktree = alpha_repo / ".worktrees" / "feat-auth"
     subprocess.run(
-        ["git", "worktree", "add", "-q", "-b", "feat/auth", str(alpha_worktree)],
+        [
+            "git",
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/auth",
+            str(alpha_worktree),
+        ],
         cwd=alpha_repo,
         check=True,
     )
@@ -93,7 +105,14 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
     )
 
     codex_sid = "01a17f00-1d96-7792-9c93-32ba197240fd"
-    codex_active = codex_root / "sessions" / "2026" / "11" / "20" / f"rollout-{codex_sid}.jsonl"
+    codex_active = (
+        codex_root
+        / "sessions"
+        / "2026"
+        / "11"
+        / "20"
+        / f"rollout-{codex_sid}.jsonl"
+    )
     codex_records = [
         {
             "type": "session_meta",
@@ -117,7 +136,10 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                 "type": "message",
                 "role": "user",
                 "content": [
-                    {"type": "input_text", "text": "# AGENTS.md instructions for repo\nboilerplate"}
+                    {
+                        "type": "input_text",
+                        "text": "# AGENTS.md instructions for repo\nboilerplate",
+                    }
                 ],
             },
         },
@@ -156,7 +178,9 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                 "type": "function_call",
                 "call_id": "call_1",
                 "name": "exec_command",
-                "arguments": json.dumps({"cmd": "uv run pyrefly check packages/core/cache.py"}),
+                "arguments": json.dumps(
+                    {"cmd": "uv run pyrefly check packages/core/cache.py"}
+                ),
             },
         },
         {
@@ -184,13 +208,16 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         },
     ]
     codex_active.write_text(
-        "\n".join(json.dumps(r) for r in codex_records) + "\n{corrupt_trailing_line\n",
+        "\n".join(json.dumps(r) for r in codex_records)
+        + "\n{corrupt_trailing_line\n",
         encoding="utf-8",
     )
 
     # Codex archived .jsonl.zst (subagent linked to codex_sid!)
     codex_sub_sid = "01a17f00-2222-7792-9c93-32ba197240fd"
-    codex_arch_path = codex_root / "archived_sessions" / f"rollout-{codex_sub_sid}.jsonl.zst"
+    codex_arch_path = (
+        codex_root / "archived_sessions" / f"rollout-{codex_sub_sid}.jsonl.zst"
+    )
     _write_zstd_jsonl(
         codex_arch_path,
         [
@@ -210,7 +237,12 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                 "payload": {
                     "type": "message",
                     "role": "user",
-                    "content": [{"type": "input_text", "text": "Review the cache.py typing fix."}],
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "Review the cache.py typing fix.",
+                        }
+                    ],
                 },
             },
             {
@@ -232,7 +264,8 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
 
     # Codex memory file (global)
     (codex_root / "memories" / "MEMORY.md").write_text(
-        "# Global Codex Memory\n\nAlways run `uv run pytest` before pushing.\n", encoding="utf-8"
+        "# Global Codex Memory\n\nAlways run `uv run pytest` before pushing.\n",
+        encoding="utf-8",
     )
 
     # --- 2. ANTIGRAVITY CLI ---
@@ -360,7 +393,9 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                     "tool_calls": [
                         {
                             "name": "run_command",
-                            "args": {"CommandLine": "uv run pytest tests/test_auth.py"},
+                            "args": {
+                                "CommandLine": "uv run pytest tests/test_auth.py"
+                            },
                         }
                     ],
                     "content": "Implemented dual-key JWKS rotation in auth/middleware.py.",
@@ -434,7 +469,10 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                     "recorded_at": "2026-11-22T08:00:00Z",
                     "payload": {
                         "kind": "metadata",
-                        "record": {"workspace_root": str(alpha_worktree), "model_id": "muse-pro"},
+                        "record": {
+                            "workspace_root": str(alpha_worktree),
+                            "model_id": "muse-pro",
+                        },
                     },
                 },
                 {
@@ -443,7 +481,10 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                     "recorded_at": "2026-11-22T08:00:01Z",
                     "payload": {
                         "kind": "branch",
-                        "record": {"reference": "feat/auth", "workspace_root": str(alpha_worktree)},
+                        "record": {
+                            "reference": "feat/auth",
+                            "workspace_root": str(alpha_worktree),
+                        },
                     },
                 },
                 {
@@ -505,7 +546,10 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                         "event": {
                             "kind": "tool_result_batch_committed",
                             "results": [
-                                {"call_id": "m_tc_1", "output": "edited auth/rate_limit.py"}
+                                {
+                                    "call_id": "m_tc_1",
+                                    "output": "edited auth/rate_limit.py",
+                                }
                             ],
                         }
                     },
@@ -536,7 +580,10 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                     "payload_type": "runtime.session",
                     "recorded_at": "2026-11-22T08:01:00Z",
                     "payload": {
-                        "event": {"kind": "started", "prompt": "Benchmark rate limiter latency."}
+                        "event": {
+                            "kind": "started",
+                            "prompt": "Benchmark rate limiter latency.",
+                        }
                     },
                 },
                 {
@@ -567,7 +614,11 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         "\n".join(
             json.dumps(r)
             for r in [
-                {"type": "ai-title", "sessionId": cc_sid, "aiTitle": "Database migration audit"},
+                {
+                    "type": "ai-title",
+                    "sessionId": cc_sid,
+                    "aiTitle": "Database migration audit",
+                },
                 {
                     "type": "user",
                     "sessionId": cc_sid,
@@ -597,7 +648,9 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                                 "type": "tool_use",
                                 "id": "tu_1",
                                 "name": "Read",
-                                "input": {"file_path": "migrations/0042_add_idx.py"},
+                                "input": {
+                                    "file_path": "migrations/0042_add_idx.py"
+                                },
                             },
                             {
                                 "type": "text",
@@ -636,7 +689,10 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                 "agentId": "sqlcheck",
                 "cwd": str(alpha_repo),
                 "timestamp": "2026-11-23T16:02:00Z",
-                "message": {"role": "user", "content": "Check rollback script for 0042."},
+                "message": {
+                    "role": "user",
+                    "content": "Check rollback script for 0042.",
+                },
             }
         )
         + "\n"
@@ -650,7 +706,10 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
                 "message": {
                     "model": "claude-sonnet-4-6",
                     "content": [
-                        {"type": "text", "text": "Rollback uses DROP INDEX CONCURRENTLY safely."}
+                        {
+                            "type": "text",
+                            "text": "Rollback uses DROP INDEX CONCURRENTLY safely.",
+                        }
                     ],
                 },
             }
@@ -713,7 +772,10 @@ print(json.dumps({{"ok": True, "schema_version": 1, "data": {{"sessions": sessio
         agf=AgfConfig(enabled=True, binary=str(fake_agf), timeout_seconds=10),
         content=ContentConfig(),
         chunking=ChunkingConfig(
-            target_tokens=1800, max_tokens=2000, min_tokens=50, overlap_tokens=150
+            target_tokens=1800,
+            max_tokens=2000,
+            min_tokens=50,
+            overlap_tokens=150,
         ),
     )
 

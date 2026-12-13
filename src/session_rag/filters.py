@@ -14,7 +14,10 @@ from session_rag.config import FilterConfig
 from session_rag.models import ProjectInfo
 
 
-def parse_search_instant(value: str | None, *, end_of_day: bool = False) -> datetime | None:
+def parse_search_instant(
+    value: str | None, *, end_of_day: bool = False
+) -> datetime | None:
+    """Parse a search timestamp bound into a UTC datetime."""
     if not value or not (value := value.strip()):
         return None
     try:
@@ -28,7 +31,10 @@ def parse_search_instant(value: str | None, *, end_of_day: bool = False) -> date
         return None
 
 
-def normalize_search_bound(value: str | None, *, end_of_day: bool = False) -> str | None:
+def normalize_search_bound(
+    value: str | None, *, end_of_day: bool = False
+) -> str | None:
+    """Normalize a search timestamp bound to a UTC ISO string."""
     if not value:
         return None
     instant = parse_search_instant(value, end_of_day=end_of_day)
@@ -37,9 +43,15 @@ def normalize_search_bound(value: str | None, *, end_of_day: bool = False) -> st
     return instant.isoformat().replace("+00:00", "Z")
 
 
-def timestamp_edge(values: Iterable[str | None], *, latest: bool = False) -> str | None:
-    """Return the earliest or latest valid timestamp in its original representation."""
-    dated = ((instant, value) for value in values if (instant := parse_search_instant(value)))
+def timestamp_edge(
+    values: Iterable[str | None], *, latest: bool = False
+) -> str | None:
+    """Return the earliest or latest valid timestamp as given."""
+    dated = (
+        (instant, value)
+        for value in values
+        if (instant := parse_search_instant(value))
+    )
     edge = max if latest else min
     return edge(dated, key=lambda pair: pair[0], default=(None, None))[1]
 
@@ -69,7 +81,7 @@ SENSITIVE_GLOBS = (
 
 
 def is_sensitive_filename(path: str | Path) -> bool:
-    """Return True if a filename looks like auth/credential material and must never be opened."""
+    """Return True if a filename holds credentials and must stay closed."""
     name = Path(path).name.lower()
     if name in SENSITIVE_EXACT_NAMES:
         return True
@@ -77,7 +89,7 @@ def is_sensitive_filename(path: str | Path) -> bool:
 
 
 def normalize_workspace_path(raw: str | None) -> str | None:
-    """Normalize a file:// URI or filesystem path into a canonical POSIX path string."""
+    """Normalize a file URI or path into a canonical POSIX string."""
     if not raw:
         return None
     s = raw.strip()
@@ -109,15 +121,19 @@ def _matches_pattern(project: ProjectInfo, raw_pattern: str) -> bool:
         norm_pat = os.path.normpath(pat)
         if cand == norm_pat or cand.startswith(norm_pat.rstrip("/") + "/"):
             return True
-        if fnmatch.fnmatch(cand, pat) or fnmatch.fnmatch(project.project_slug, pat):
+        if fnmatch.fnmatch(cand, pat) or fnmatch.fnmatch(
+            project.project_slug, pat
+        ):
             return True
     return False
 
 
 def project_allowed(project: ProjectInfo, filters: FilterConfig) -> bool:
-    """Evaluate include_projects / exclude_projects against a resolved ProjectInfo."""
+    """Match include/exclude project filters against a ProjectInfo."""
     if filters.include_projects and not any(
         _matches_pattern(project, pat) for pat in filters.include_projects
     ):
         return False
-    return not any(_matches_pattern(project, pat) for pat in filters.exclude_projects)
+    return not any(
+        _matches_pattern(project, pat) for pat in filters.exclude_projects
+    )

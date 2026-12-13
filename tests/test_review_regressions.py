@@ -6,6 +6,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 from session_rag.config import AppConfig, CollectionConfig, ContentConfig
 from session_rag.hooks import run_ingest_hook
@@ -24,7 +25,6 @@ def test_codex_embedded_parent_session_meta_and_forked_filename_do_not_collide(
     child_id = "01a1c1b1-9358-70a2-8a97-c99e93866ca8"
     fork_id = "01a1dda8-0b33-7313-8aeb-fe4d6372e374"
 
-    # Child rollout containing its own session_meta followed by embedded parent session_meta
     child_file = tmp_path / f"rollout-2026-11-09T12-03-22-{child_id}.jsonl"
     child_file.write_text(
         "\n".join(
@@ -60,7 +60,9 @@ def test_codex_embedded_parent_session_meta_and_forked_filename_do_not_collide(
                     "payload": {
                         "type": "message",
                         "role": "user",
-                        "content": [{"type": "input_text", "text": "Audit draft."}],
+                        "content": [
+                            {"type": "input_text", "text": "Audit draft."}
+                        ],
                     },
                 },
             ]
@@ -69,8 +71,9 @@ def test_codex_embedded_parent_session_meta_and_forked_filename_do_not_collide(
         encoding="utf-8",
     )
 
-    # Forked rollout filename: rollout-...-<parent>_<fork>.jsonl with session_meta.id == parent_id
-    fork_file = tmp_path / f"rollout-2026-11-14T22-22-20-{parent_id}_{fork_id}.jsonl"
+    fork_file = (
+        tmp_path / f"rollout-2026-11-14T22-22-20-{parent_id}_{fork_id}.jsonl"
+    )
     fork_file.write_text(
         "\n".join(
             json.dumps(r)
@@ -86,7 +89,12 @@ def test_codex_embedded_parent_session_meta_and_forked_filename_do_not_collide(
                     "payload": {
                         "type": "message",
                         "role": "user",
-                        "content": [{"type": "input_text", "text": "Forked branch work."}],
+                        "content": [
+                            {
+                                "type": "input_text",
+                                "text": "Forked branch work.",
+                            }
+                        ],
                     },
                 },
             ]
@@ -95,8 +103,12 @@ def test_codex_embedded_parent_session_meta_and_forked_filename_do_not_collide(
         encoding="utf-8",
     )
 
-    child_sess = parse_codex_session(child_file, "default", ContentConfig(), CollectionConfig())
-    fork_sess = parse_codex_session(fork_file, "default", ContentConfig(), CollectionConfig())
+    child_sess = parse_codex_session(
+        child_file, "default", ContentConfig(), CollectionConfig()
+    )
+    fork_sess = parse_codex_session(
+        fork_file, "default", ContentConfig(), CollectionConfig()
+    )
     assert child_sess is not None and fork_sess is not None
     assert child_sess.session_id == child_id
     assert child_sess.parent_session_id == parent_id
@@ -115,7 +127,9 @@ def test_env_secret_does_not_overwrite_provider_redaction_tags() -> None:
     assert stats.hits_by_rule == {"ANTHROPIC_KEY": 1}
 
 
-def test_sync_single_transcript_infers_profile_and_antigravity_meta(synthetic_env) -> None:
+def test_sync_single_transcript_infers_profile_and_antigravity_meta(
+    synthetic_env,
+) -> None:
     pipeline = SyncPipeline(synthetic_env.cfg)
     pipeline.sync(export_formats=("jsonl", "parquet"))
 
@@ -123,14 +137,16 @@ def test_sync_single_transcript_infers_profile_and_antigravity_meta(synthetic_en
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         count_before = cat.stats()["session_count"]
 
-    # Fire Claude hook on an EXISTING meredith-profile session -> must NOT duplicate under default
     enc_dir = synthetic_env.claude_profile_root / "projects" / "-acme-alpha-app"
     existing_tr = enc_dir / "cc-sess-999.jsonl"
     run_ingest_hook(
         cfg=synthetic_env.cfg,
         harness="claude",
         raw_stdin=json.dumps(
-            {"cwd": str(synthetic_env.alpha_repo), "transcript_path": str(existing_tr)}
+            {
+                "cwd": str(synthetic_env.alpha_repo),
+                "transcript_path": str(existing_tr),
+            }
         ),
         foreground=True,
     )
@@ -145,7 +161,6 @@ def test_sync_single_transcript_infers_profile_and_antigravity_meta(synthetic_en
         assert "claude:meredith:cc-sess-999" in uids
         assert "claude:default:cc-sess-999" not in uids
 
-    # Fire Antigravity hook WITHOUT cwd -> should recover workspace_uri & title from conversation_summaries.db
     ag_tr = (
         synthetic_env.ag_root
         / "brain"
@@ -163,11 +178,13 @@ def test_sync_single_transcript_infers_profile_and_antigravity_meta(synthetic_en
         assert row["title"] == "Auth middleware refactor"
 
 
-def test_refresh_project_if_stale_respects_cooldown_on_noop_sync(tmp_path: Path) -> None:
+def test_refresh_project_if_stale_respects_cooldown_on_noop_sync(
+    tmp_path: Path,
+) -> None:
     cfg = AppConfig(store_dir=tmp_path / "store")
-    cfg.harnesses.codex = cfg.harnesses.antigravity = cfg.harnesses.muse = cfg.harnesses.claude = (
-        False
-    )
+    cfg.harnesses.codex = cfg.harnesses.antigravity = cfg.harnesses.muse = (
+        cfg.harnesses.claude
+    ) = False
     cfg.mcp.refresh_cooldown_seconds = 60
 
     pdir = cfg.project_dir("demo")
@@ -180,11 +197,9 @@ def test_refresh_project_if_stale_respects_cooldown_on_noop_sync(tmp_path: Path)
     with ProjectCatalog(pdir, "demo") as cat:
         assert cat.get_meta("last_refreshed_at") != "2020-01-01T00:00:00Z"
 
-    # Immediate second call must be suppressed by cooldown
     rep2 = pipeline.refresh_project_if_stale("demo")
     assert rep2 is None
 
-    # Unregistered project without catalog.sqlite also honors in-memory cooldown
     rep3 = pipeline.refresh_project_if_stale("never-synced")
     assert rep3 is not None
     assert pipeline.refresh_project_if_stale("never-synced") is None
@@ -195,16 +210,30 @@ def test_private_permissions_on_store_and_exports(synthetic_env) -> None:
     pipeline.sync(export_formats=("jsonl", "parquet"))
 
     assert stat.S_IMODE(synthetic_env.store_dir.stat().st_mode) == 0o700
-    assert stat.S_IMODE((synthetic_env.store_dir / "registry.sqlite").stat().st_mode) == 0o600
+    assert (
+        stat.S_IMODE(
+            (synthetic_env.store_dir / "registry.sqlite").stat().st_mode
+        )
+        == 0o600
+    )
 
     alpha_dir = synthetic_env.store_dir / "projects" / "acme-alpha-app"
     assert stat.S_IMODE(alpha_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE((alpha_dir / "catalog.sqlite").stat().st_mode) == 0o600
     assert stat.S_IMODE((alpha_dir / "project.json").stat().st_mode) == 0o600
     assert stat.S_IMODE((alpha_dir / "exports").stat().st_mode) == 0o700
-    assert stat.S_IMODE((alpha_dir / "exports" / "chunks.jsonl").stat().st_mode) == 0o600
-    assert stat.S_IMODE((alpha_dir / "exports" / "chunks.parquet").stat().st_mode) == 0o600
-    assert stat.S_IMODE((alpha_dir / "exports" / "manifest.json").stat().st_mode) == 0o600
+    assert (
+        stat.S_IMODE((alpha_dir / "exports" / "chunks.jsonl").stat().st_mode)
+        == 0o600
+    )
+    assert (
+        stat.S_IMODE((alpha_dir / "exports" / "chunks.parquet").stat().st_mode)
+        == 0o600
+    )
+    assert (
+        stat.S_IMODE((alpha_dir / "exports" / "manifest.json").stat().st_mode)
+        == 0o600
+    )
 
 
 def test_changelog_compaction_never_emits_null_upsert_and_fts_deletes_cleanly(
@@ -301,13 +330,12 @@ def test_changelog_compaction_never_emits_null_upsert_and_fts_deletes_cleanly(
         )
         cat.upsert_artifact(art, [c2])
 
-        # Replaying from seq=0 must compact cid_v1 to its delete op and never emit upsert+None
         changes = cat.get_changes(0)
         assert [(c.chunk_id, c.op, c.chunk is not None) for c in changes] == [
             ("cid_v1", "delete", False),
             ("cid_v2", "upsert", True),
         ]
-        # Verify old FTS5 row was cleanly deleted via rowid alignment
+
         old_hits = cat.con.execute(
             "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH 'alpha_unique_token_v1'"
         ).fetchall()
@@ -341,8 +369,12 @@ def test_bounded_get_session_turns_and_list_artifacts(synthetic_env) -> None:
     assert res_chars is not None
     assert res_chars["truncated"] is True
 
-    _, arts_page1 = reader.list_artifacts(str(synthetic_env.alpha_repo), limit=1, offset=0)
-    _, arts_page2 = reader.list_artifacts(str(synthetic_env.alpha_repo), limit=1, offset=1)
+    _, arts_page1 = reader.list_artifacts(
+        str(synthetic_env.alpha_repo), limit=1, offset=0
+    )
+    _, arts_page2 = reader.list_artifacts(
+        str(synthetic_env.alpha_repo), limit=1, offset=1
+    )
     assert len(arts_page1) == 1 and len(arts_page2) == 1
     assert arts_page1[0]["artifact_uid"] != arts_page2[0]["artifact_uid"]
 
@@ -365,19 +397,24 @@ pathlib.Path({str(marker)!r}).write_text(json.dumps(sys.argv[1:]))
     )
 
     pipeline = SyncPipeline(synthetic_env.cfg)
-    report = pipeline.sync(target_project=str(synthetic_env.alpha_repo), export_formats=("jsonl",))
+    report = pipeline.sync(
+        target_project=str(synthetic_env.alpha_repo), export_formats=("jsonl",)
+    )
     assert not report.warnings
     captured = json.loads(marker.read_text(encoding="utf-8"))
     assert captured[0] == "--dir"
-    assert captured[1] == str(spaced_store / "projects" / "acme-alpha-app" / "exports")
+    assert captured[1] == str(
+        spaced_store / "projects" / "acme-alpha-app" / "exports"
+    )
     assert captured[2:] == ["--slug", "acme-alpha-app"]
 
 
-def test_mtime_bump_with_same_hash_updates_watermark_and_avoids_rehash(synthetic_env) -> None:
+def test_mtime_bump_with_same_hash_updates_watermark_and_avoids_rehash(
+    synthetic_env,
+) -> None:
     pipeline = SyncPipeline(synthetic_env.cfg)
     pipeline.sync(export_formats=())
 
-    # Touch Muse & Claude files (bump mtime without changing contents)
     muse_file = (
         synthetic_env.muse_root
         / "sessions"
@@ -388,7 +425,10 @@ def test_mtime_bump_with_same_hash_updates_watermark_and_avoids_rehash(synthetic
         / "session.jsonl"
     )
     claude_file = (
-        synthetic_env.claude_profile_root / "projects" / "-acme-alpha-app" / "cc-sess-999.jsonl"
+        synthetic_env.claude_profile_root
+        / "projects"
+        / "-acme-alpha-app"
+        / "cc-sess-999.jsonl"
     )
     for f in (muse_file, claude_file):
         st = f.stat()
@@ -413,7 +453,7 @@ def test_detached_ingest_hook_places_root_flags_before_subcommand(
 
     spawned: list[list[str]] = []
 
-    def fake_popen(cmd, **kwargs):
+    def fake_popen(cmd, **kwargs) -> Any:
         spawned.append(list(cmd))
 
         class _DummyProc:
@@ -423,7 +463,9 @@ def test_detached_ingest_hook_places_root_flags_before_subcommand(
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
-    cfg = AppConfig(store_dir=tmp_path / "store", config_path=tmp_path / "from_cfg.toml")
+    cfg = AppConfig(
+        store_dir=tmp_path / "store", config_path=tmp_path / "from_cfg.toml"
+    )
     res = run_ingest_hook(
         cfg=cfg,
         harness="codex",

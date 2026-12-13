@@ -1,4 +1,4 @@
-"""Per-project atomic JSONL & PyArrow Parquet exporters and incremental changelog feed."""
+"""Atomic per-project JSONL/Parquet exporters and changelog feed."""
 
 from __future__ import annotations
 
@@ -13,7 +13,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from session_rag.models import ChangelogEntry, ChunkRecord
-from session_rag.store import ProjectCatalog, chmod_private_file, ensure_private_dir
+from session_rag.store import (
+    ProjectCatalog,
+    chmod_private_file,
+    ensure_private_dir,
+)
 
 EXPORT_SCHEMA_VERSION = 2
 
@@ -83,11 +87,17 @@ def _write_parquet_atomic(rows: list[dict[str, Any]], dest: Path) -> str:
     ensure_private_dir(dest.parent)
     tmp = dest.with_suffix(".parquet.tmp")
     if rows:
-        columns = {field.name: [r[field.name] for r in rows] for field in PARQUET_SCHEMA}
+        columns = {
+            field.name: [r[field.name] for r in rows]
+            for field in PARQUET_SCHEMA
+        }
         table = pa.table(columns, schema=PARQUET_SCHEMA)
     else:
         table = pa.table(
-            {field.name: pa.array([], type=field.type) for field in PARQUET_SCHEMA},
+            {
+                field.name: pa.array([], type=field.type)
+                for field in PARQUET_SCHEMA
+            },
             schema=PARQUET_SCHEMA,
         )
     pq.write_table(table, tmp, compression="zstd")
@@ -105,7 +115,7 @@ def export_project(
     since: str | None = None,
     chunker_fingerprint: str | None = None,
 ) -> dict[str, Any]:
-    """Export a single project's chunks to JSONL and/or Parquet plus manifest.json."""
+    """Export one project's chunks to JSONL/Parquet plus manifest."""
     export_dir = output_dir or (catalog.project_dir / "exports")
     ensure_private_dir(export_dir)
 
@@ -145,7 +155,8 @@ def export_project(
         "project_slug": catalog.project_slug,
         "exported_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
         "latest_changelog_seq": catalog.latest_changelog_seq(),
-        "chunker_fingerprint": chunker_fingerprint or catalog.get_meta("chunker_fingerprint"),
+        "chunker_fingerprint": chunker_fingerprint
+        or catalog.get_meta("chunker_fingerprint"),
         "chunk_count": len(chunks),
         "total_tokens": total_tokens,
         "counts_by_harness": counts_by_harness,
@@ -154,14 +165,16 @@ def export_project(
     }
     manifest_path = export_dir / "manifest.json"
     tmp_manifest = manifest_path.with_suffix(".json.tmp")
-    tmp_manifest.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_manifest.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     chmod_private_file(tmp_manifest)
     os.replace(tmp_manifest, manifest_path)
     return manifest
 
 
 def serialize_changelog_entries(entries: list[ChangelogEntry]) -> list[str]:
-    """Serialize incremental changelog entries as JSONL lines for downstream vector ingestion."""
+    """Serialize changelog entries as JSONL lines for ingestion."""
     lines: list[str] = []
     for e in entries:
         lines.append(

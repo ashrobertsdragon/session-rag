@@ -18,7 +18,9 @@ from session_rag.retriever import HybridRetriever, ProjectReader, SearchFilters
 from session_rag.store import ProjectCatalog, RegistryStore
 
 
-def test_e2e_multi_harness_project_unification_and_exports(synthetic_env) -> None:
+def test_e2e_multi_harness_project_unification_and_exports(
+    synthetic_env,
+) -> None:
     pipeline = SyncPipeline(synthetic_env.cfg)
     report = pipeline.sync(export_formats=("jsonl", "parquet"))
 
@@ -40,7 +42,12 @@ def test_e2e_multi_harness_project_unification_and_exports(synthetic_env) -> Non
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         st = cat.stats()
         # ALL FOUR HARNESSES unified inside ONE project!
-        assert set(st["harnesses"]) == {"antigravity", "claude", "codex", "muse"}
+        assert set(st["harnesses"]) == {
+            "antigravity",
+            "claude",
+            "codex",
+            "muse",
+        }
         # Codex (main + .zst subagent) + Antigravity (main + FTS fallback) + Muse (main + subagent) + Claude (main + subagent) = 8 sessions
         assert st["session_count"] == 8
         # Antigravity implementation_plan.md + Claude memory/MEMORY.md = 2 artifacts/memories
@@ -51,7 +58,9 @@ def test_e2e_multi_harness_project_unification_and_exports(synthetic_env) -> Non
         # Ensure leaked secret is NOT in catalog or exports
         for chunk in cat.iter_chunks():
             assert "sk-ant-api03-secretvalue" not in chunk.text
-        assert any("[REDACTED:ANTHROPIC_KEY]" in c.text for c in cat.iter_chunks())
+        assert any(
+            "[REDACTED:ANTHROPIC_KEY]" in c.text for c in cat.iter_chunks()
+        )
 
         # Verify agf enrichment populated git_branch on Codex session
         codex_row = cat.con.execute(
@@ -70,8 +79,16 @@ def test_e2e_multi_harness_project_unification_and_exports(synthetic_env) -> Non
     ]
     pq_table = pq.read_table(alpha_dir / "exports" / "chunks.parquet")
     assert len(jsonl_rows) == pq_table.num_rows
-    assert set(pq_table.column("harness").to_pylist()) == {"antigravity", "claude", "codex", "muse"}
-    assert all(slug == "acme-alpha-app" for slug in pq_table.column("project_slug").to_pylist())
+    assert set(pq_table.column("harness").to_pylist()) == {
+        "antigravity",
+        "claude",
+        "codex",
+        "muse",
+    }
+    assert all(
+        slug == "acme-alpha-app"
+        for slug in pq_table.column("project_slug").to_pylist()
+    )
 
     # Beta service only has its own isolated Antigravity session (no alpha-app leakage)
     beta_dir = synthetic_env.store_dir / "projects" / "beta-service"
@@ -98,17 +115,25 @@ def test_fts5_hybrid_retrieval_and_official_mcp_server(synthetic_env) -> None:
 
     # Query from inside the Git worktree -> resolves to acme-alpha-app and retrieves across ALL 4 harnesses
     reader = ProjectReader(synthetic_env.cfg)
-    resolved, hits_pyrefly = reader.search_history(str(synthetic_env.alpha_worktree), "pyrefly")
+    resolved, hits_pyrefly = reader.search_history(
+        str(synthetic_env.alpha_worktree), "pyrefly"
+    )
     assert resolved["project_slug"] == "acme-alpha-app"
     assert any(h.harness == "codex" for h in hits_pyrefly)
 
-    _, hits_redis = reader.search_history(str(synthetic_env.alpha_repo), "Redis burst capacity")
+    _, hits_redis = reader.search_history(
+        str(synthetic_env.alpha_repo), "Redis burst capacity"
+    )
     assert any(h.harness == "muse" for h in hits_redis)
 
-    _, hits_alembic = reader.search_history(str(synthetic_env.alpha_subdir), "CONCURRENTLY")
+    _, hits_alembic = reader.search_history(
+        str(synthetic_env.alpha_subdir), "CONCURRENTLY"
+    )
     assert any(h.harness == "claude" for h in hits_alembic)
 
-    _, hits_jwks = reader.search_history(str(synthetic_env.alpha_repo), "JWKS rotation")
+    _, hits_jwks = reader.search_history(
+        str(synthetic_env.alpha_repo), "JWKS rotation"
+    )
     assert any(h.harness == "antigravity" for h in hits_jwks)
 
     # Test pluggable ExternalRetrieverAdapter + RRF fusion
@@ -125,7 +150,9 @@ print(json.dumps([{{"chunk_id": "{target_chunk_id}", "score": 0.99}}]))
     fake_vec.chmod(fake_vec.stat().st_mode | stat.S_IEXEC)
     synthetic_env.cfg.retriever.external_command = str(fake_vec)
     hybrid = HybridRetriever(synthetic_env.cfg)
-    fused_hits = hybrid.search("acme-alpha-app", "pyrefly", SearchFilters(), limit=5)
+    fused_hits = hybrid.search(
+        "acme-alpha-app", "pyrefly", SearchFilters(), limit=5
+    )
     assert any(h.chunk_id == target_chunk_id for h in fused_hits)
 
     # Test official `mcp` library MCPServer tools
@@ -158,7 +185,10 @@ print(json.dumps([{{"chunk_id": "{target_chunk_id}", "score": 0.99}}]))
 
     sh = _call(
         "search_project_history",
-        {"project_path": str(synthetic_env.alpha_worktree), "query": "CONCURRENTLY"},
+        {
+            "project_path": str(synthetic_env.alpha_worktree),
+            "query": "CONCURRENTLY",
+        },
     )
     assert sh["content_trust"] == CONTENT_TRUST_NOTICE
     assert sh["data"]["hit_count"] >= 1
@@ -166,7 +196,10 @@ print(json.dumps([{{"chunk_id": "{target_chunk_id}", "score": 0.99}}]))
 
     ls = _call(
         "list_project_sessions",
-        {"project_path": str(synthetic_env.alpha_repo), "include_subagents": True},
+        {
+            "project_path": str(synthetic_env.alpha_repo),
+            "include_subagents": True,
+        },
     )
     assert ls["data"]["session_count"] == 8
 
@@ -183,16 +216,26 @@ print(json.dumps([{{"chunk_id": "{target_chunk_id}", "score": 0.99}}]))
     assert turns_res["data"]["found"] is True
     assert len(turns_res["data"]["turns"]) >= 1
 
-    arts = _call("list_project_artifacts", {"project_path": str(synthetic_env.alpha_repo)})
+    arts = _call(
+        "list_project_artifacts",
+        {"project_path": str(synthetic_env.alpha_repo)},
+    )
     assert arts["data"]["artifact_count"] == 2
     art_uid = arts["data"]["artifacts"][0]["artifact_uid"]
     art_doc = _call(
-        "get_artifact", {"project_path": str(synthetic_env.alpha_repo), "artifact_uid": art_uid}
+        "get_artifact",
+        {
+            "project_path": str(synthetic_env.alpha_repo),
+            "artifact_uid": art_uid,
+        },
     )
     assert art_doc["data"]["found"] is True
     assert len(art_doc["data"]["content"]) > 10
 
-    exp_st = _call("get_project_export_status", {"project_path": str(synthetic_env.alpha_repo)})
+    exp_st = _call(
+        "get_project_export_status",
+        {"project_path": str(synthetic_env.alpha_repo)},
+    )
     assert exp_st["data"]["manifest"]["chunk_count"] >= 10
 
 
@@ -214,7 +257,10 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
                 "sessionId": "cc-live-hook-001",
                 "cwd": str(synthetic_env.alpha_worktree),
                 "timestamp": "2026-11-29T16:00:00Z",
-                "message": {"role": "user", "content": "Investigate webhook retry backoff jitter."},
+                "message": {
+                    "role": "user",
+                    "content": "Investigate webhook retry backoff jitter.",
+                },
             }
         )
         + "\n"
@@ -227,7 +273,10 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
                 "message": {
                     "model": "claude-opus-4-6",
                     "content": [
-                        {"type": "text", "text": "Added exponential backoff with full jitter."}
+                        {
+                            "type": "text",
+                            "text": "Added exponential backoff with full jitter.",
+                        }
                     ],
                 },
             }
@@ -261,14 +310,18 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
         assert any("jitter" in d.chunk["text"] for d in deltas if d.chunk)
 
     # Verify integration snippet rendering
-    snippets = render_integration_snippets(Path("/home/ashlynn/projects/rag"), target="all")
+    snippets = render_integration_snippets(
+        Path("/home/ashlynn/projects/rag"), target="all"
+    )
     assert "session-rag" in snippets
     assert "ingest-hook --harness claude" in snippets
     assert "ingest-hook --harness codex" in snippets
     assert "ingest-hook --harness muse" in snippets
 
     # Smoke-test CLI commands against the isolated synthetic store
-    rc = cli_main(["--store-dir", str(synthetic_env.store_dir), "projects", "--json"])
+    rc = cli_main(
+        ["--store-dir", str(synthetic_env.store_dir), "projects", "--json"]
+    )
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert any(p["project_slug"] == "acme-alpha-app" for p in out)
@@ -286,7 +339,9 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     )
     assert rc == 0
     delta_lines = [
-        json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()
+        json.loads(line)
+        for line in capsys.readouterr().out.splitlines()
+        if line.strip()
     ]
     assert len(delta_lines) >= 1
 

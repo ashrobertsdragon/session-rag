@@ -106,11 +106,13 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
     def _match_condition(payload: dict[str, Any], cond: dict[str, Any]) -> bool:
         if "should" in cond:
             return any(
-                _InMemoryQdrantTransport._match_condition(payload, sub) for sub in cond["should"]
+                _InMemoryQdrantTransport._match_condition(payload, sub)
+                for sub in cond["should"]
             )
         if "must" in cond:
             return all(
-                _InMemoryQdrantTransport._match_condition(payload, sub) for sub in cond["must"]
+                _InMemoryQdrantTransport._match_condition(payload, sub)
+                for sub in cond["must"]
             )
         key = cond["key"]
         val = payload.get(key)
@@ -130,7 +132,9 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
                 return False
         return True
 
-    def _matches_filter(self, payload: dict[str, Any], flt: dict[str, Any] | None) -> bool:
+    def _matches_filter(
+        self, payload: dict[str, Any], flt: dict[str, Any] | None
+    ) -> bool:
         if not flt:
             return True
         return self._match_condition(payload, flt)
@@ -147,7 +151,11 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         method = request.method
-        body = json.loads(request.content.decode("utf-8")) if request.content else {}
+        body = (
+            json.loads(request.content.decode("utf-8"))
+            if request.content
+            else {}
+        )
 
         if path == "/readyz" and method == "GET":
             return httpx.Response(200, text="all shards are ready")
@@ -157,14 +165,20 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
             col = parts[1]
             if method == "GET":
                 if col not in self.collections:
-                    return httpx.Response(404, json={"status": {"error": "Not found"}})
+                    return httpx.Response(
+                        404, json={"status": {"error": "Not found"}}
+                    )
                 return httpx.Response(
                     200,
                     json={
                         "result": {
                             "status": "green",
                             "points_count": len(self.points.get(col, {})),
-                            "config": {"params": {"vectors": self.collections[col]["vectors"]}},
+                            "config": {
+                                "params": {
+                                    "vectors": self.collections[col]["vectors"]
+                                }
+                            },
                         }
                     },
                 )
@@ -182,7 +196,9 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
         ):
             col = parts[1]
             if col not in self.collections:
-                return httpx.Response(404, json={"status": {"error": "Not found"}})
+                return httpx.Response(
+                    404, json={"status": {"error": "Not found"}}
+                )
             self.indexes[col].append(body)
             return httpx.Response(200, json={"result": {"status": "completed"}})
 
@@ -194,7 +210,9 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
         ):
             col = parts[1]
             if col not in self.collections:
-                return httpx.Response(404, json={"status": {"error": "Not found"}})
+                return httpx.Response(
+                    404, json={"status": {"error": "Not found"}}
+                )
             for pt in body.get("points", []):
                 self.points[col][str(pt["id"])] = {
                     "id": str(pt["id"]),
@@ -212,7 +230,9 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
         ):
             col = parts[1]
             if col not in self.collections:
-                return httpx.Response(404, json={"status": {"error": "Not found"}})
+                return httpx.Response(
+                    404, json={"status": {"error": "Not found"}}
+                )
             if "points" in body:
                 for pid in body["points"]:
                     self.points[col].pop(str(pid), None)
@@ -236,10 +256,14 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
         ):
             col = parts[1]
             if col not in self.collections:
-                return httpx.Response(404, json={"status": {"error": "Not found"}})
+                return httpx.Response(
+                    404, json={"status": {"error": "Not found"}}
+                )
             flt = body.get("filter")
             cnt = sum(
-                1 for pt in self.points[col].values() if self._matches_filter(pt["payload"], flt)
+                1
+                for pt in self.points[col].values()
+                if self._matches_filter(pt["payload"], flt)
             )
             return httpx.Response(200, json={"result": {"count": cnt}})
 
@@ -252,7 +276,9 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
         ):
             col = parts[1]
             if col not in self.collections:
-                return httpx.Response(404, json={"status": {"error": "Not found"}})
+                return httpx.Response(
+                    404, json={"status": {"error": "Not found"}}
+                )
             qvec = [float(x) for x in body["query"]]
             flt = body.get("filter")
             limit = int(body.get("limit", 10))
@@ -264,11 +290,17 @@ class _InMemoryQdrantTransport(httpx.BaseTransport):
                 score = self._cosine(qvec, pt["vector"])
                 if threshold is not None and score < float(threshold):
                     continue
-                scored.append({"id": pt["id"], "score": score, "payload": pt["payload"]})
+                scored.append(
+                    {"id": pt["id"], "score": score, "payload": pt["payload"]}
+                )
             scored.sort(key=lambda item: item["score"], reverse=True)
-            return httpx.Response(200, json={"result": {"points": scored[:limit]}})
+            return httpx.Response(
+                200, json={"result": {"points": scored[:limit]}}
+            )
 
-        return httpx.Response(404, json={"status": {"error": f"Unhandled {method} {path}"}})
+        return httpx.Response(
+            404, json={"status": {"error": f"Unhandled {method} {path}"}}
+        )
 
 
 def test_config_embeddings_qdrant_validation_and_secret_safety(
@@ -328,7 +360,13 @@ candidate_multiplier = 3
 
     # validate-config must never print raw API keys
     rc = cli_main(
-        ["--config", str(cfg_file), "--store-dir", str(tmp_path / "store"), "validate-config"]
+        [
+            "--config",
+            str(cfg_file),
+            "--store-dir",
+            str(tmp_path / "store"),
+            "validate-config",
+        ]
     )
     assert rc == 0
     out = capsys.readouterr().out
@@ -340,7 +378,9 @@ candidate_multiplier = 3
 
     # Invalid provider & retriever mode must raise ValueError
     bad_prov = tmp_path / "bad_prov.toml"
-    bad_prov.write_text('[embeddings]\nprovider = "invalid_backend"\n', encoding="utf-8")
+    bad_prov.write_text(
+        '[embeddings]\nprovider = "invalid_backend"\n', encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="embeddings.provider"):
         load_config(config_path=bad_prov)
 
@@ -362,7 +402,9 @@ def test_openai_compatible_embedder_batching_retries_and_truncation(
             return httpx.Response(200, json={"data": []})
         attempts["count"] += 1
         if attempts["count"] == 1:
-            return httpx.Response(429, headers={"Retry-After": "0.01"}, text="rate limited")
+            return httpx.Response(
+                429, headers={"Retry-After": "0.01"}, text="rate limited"
+            )
         payload = json.loads(request.content.decode("utf-8"))
         seen_requests.append(payload)
         assert request.headers["Authorization"] == "Bearer sk-mock-key"
@@ -397,7 +439,9 @@ def test_openai_compatible_embedder_batching_retries_and_truncation(
         # Truncated doc is far shorter than original
         assert len(seen_requests[1]["input"][0]) < len(long_doc)
         # Normalized unit length
-        assert math.isclose(math.sqrt(sum(x * x for x in vecs[0])), 1.0, rel_tol=1e-6)
+        assert math.isclose(
+            math.sqrt(sum(x * x for x in vecs[0])), 1.0, rel_tol=1e-6
+        )
 
         qvec = emb.embed_query("auth flow")
         assert len(qvec) == 4
@@ -513,7 +557,10 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
     qcfg = QdrantConfig(url="http://127.0.0.1:6335", upsert_batch_size=2)
     store = QdrantVectorStore(qcfg, "session_rag_test", transport=transport)
     try:
-        assert chunk_id_to_point_id("a" * 32) == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        assert (
+            chunk_id_to_point_id("a" * 32)
+            == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        )
         assert chunk_id_to_point_id("non-hex-id") != ""
 
         created = store.ensure_collection(4)
@@ -524,9 +571,13 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
         assert col_cfg["vectors"] == {"size": 4, "distance": "Cosine"}
         assert col_cfg["hnsw_config"] == {"payload_m": 16, "m": 0}
         indexed_fields = {
-            idx["field_name"]: idx["field_schema"] for idx in transport.indexes["session_rag_test"]
+            idx["field_name"]: idx["field_schema"]
+            for idx in transport.indexes["session_rag_test"]
         }
-        assert indexed_fields["project_slug"] == {"type": "keyword", "is_tenant": True}
+        assert indexed_fields["project_slug"] == {
+            "type": "keyword",
+            "is_tenant": True,
+        }
         assert indexed_fields["timestamp_start"] == "datetime"
         assert indexed_fields["timestamp_end"] == "datetime"
 
@@ -553,17 +604,24 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
                 "timestamp_end": "2026-11-25T10:05:00Z",
             },
         ]
-        store.upsert_chunks(chunks, [[1.0, 0.0, 0.0, 0.0], [0.9, 0.1, 0.0, 0.0]])
+        store.upsert_chunks(
+            chunks, [[1.0, 0.0, 0.0, 0.0], [0.9, 0.1, 0.0, 0.0]]
+        )
         assert store.count_points() == 2
         assert store.count_points("proj-a") == 1
 
         # Tenant isolation by default
-        hits_a = store.search([1.0, 0.0, 0.0, 0.0], "proj-a", SearchFilters(), limit=5)
+        hits_a = store.search(
+            [1.0, 0.0, 0.0, 0.0], "proj-a", SearchFilters(), limit=5
+        )
         assert [h[0] for h in hits_a] == ["1" * 32]
 
         # include_global=True includes _global
         hits_g = store.search(
-            [1.0, 0.0, 0.0, 0.0], "proj-a", SearchFilters(include_global=True), limit=5
+            [1.0, 0.0, 0.0, 0.0],
+            "proj-a",
+            SearchFilters(include_global=True),
+            limit=5,
         )
         assert {h[0] for h in hits_g} == {"1" * 32, "2" * 32}
 
@@ -571,7 +629,11 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
         hits_f = store.search(
             [1.0, 0.0, 0.0, 0.0],
             "proj-a",
-            SearchFilters(include_global=True, harnesses=["codex"], since="2026-11-24T00:00:00Z"),
+            SearchFilters(
+                include_global=True,
+                harnesses=["codex"],
+                since="2026-11-24T00:00:00Z",
+            ),
             limit=5,
         )
         assert [h[0] for h in hits_f] == ["2" * 32]
@@ -582,7 +644,9 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
         store.close()
 
 
-def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(synthetic_env, capsys) -> None:
+def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
+    synthetic_env, capsys
+) -> None:
     synthetic_env.cfg.embeddings.enabled = True
     synthetic_env.cfg.embeddings.provider = "openai_compatible"
     synthetic_env.cfg.embeddings.base_url = "http://127.0.0.1:9999/v1"
@@ -599,7 +663,9 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(synthetic_env, capsy
         transport=qdrant_transport,
     )
     try:
-        syncer = EmbeddingSyncer(synthetic_env.cfg, embedder=embedder, vector_store=store)
+        syncer = EmbeddingSyncer(
+            synthetic_env.cfg, embedder=embedder, vector_store=store
+        )
 
         # Dry-run makes zero embedding calls
         dry = syncer.embed_all(dry_run=True)
@@ -623,7 +689,9 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(synthetic_env, capsy
         assert len(embedder.calls) == calls_before
 
         # Add a brand-new Claude session -> incremental embed embeds ONLY the new chunk
-        enc_dir = synthetic_env.claude_profile_root / "projects" / "-acme-alpha-app"
+        enc_dir = (
+            synthetic_env.claude_profile_root / "projects" / "-acme-alpha-app"
+        )
         new_tr = enc_dir / "cc-embed-delta-001.jsonl"
         new_tr.write_text(
             json.dumps(
@@ -659,7 +727,9 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(synthetic_env, capsy
             + "\n",
             encoding="utf-8",
         )
-        pipeline.sync_single_transcript("claude", new_tr, cwd=str(synthetic_env.alpha_worktree))
+        pipeline.sync_single_transcript(
+            "claude", new_tr, cwd=str(synthetic_env.alpha_worktree)
+        )
         rep3 = syncer.embed_project("acme-alpha-app")
         assert rep3.mode == "incremental"
         assert rep3.chunks_upserted == 1
@@ -673,13 +743,18 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(synthetic_env, capsy
                     "sessionId": "cc-embed-delta-001",
                     "cwd": str(synthetic_env.alpha_worktree),
                     "timestamp": "2026-11-29T18:01:00Z",
-                    "message": {"role": "user", "content": "Verify jitter bounds in unit tests."},
+                    "message": {
+                        "role": "user",
+                        "content": "Verify jitter bounds in unit tests.",
+                    },
                 }
             )
             + "\n",
             encoding="utf-8",
         )
-        pipeline.sync_single_transcript("claude", new_tr, cwd=str(synthetic_env.alpha_worktree))
+        pipeline.sync_single_transcript(
+            "claude", new_tr, cwd=str(synthetic_env.alpha_worktree)
+        )
         rep4 = syncer.embed_project("acme-alpha-app")
         assert rep4.mode == "incremental"
         assert rep4.chunks_upserted == 1
@@ -689,21 +764,34 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(synthetic_env, capsy
         rep5 = syncer.embed_project("acme-alpha-app", rebuild=True)
         assert rep5.mode == "rebuild"
         with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
-            assert store.count_points("acme-alpha-app") == cat.stats()["chunk_count"]
+            assert (
+                store.count_points("acme-alpha-app")
+                == cat.stats()["chunk_count"]
+            )
 
         # HybridRetriever: hybrid RRF, vector-only, fts5-only, and include_global hydration
-        hybrid = HybridRetriever(synthetic_env.cfg, embedder=embedder, vector_store=store)
-        hyb_hits = hybrid.search("acme-alpha-app", "webhook jitter", SearchFilters(), limit=5)
+        hybrid = HybridRetriever(
+            synthetic_env.cfg, embedder=embedder, vector_store=store
+        )
+        hyb_hits = hybrid.search(
+            "acme-alpha-app", "webhook jitter", SearchFilters(), limit=5
+        )
         assert hyb_hits
         assert hyb_hits[0].source in {"hybrid_rrf", "qdrant", "fts5"}
         assert any(h.source == "hybrid_rrf" for h in hyb_hits)
 
         vec_hits = hybrid.search(
-            "acme-alpha-app", "jwks auth", SearchFilters(), limit=3, mode="vector"
+            "acme-alpha-app",
+            "jwks auth",
+            SearchFilters(),
+            limit=3,
+            mode="vector",
         )
         assert vec_hits and all(h.source == "qdrant" for h in vec_hits)
 
-        fts_hits = hybrid.search("acme-alpha-app", "pyrefly", SearchFilters(), limit=3, mode="fts5")
+        fts_hits = hybrid.search(
+            "acme-alpha-app", "pyrefly", SearchFilters(), limit=3, mode="fts5"
+        )
         assert fts_hits and all(h.source == "fts5" for h in fts_hits)
 
         # include_global=True must hydrate _global chunks from _global/catalog.sqlite
@@ -718,8 +806,12 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(synthetic_env, capsy
 
         # Graceful FTS5 fallback when embedding backend fails
         broken_emb = _DeterministicEmbedder(fail_on_query=True)
-        fallback_ret = HybridRetriever(synthetic_env.cfg, embedder=broken_emb, vector_store=store)
-        fb_hits = fallback_ret.search("acme-alpha-app", "pyrefly", SearchFilters(), limit=3)
+        fallback_ret = HybridRetriever(
+            synthetic_env.cfg, embedder=broken_emb, vector_store=store
+        )
+        fb_hits = fallback_ret.search(
+            "acme-alpha-app", "pyrefly", SearchFilters(), limit=3
+        )
         assert fb_hits and all(h.source == "fts5" for h in fb_hits)
 
         # SyncPipeline with embed=True degrades to warning when Qdrant is unreachable
@@ -732,13 +824,18 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(synthetic_env, capsy
                     "sessionId": "cc-offline-qdrant",
                     "cwd": str(synthetic_env.alpha_repo),
                     "timestamp": "2026-11-29T18:05:00Z",
-                    "message": {"role": "user", "content": "Test offline Qdrant degradation."},
+                    "message": {
+                        "role": "user",
+                        "content": "Test offline Qdrant degradation.",
+                    },
                 }
             )
             + "\n",
             encoding="utf-8",
         )
-        offline_rep = pipeline.sync(target_project=str(synthetic_env.alpha_repo), embed=True)
+        offline_rep = pipeline.sync(
+            target_project=str(synthetic_env.alpha_repo), embed=True
+        )
         assert not offline_rep.errors
         assert any("embedding sync failed" in w for w in offline_rep.warnings)
 

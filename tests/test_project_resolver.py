@@ -6,20 +6,34 @@ from pathlib import Path
 
 import pytest
 
-from session_rag.config import ProjectMappingConfig, default_config_path, default_store_dir
+from session_rag.config import (
+    ProjectMappingConfig,
+    default_config_path,
+    default_store_dir,
+)
 from session_rag.project_resolver import GLOBAL_SLUG, ProjectResolver
 
 
-def test_xdg_default_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_xdg_default_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg_data"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg_cfg"))
     assert default_store_dir() == tmp_path / "xdg_data" / "session-rag"
-    assert default_config_path() == tmp_path / "xdg_cfg" / "session-rag" / "config.toml"
+    assert (
+        default_config_path()
+        == tmp_path / "xdg_cfg" / "session-rag" / "config.toml"
+    )
 
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    assert default_store_dir() == Path.home() / ".local" / "share" / "session-rag"
-    assert default_config_path() == Path.home() / ".config" / "session-rag" / "config.toml"
+    assert (
+        default_store_dir() == Path.home() / ".local" / "share" / "session-rag"
+    )
+    assert (
+        default_config_path()
+        == Path.home() / ".config" / "session-rag" / "config.toml"
+    )
 
 
 def test_unifies_repo_worktree_and_subdir(synthetic_env) -> None:
@@ -57,7 +71,10 @@ def test_explicit_mapping_aliases_and_globs(synthetic_env) -> None:
 
     assert resolver.resolve("/legacy/ChatGPT/Alpha/sub").project_slug == "alpha"
     assert resolver.resolve("/tmp/alpha-push-7e66bb6").project_slug == "alpha"
-    assert resolver.resolve(str(synthetic_env.alpha_subdir)).project_slug == "alpha"
+    assert (
+        resolver.resolve(str(synthetic_env.alpha_subdir)).project_slug
+        == "alpha"
+    )
 
 
 def test_home_and_empty_route_to_global() -> None:

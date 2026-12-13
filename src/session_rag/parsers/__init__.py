@@ -1,4 +1,7 @@
-"""Shared parser helpers: streaming JSONL/.zst, timestamps, tool summaries, fingerprinting."""
+"""Shared parser helpers.
+
+Streaming JSONL/.zst reads, timestamps, tool summaries, fingerprinting.
+"""
 
 from __future__ import annotations
 
@@ -50,6 +53,8 @@ _TARGET_KEYS = (
 
 @dataclass(slots=True)
 class SourceFingerprint:
+    """Content fingerprint of a parsed source file."""
+
     source_path: str
     mtime_ns: int
     size_bytes: int
@@ -57,11 +62,13 @@ class SourceFingerprint:
 
 
 def stat_source(path: Path) -> tuple[int, int]:
+    """Return (mtime_ns, size_bytes) for a path."""
     st = path.stat()
     return st.st_mtime_ns, st.st_size
 
 
 def sha256_file(path: Path) -> str:
+    """Return the SHA-256 hex digest of a file."""
     h = hashlib.sha256()
     with path.open("rb") as f:
         while chunk := f.read(1 << 16):
@@ -70,6 +77,7 @@ def sha256_file(path: Path) -> str:
 
 
 def fingerprint_file(path: Path) -> SourceFingerprint:
+    """Build a content fingerprint for a source file."""
     mtime_ns, size_bytes = stat_source(path)
     return SourceFingerprint(
         source_path=str(path),
@@ -85,19 +93,26 @@ def open_text_stream(path: Path) -> io.TextIOBase:
         try:
             from compression import zstd as std_zstd  # type: ignore[import-not-found]
 
-            return std_zstd.open(path, mode="rt", encoding="utf-8", errors="replace")
+            return std_zstd.open(
+                path, mode="rt", encoding="utf-8", errors="replace"
+            )
         except ImportError:
             import zstandard
 
             raw_f = path.open("rb")
             dctx = zstandard.ZstdDecompressor()
             stream_reader = dctx.stream_reader(raw_f, closefd=True)
-            return io.TextIOWrapper(stream_reader, encoding="utf-8", errors="replace")
+            return io.TextIOWrapper(
+                stream_reader, encoding="utf-8", errors="replace"
+            )
     return path.open("r", encoding="utf-8", errors="replace")
 
 
 def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
-    """Yield parsed JSON objects from a .jsonl or .jsonl.zst file, skipping corrupt lines."""
+    """Yield parsed JSON objects from a JSONL file.
+
+    Reads plain or .zst-compressed files, skipping corrupt lines.
+    """
     try:
         with open_text_stream(path) as f:
             for line_no, raw_line in enumerate(f, start=1):
@@ -107,7 +122,9 @@ def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
                 try:
                     obj = json.loads(line)
                 except json.JSONDecodeError:
-                    logger.debug("Skipping malformed JSONL line %d in %s", line_no, path)
+                    logger.debug(
+                        "Skipping malformed JSONL line %d in %s", line_no, path
+                    )
                     continue
                 if isinstance(obj, dict):
                     yield obj
@@ -116,14 +133,17 @@ def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def parse_timestamp(value: Any) -> str | None:
-    """Normalize ISO-8601 strings or Unix timestamps (s, ms, us, ns) into UTC ISO-8601."""
+    """Normalize a timestamp into UTC ISO-8601.
+
+    Accepts ISO-8601 strings or Unix times in s, ms, us, or ns.
+    """
     if value is None or value == "":
         return None
     if isinstance(value, (int, float)):
         ts = float(value)
         if ts <= 0:
             return None
-        # Distinguish ns (>=1e17), us (>=1e14), ms (>=1e11), and seconds
+
         if ts >= 1e17:
             ts /= 1e9
         elif ts >= 1e14:
@@ -131,19 +151,25 @@ def parse_timestamp(value: Any) -> str | None:
         elif ts >= 1e11:
             ts /= 1e3
         try:
-            return datetime.fromtimestamp(ts, tz=UTC).isoformat().replace("+00:00", "Z")
+            return (
+                datetime.fromtimestamp(ts, tz=UTC)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
         except (OSError, OverflowError, ValueError):
             return None
     if isinstance(value, str):
         s = value.strip()
         if not s:
             return None
-        # Handle SQLite/Go timestamps like "2026-06-23 19:03:04.251730281+00:00"
+
         s_norm = s.replace(" ", "T")
         if s_norm.endswith("Z"):
             s_norm = s_norm[:-1] + "+00:00"
-        # Python's fromisoformat handles up to 6 fractional digits; trim nanoseconds if present
-        m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\.(\d+)(.*)$", s_norm)
+
+        m = re.match(
+            r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\.(\d+)(.*)$", s_norm
+        )
         if m:
             frac = m.group(2)[:6].ljust(6, "0")
             s_norm = f"{m.group(1)}.{frac}{m.group(3)}"
@@ -158,6 +184,7 @@ def parse_timestamp(value: Any) -> str | None:
 
 
 def collapse_whitespace(text: str, max_chars: int) -> str:
+    """Scrub blobs, collapse whitespace, and cap length."""
     cleaned = _BASE64_BLOB_RE.sub("[BINARY_BLOB]", text)
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
     if len(cleaned) <= max_chars:
@@ -166,7 +193,10 @@ def collapse_whitespace(text: str, max_chars: int) -> str:
 
 
 def extract_target_from_args(args: Any, max_chars: int = 200) -> str | None:
-    """Extract a concise high-signal target (path, command, query, URL) from tool arguments."""
+    """Extract a concise high-signal target from tool arguments.
+
+    Prefers paths, commands, queries, and URLs.
+    """
     if args is None:
         return None
     if isinstance(args, str):
@@ -191,7 +221,7 @@ def extract_target_from_args(args: Any, max_chars: int = 200) -> str | None:
                     break
         if parts:
             return collapse_whitespace(" | ".join(parts), max_chars)
-        # Fallback: first short scalar values
+
         for k, v in args.items():
             if isinstance(v, (str, int, float, bool)) and str(v).strip():
                 parts.append(f"{k}={collapse_whitespace(str(v), 60)}")
@@ -243,13 +273,14 @@ def summarize_tool_output(
         else:
             inferred_status = "ok"
 
-    # Keep preview concise — prioritize error lines if it failed
     if not text:
         return inferred_status, None
-    if inferred_status and ("error" in inferred_status or "exit" in inferred_status):
+    if inferred_status and (
+        "error" in inferred_status or "exit" in inferred_status
+    ):
         preview = collapse_whitespace(text, max_chars)
         return inferred_status, preview
-    # For normal successful outputs, only keep a short first-line preview
+
     first_line = text.splitlines()[0] if text else ""
     preview = collapse_whitespace(first_line, min(max_chars, 140))
     return inferred_status, preview or None
@@ -263,7 +294,10 @@ def build_tool_summary(
     output: Any = None,
     status: str | None = None,
 ) -> ToolCallSummary:
-    target = extract_target_from_args(args, max_chars=content_cfg.max_tool_arg_chars)
+    """Build a ToolCallSummary from a raw tool call."""
+    target = extract_target_from_args(
+        args, max_chars=content_cfg.max_tool_arg_chars
+    )
     final_status, preview = summarize_tool_output(
         output, status=status, max_chars=content_cfg.max_tool_output_chars
     )
@@ -277,6 +311,7 @@ def build_tool_summary(
 
 
 def extract_markdown_title(content: str, fallback: str) -> str:
+    """Return the first H1 heading or a fallback."""
     for line in content.splitlines():
         stripped = line.strip()
         if stripped.startswith("# "):

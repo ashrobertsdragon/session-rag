@@ -95,20 +95,42 @@ def test_parse_entities_response_validates() -> None:
     raw = json.dumps(
         {
             "entities": [
-                {"type": "symbol", "name": "Widget", "description": "UI widget class"},
+                {
+                    "type": "symbol",
+                    "name": "Widget",
+                    "description": "UI widget class",
+                },
                 {"type": "person", "name": "Ada"},
-                {"type": "file", "name": "store.py", "description": "state module"},
-                {"type": "symbol", "name": "Widget", "description": "dup dropped"},
+                {
+                    "type": "file",
+                    "name": "store.py",
+                    "description": "state module",
+                },
+                {
+                    "type": "symbol",
+                    "name": "Widget",
+                    "description": "dup dropped",
+                },
                 {"type": "tool", "name": "  "},
             ],
             "relations": [
-                {"source": 2, "relation": "defines", "target": 3, "strength": 0.8},
+                {
+                    "source": 2,
+                    "relation": "defines",
+                    "target": 3,
+                    "strength": 0.8,
+                },
                 {"source": 0, "relation": "uses", "target": 3},
                 {"source": 0, "relation": "likes", "target": 2},
                 {"source": 0, "relation": "uses", "target": 9},
                 {"source": 2, "relation": "uses", "target": 1},
                 {"source": False, "relation": "uses", "target": 2},
-                {"source": 0, "relation": "related_to", "target": 2, "strength": 5},
+                {
+                    "source": 0,
+                    "relation": "related_to",
+                    "target": 2,
+                    "strength": 5,
+                },
             ],
         }
     )
@@ -136,8 +158,12 @@ def test_parse_entities_response_validates() -> None:
 
 def test_normalize_and_ids() -> None:
     assert normalize_entity_name("  a   b ") == "a b"
-    assert entity_id_for("symbol", "Widget") == entity_id_for("symbol", "Widget")
-    assert entity_id_for("symbol", "Widget") != entity_id_for("symbol", "widget")
+    assert entity_id_for("symbol", "Widget") == entity_id_for(
+        "symbol", "Widget"
+    )
+    assert entity_id_for("symbol", "Widget") != entity_id_for(
+        "symbol", "widget"
+    )
     assert entity_id_for("symbol", "Widget") != entity_id_for("file", "Widget")
 
 
@@ -159,7 +185,10 @@ def test_build_entity_records_maps_relations() -> None:
         draft, _chunk(), "v1", "2026-01-02T00:00:00Z"
     )
     assert len(entities) == 2 and len(mentions) == 2
-    assert all(m.chunk_id == "c1" and m.session_uid == "muse:default:s1" for m in mentions)
+    assert all(
+        m.chunk_id == "c1" and m.session_uid == "muse:default:s1"
+        for m in mentions
+    )
     assert len(relations) == 1
     assert relations[0].source_entity_id == entities[0].entity_id
     assert relations[0].target_entity_id == entities[1].entity_id
@@ -188,7 +217,9 @@ def test_extractor_reuse_failure_drift() -> None:
     )
     assert client.calls == 0
     assert out[3:] == ([], 0, 0)
-    failing = EntityExtractor(_entities_cfg(), _FakeClient(EnrichmentError("boom")))
+    failing = EntityExtractor(
+        _entities_cfg(), _FakeClient(EnrichmentError("boom"))
+    )
     out = failing.extract_owner_entities(
         [chunk], title="T", stored={}, collected_at="2026-01-02T00:00:00Z"
     )
@@ -221,22 +252,36 @@ def _seed(tmp_path: Path) -> AppConfig:
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
         assert catalog.get_meta("schema_version") == SCHEMA_VERSION
         catalog.upsert_session(_session("muse:default:s1", "s1"), [_chunk()])
-        chunk2 = _chunk("c2", "Widget renders via pyrefly", "muse:default:s2", "s2")
+        chunk2 = _chunk(
+            "c2", "Widget renders via pyrefly", "muse:default:s2", "s2"
+        )
         catalog.upsert_session(_session("muse:default:s2", "s2"), [chunk2])
         draft = parse_entities_response(
             json.dumps(
                 {
                     "entities": [
-                        {"type": "symbol", "name": "Widget", "description": "short"},
-                        {"type": "file", "name": "store.py", "description": "state"},
+                        {
+                            "type": "symbol",
+                            "name": "Widget",
+                            "description": "short",
+                        },
+                        {
+                            "type": "file",
+                            "name": "store.py",
+                            "description": "state",
+                        },
                     ],
-                    "relations": [{"source": 1, "relation": "defines", "target": 0}],
+                    "relations": [
+                        {"source": 1, "relation": "defines", "target": 0}
+                    ],
                 }
             ),
             8,
             10,
         )
-        built = build_entity_records(draft, _chunk(), "test-v1", "2026-01-02T00:00:00Z")
+        built = build_entity_records(
+            draft, _chunk(), "test-v1", "2026-01-02T00:00:00Z"
+        )
         catalog.insert_entities(*built)
         draft2 = parse_entities_response(
             json.dumps(
@@ -255,7 +300,9 @@ def _seed(tmp_path: Path) -> AppConfig:
             10,
         )
         catalog.insert_entities(
-            *build_entity_records(draft2, chunk2, "test-v1", "2026-01-02T00:00:00Z")
+            *build_entity_records(
+                draft2, chunk2, "test-v1", "2026-01-02T00:00:00Z"
+            )
         )
     return cfg
 
@@ -268,15 +315,23 @@ def test_search_entities_returns_mentions_and_relations(tmp_path: Path) -> None:
     widget = found[0]
     assert widget["entity_type"] == "symbol"
     assert widget["mention_count"] == 2
-    assert widget["description"] == "a much longer description of the Widget class"
+    assert (
+        widget["description"] == "a much longer description of the Widget class"
+    )
     assert widget["mention_uris"] == [
         f"session-rag://{SLUG}/chunks/c1",
         f"session-rag://{SLUG}/chunks/c2",
     ]
-    assert [(r["direction"], r["relation"]) for r in widget["relations"]] == [("in", "defines")]
-    _, files = ProjectReader(cfg).search_entities(SLUG, "store", entity_types=["file"])
+    assert [(r["direction"], r["relation"]) for r in widget["relations"]] == [
+        ("in", "defines")
+    ]
+    _, files = ProjectReader(cfg).search_entities(
+        SLUG, "store", entity_types=["file"]
+    )
     assert [e["name"] for e in files] == ["store.py"]
-    _, none_type = ProjectReader(cfg).search_entities(SLUG, "Widget", entity_types=["tool"])
+    _, none_type = ProjectReader(cfg).search_entities(
+        SLUG, "Widget", entity_types=["tool"]
+    )
     assert none_type == []
     _, empty = ProjectReader(cfg).search_entities(SLUG, "   ")
     assert empty == []
@@ -291,7 +346,9 @@ def test_delete_chunk_entities_prunes_orphans(tmp_path: Path) -> None:
         catalog.delete_chunk_entities(["c1"])
         assert catalog.stats()["entity_count"] == 1
         assert catalog.stats()["entity_relation_count"] == 0
-        row = catalog.con.execute("SELECT mention_count FROM entities").fetchone()
+        row = catalog.con.execute(
+            "SELECT mention_count FROM entities"
+        ).fetchone()
         assert int(row["mention_count"]) == 1
     _, found = ProjectReader(cfg).search_entities(SLUG, "store")
     assert found == []
@@ -326,7 +383,9 @@ def test_mcp_search_entities(tmp_path: Path) -> None:
     asyncio.run(_run_bad())
 
 
-def test_pipeline_extracts_with_fake_client(tmp_path: Path, monkeypatch) -> None:
+def test_pipeline_extracts_with_fake_client(
+    tmp_path: Path, monkeypatch
+) -> None:
     from session_rag import pipeline as pipeline_module
     from session_rag.pipeline import SyncPipeline, SyncReport
 
@@ -339,7 +398,9 @@ def test_pipeline_extracts_with_fake_client(tmp_path: Path, monkeypatch) -> None
         def __init__(self, cfg_inner, **kwargs):
             created["max_tokens"] = kwargs.get("max_tokens")
             created["label"] = kwargs.get("label")
-            self.inner = _FakeClient('{"entities": [{"type": "tool", "name": "pyrefly"}]}')
+            self.inner = _FakeClient(
+                '{"entities": [{"type": "tool", "name": "pyrefly"}]}'
+            )
 
         def complete(self, system: str, user: str) -> str:
             return self.inner.complete(system, user)
@@ -350,7 +411,7 @@ def test_pipeline_extracts_with_fake_client(tmp_path: Path, monkeypatch) -> None
         def __enter__(self):
             return self
 
-        def __exit__(self, *args):
+        def __exit__(self, *args: Any):
             self.close()
 
     monkeypatch.setattr(pipeline_module, "OpenAIChatClient", _FakeChat)
@@ -382,7 +443,9 @@ def test_entities_config_parse_and_validate(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="entities.model"):
         load_config(config_path=bad, store_dir=tmp_path / "s1")
     bad2 = tmp_path / "bad2.toml"
-    bad2.write_text("[entities]\nmax_entities_per_chunk = 0\n", encoding="utf-8")
+    bad2.write_text(
+        "[entities]\nmax_entities_per_chunk = 0\n", encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="max_entities_per_chunk"):
         load_config(config_path=bad2, store_dir=tmp_path / "s2")
 
@@ -390,29 +453,55 @@ def test_entities_config_parse_and_validate(tmp_path: Path) -> None:
 def test_expansion_surfaces_entity_linked_chunks(tmp_path: Path) -> None:
     cfg = AppConfig(store_dir=tmp_path / "store")
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
-        chunk_a = _chunk("e1-c0", "quokka widget alpha mentions Widget", "muse:default:e1", "e1")
+        chunk_a = _chunk(
+            "e1-c0",
+            "quokka widget alpha mentions Widget",
+            "muse:default:e1",
+            "e1",
+        )
         chunk_b = _chunk(
-            "e2-c0", "totally disjoint vocabulary about Widget internals", "muse:default:e2", "e2"
+            "e2-c0",
+            "totally disjoint vocabulary about Widget internals",
+            "muse:default:e2",
+            "e2",
         )
         catalog.upsert_session(_session("muse:default:e1", "e1"), [chunk_a])
         catalog.upsert_session(_session("muse:default:e2", "e2"), [chunk_b])
-        for chunk, desc in ((chunk_a, "UI widget"), (chunk_b, "UI widget class internals")):
+        for chunk, desc in (
+            (chunk_a, "UI widget"),
+            (chunk_b, "UI widget class internals"),
+        ):
             draft = parse_entities_response(
                 json.dumps(
-                    {"entities": [{"type": "symbol", "name": "Widget", "description": desc}]}
+                    {
+                        "entities": [
+                            {
+                                "type": "symbol",
+                                "name": "Widget",
+                                "description": desc,
+                            }
+                        ]
+                    }
                 ),
                 8,
                 10,
             )
             catalog.insert_entities(
-                *build_entity_records(draft, chunk, "test-v1", chunk.collected_at)
+                *build_entity_records(
+                    draft, chunk, "test-v1", chunk.collected_at
+                )
             )
     plain = HybridRetriever(cfg).search(
         SLUG, "quokka widget", SearchFilters(), limit=10, mode="fts5"
     )
     assert {h.chunk_id for h in plain} == {"e1-c0"}
     expanded = HybridRetriever(cfg).search(
-        SLUG, "quokka widget", SearchFilters(), limit=10, mode="fts5", expand_graph=True
+        SLUG,
+        "quokka widget",
+        SearchFilters(),
+        limit=10,
+        mode="fts5",
+        expand_graph=True,
     )
     by_id = {h.chunk_id: h for h in expanded}
     assert by_id["e2-c0"].source == "graph"

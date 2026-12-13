@@ -1,4 +1,8 @@
-"""Per-project retrieval layer: built-in FTS5 (BM25), pluggable external vector retriever (RRF), and progressive disclosure."""
+"""Per-project retrieval layer.
+
+Built-in FTS5 (BM25), pluggable external vector retriever (RRF),
+and progressive disclosure.
+"""
 
 from __future__ import annotations
 
@@ -78,15 +82,21 @@ def _read_catalogs(
                 directory = cfg.project_dir(slug)
                 catalog = None
                 if (directory / "catalog.sqlite").is_file():
-                    catalog = stack.enter_context(ProjectCatalog(directory, slug, read_only=True))
-                    catalog.con.create_function("utc_instant", 1, _sql_instant, deterministic=True)
+                    catalog = stack.enter_context(
+                        ProjectCatalog(directory, slug, read_only=True)
+                    )
+                    catalog.con.create_function(
+                        "utc_instant", 1, _sql_instant, deterministic=True
+                    )
                 catalogs[slug] = catalog
             return catalogs[slug]
 
         yield lookup
 
 
-def _order_temporally[T: (SearchHit, SummaryHit)](hits: list[T], order: str, limit: int) -> list[T]:
+def _order_temporally[T: (SearchHit, SummaryHit)](
+    hits: list[T], order: str, limit: int
+) -> list[T]:
     """Order-then-limit by hit timestamp; undated hits sink last (stable)."""
     dated: list[tuple[datetime, T]] = []
     undated: list[T] = []
@@ -106,7 +116,9 @@ def _temporal_pool_limit(limit: int, candidate_multiplier: int) -> int:
     return max(limit * max(1, candidate_multiplier), _TEMPORAL_POOL_MIN)
 
 
-def _view_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str], list[SqlValue]]:
+def _view_filter_clauses(
+    filters: SearchFilters, alias: str
+) -> tuple[list[str], list[SqlValue]]:
     clauses: list[str] = []
     params: list[SqlValue] = []
     for column, values in (
@@ -125,7 +137,8 @@ def _view_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str],
             f"""EXISTS (
                 SELECT 1 FROM turns t
                 WHERE t.session_uid = {alias}.session_uid
-                  AND t.turn_index BETWEEN {alias}.turn_start AND {alias}.turn_end
+                  AND t.turn_index BETWEEN {alias}.turn_start"""
+            f""" AND {alias}.turn_end
                   AND t.role IN ({ph})
             )"""
         )
@@ -133,7 +146,8 @@ def _view_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str],
     if filters.tools:
         ph = ",".join("?" for _ in filters.tools)
         clauses.append(
-            f"EXISTS (SELECT 1 FROM json_each({alias}.tool_names_json) WHERE value IN ({ph}))"
+            f"EXISTS (SELECT 1 FROM json_each({alias}.tool_names_json)"
+            f" WHERE value IN ({ph}))"
         )
         params.extend(filters.tools)
     if filters.has_tools is True:
@@ -143,15 +157,19 @@ def _view_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str],
     if filters.exclude_sessions:
         ph = ",".join("?" for _ in filters.exclude_sessions)
         clauses.append(
-            f"""({alias}.session_uid IS NULL OR {alias}.session_uid NOT IN ({ph}))
-            AND ({alias}.session_id IS NULL OR {alias}.session_id NOT IN ({ph}))"""
+            f"""({alias}.session_uid IS NULL OR {alias}.session_uid"""
+            f""" NOT IN ({ph}))
+            AND ({alias}.session_id IS NULL OR {alias}.session_id"""
+            f""" NOT IN ({ph}))"""
         )
         params.extend(filters.exclude_sessions)
         params.extend(filters.exclude_sessions)
     return clauses, params
 
 
-def _time_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str], list[str | None]]:
+def _time_filter_clauses(
+    filters: SearchFilters, alias: str
+) -> tuple[list[str], list[str | None]]:
     clauses = []
     params = []
     start = f"utc_instant({alias}.timestamp_start)"
@@ -177,7 +195,9 @@ def _search_order_sql(filters: SearchFilters, alias: str) -> str:
     return "rank_score ASC"
 
 
-def _record_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str], list[SqlValue]]:
+def _record_filter_clauses(
+    filters: SearchFilters, alias: str
+) -> tuple[list[str], list[SqlValue]]:
     clauses: list[str] = []
     params: list[SqlValue] = []
     if filters.harnesses:
@@ -196,7 +216,9 @@ def _record_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str
     return clauses, params
 
 
-def _chunk_filter_clauses(filters: SearchFilters, alias: str) -> tuple[list[str], list[SqlValue]]:
+def _chunk_filter_clauses(
+    filters: SearchFilters, alias: str
+) -> tuple[list[str], list[SqlValue]]:
     clauses, params = _record_filter_clauses(filters, alias)
     view_clauses, view_params = _view_filter_clauses(filters, alias)
     clauses.extend(view_clauses)
@@ -235,8 +257,13 @@ def _mmr_select[T: (SearchHit, SummaryHit)](
         return hits[:limit]
     floor = min(0.0, min(hit.score for hit in hits))
     span = max(hit.score for hit in hits) - floor
-    relevance = [(hit.score - floor) / span if span > 0 else 0.0 for hit in hits]
-    token_sets = [frozenset(_WORD_TOKEN_RE.findall(_normalize_text(hit.text))) for hit in hits]
+    relevance = [
+        (hit.score - floor) / span if span > 0 else 0.0 for hit in hits
+    ]
+    token_sets = [
+        frozenset(_WORD_TOKEN_RE.findall(_normalize_text(hit.text)))
+        for hit in hits
+    ]
     order = sorted(range(len(hits)), key=lambda i: relevance[i], reverse=True)
     selected = [order[0]]
     remaining = order[1:]
@@ -244,7 +271,9 @@ def _mmr_select[T: (SearchHit, SummaryHit)](
         best: int | None = None
         best_value = float("-inf")
         for i in remaining:
-            novelty = max(_word_jaccard(token_sets[i], token_sets[j]) for j in selected)
+            novelty = max(
+                _word_jaccard(token_sets[i], token_sets[j]) for j in selected
+            )
             value = mmr_lambda * relevance[i] - (1.0 - mmr_lambda) * novelty
             if best is None or value > best_value:
                 best = i
@@ -255,17 +284,21 @@ def _mmr_select[T: (SearchHit, SummaryHit)](
 
 
 class Retriever(Protocol):
+    """Pluggable per-project search over session history."""
+
     def search(
         self,
         project_slug: str,
         query: str,
         filters: SearchFilters,
         limit: int = 8,
-    ) -> list[SearchHit]: ...
+    ) -> list[SearchHit]:
+        """Search a project and return ranked chunk hits."""
+        ...
 
 
 def build_fts_query(raw_query: str) -> str:
-    """Escape a free-form natural language query into a safe FTS5 MATCH expression."""
+    """Escape free-form text into a safe FTS5 MATCH expression."""
     tokens = _FTS_TOKEN_RE.findall(raw_query)
     if not tokens:
         return ""
@@ -279,6 +312,7 @@ class Fts5Retriever:
     """Built-in per-project SQLite FTS5 BM25 retriever."""
 
     def __init__(self, cfg: AppConfig) -> None:
+        """Store the application config."""
         self.cfg = cfg
 
     def _search_single_catalog(
@@ -297,10 +331,11 @@ class Fts5Retriever:
         params.append(limit)
 
         rows = catalog.con.execute(
-            f"""
+            """
             SELECT
                 c.*,
-                bm25(chunks_fts, 0.0, 1.0, 0.0, 4.0, 3.0, 2.0, 2.0, 1.0, 2.0) AS rank_score,
+                bm25(chunks_fts, 0.0, 1.0, 0.0, 4.0, 3.0, 2.0,"""
+            f""" 2.0, 1.0, 2.0) AS rank_score,
                 snippet(chunks_fts, 7, '[', ']', ' … ', 28) AS match_snippet
             FROM chunks_fts
             JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
@@ -314,7 +349,11 @@ class Fts5Retriever:
         hits: list[SearchHit] = []
         for r in rows:
             raw_rank = float(r["rank_score"])
-            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            score = (
+                -raw_rank / (1.0 - raw_rank)
+                if raw_rank < 0
+                else 1.0 / (1.0 + raw_rank)
+            )
             hits.append(
                 SearchHit(
                     chunk_id=str(r["chunk_id"]),
@@ -335,7 +374,8 @@ class Fts5Retriever:
                     timestamp_start=r["timestamp_start"],
                     timestamp_end=r["timestamp_end"],
                     snippet=str(
-                        r["match_snippet"] or extract_body_snippet(str(r["text"]), query=raw_query)
+                        r["match_snippet"]
+                        or extract_body_snippet(str(r["text"]), query=raw_query)
                     ),
                     text=str(r["text"]),
                     tool_names=json.loads(r["tool_names_json"] or "[]"),
@@ -352,6 +392,7 @@ class Fts5Retriever:
         *,
         catalog_for: CatalogLookup | None = None,
     ) -> list[SearchHit]:
+        """Search project chunks with FTS5 BM25."""
         fetch = (
             _temporal_pool_limit(limit, self.cfg.retriever.candidate_multiplier)
             if filters.is_temporal_order()
@@ -359,7 +400,13 @@ class Fts5Retriever:
         )
         with _read_catalogs(self.cfg, catalog_for) as lookup:
             hits, _ = self._rank_catalogs(
-                self._search_single_catalog, lookup, project_slug, query, filters, limit, fetch
+                self._search_single_catalog,
+                lookup,
+                project_slug,
+                query,
+                filters,
+                limit,
+                fetch,
             )
         return hits
 
@@ -402,7 +449,11 @@ class Fts5Retriever:
                 continue
             seen.add(chunk_id)
             raw_rank = float(r["rank_score"])
-            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            score = (
+                -raw_rank / (1.0 - raw_rank)
+                if raw_rank < 0
+                else 1.0 / (1.0 + raw_rank)
+            )
             passage_snippet = str(r["match_snippet"] or "")
             hits.append(
                 SearchHit(
@@ -445,11 +496,19 @@ class Fts5Retriever:
         *,
         catalog_for: CatalogLookup | None = None,
     ) -> list[SearchHit]:
-        """Rank focused passages, return deduplicated parent chunks (small-to-big)."""
-        fetch = _temporal_pool_limit(limit, self.cfg.retriever.candidate_multiplier)
+        """Rank passages and return deduplicated parent chunks."""
+        fetch = _temporal_pool_limit(
+            limit, self.cfg.retriever.candidate_multiplier
+        )
         with _read_catalogs(self.cfg, catalog_for) as lookup:
             hits, _ = self._rank_catalogs(
-                self._search_passages_catalog, lookup, project_slug, query, filters, limit, fetch
+                self._search_passages_catalog,
+                lookup,
+                project_slug,
+                query,
+                filters,
+                limit,
+                fetch,
             )
         return hits
 
@@ -467,11 +526,14 @@ class Fts5Retriever:
 
         if filters.has_view_filters():
             owner_clauses, owner_params = _view_filter_clauses(filters, "c2")
-            owner_sql = " AND ".join(owner_clauses) if owner_clauses else "1 = 1"
+            owner_sql = (
+                " AND ".join(owner_clauses) if owner_clauses else "1 = 1"
+            )
             clauses.append(
                 f"""EXISTS (
                     SELECT 1 FROM chunks c2
-                    WHERE (c2.session_uid = s.session_uid OR c2.artifact_uid = s.artifact_uid)
+                    WHERE (c2.session_uid = s.session_uid OR c2.artifact_uid"""
+                f""" = s.artifact_uid)
                       AND ({owner_sql})
                 )"""
             )
@@ -498,7 +560,11 @@ class Fts5Retriever:
         hits: list[SummaryHit] = []
         for r in rows:
             raw_rank = float(r["rank_score"])
-            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            score = (
+                -raw_rank / (1.0 - raw_rank)
+                if raw_rank < 0
+                else 1.0 / (1.0 + raw_rank)
+            )
             hits.append(
                 SummaryHit(
                     summary_id=str(r["summary_id"]),
@@ -514,7 +580,8 @@ class Fts5Retriever:
                     timestamp_start=r["timestamp_start"],
                     timestamp_end=r["timestamp_end"],
                     snippet=str(
-                        r["match_snippet"] or extract_body_snippet(str(r["text"]), query=raw_query)
+                        r["match_snippet"]
+                        or extract_body_snippet(str(r["text"]), query=raw_query)
                     ),
                     text=str(r["text"]),
                 )
@@ -534,8 +601,9 @@ class Fts5Retriever:
         extra_clauses, extra_params = _chunk_filter_clauses(filters, "c")
         predicates = ["chunks_fts MATCH ?", owner_predicate, *extra_clauses]
         rows = catalog.con.execute(
-            f"""
-            SELECT c.chunk_id, c.text, snippet(chunks_fts, 7, '[', ']', ' … ', 24) AS match_snippet
+            """
+            SELECT c.chunk_id, c.text, snippet(chunks_fts, 7, '[', ']',"""
+            f""" ' … ', 24) AS match_snippet
             FROM chunks_fts
             JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
             WHERE {" AND ".join(predicates)}
@@ -548,7 +616,8 @@ class Fts5Retriever:
             {
                 "chunk_id": str(r["chunk_id"]),
                 "snippet": str(
-                    r["match_snippet"] or extract_body_snippet(r["text"], query=raw_query)
+                    r["match_snippet"]
+                    or extract_body_snippet(r["text"], query=raw_query)
                 ),
             }
             for r in rows
@@ -567,9 +636,11 @@ class Fts5Retriever:
         member_clauses, member_params = _chunk_filter_clauses(filters, "c")
         if member_clauses:
             clauses.append(
-                f"""EXISTS (
-                    SELECT 1 FROM topic_members m JOIN chunks c ON c.session_uid = m.session_uid
-                    WHERE m.topic_id = t.topic_id AND ({" AND ".join(member_clauses)})
+                """EXISTS (
+                    SELECT 1 FROM topic_members m JOIN chunks c"""
+                """ ON c.session_uid = m.session_uid
+                    WHERE m.topic_id = t.topic_id"""
+                f""" AND ({" AND ".join(member_clauses)})
                 )"""
             )
             params.extend(member_params)
@@ -595,7 +666,11 @@ class Fts5Retriever:
         hits: list[SummaryHit] = []
         for r in rows:
             raw_rank = float(r["rank_score"])
-            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            score = (
+                -raw_rank / (1.0 - raw_rank)
+                if raw_rank < 0
+                else 1.0 / (1.0 + raw_rank)
+            )
             hits.append(
                 SummaryHit(
                     summary_id=str(r["topic_id"]),
@@ -611,7 +686,8 @@ class Fts5Retriever:
                     timestamp_start=r["timestamp_start"],
                     timestamp_end=r["timestamp_end"],
                     snippet=str(
-                        r["match_snippet"] or extract_body_snippet(str(r["text"]), query=raw_query)
+                        r["match_snippet"]
+                        or extract_body_snippet(str(r["text"]), query=raw_query)
                     ),
                     text=str(r["text"]),
                     topic_branch=str(r["branch"]),
@@ -645,15 +721,28 @@ class Fts5Retriever:
         if filters.include_global and project_slug != GLOBAL_SLUG:
             global_catalog = catalog_for(GLOBAL_SLUG)
             if global_catalog:
-                global_expr = effective_expr if use_effective_expr_globally else expr
-                global_limit = fetch if filters.is_temporal_order() else max(2, fetch // 2)
+                global_expr = (
+                    effective_expr if use_effective_expr_globally else expr
+                )
+                global_limit = (
+                    fetch if filters.is_temporal_order() else max(2, fetch // 2)
+                )
                 local_passages = {
-                    hit.chunk_id for hit in hits if isinstance(hit, SearchHit) and hit.passage_id
+                    hit.chunk_id
+                    for hit in hits
+                    if isinstance(hit, SearchHit) and hit.passage_id
                 }
                 hits.extend(
                     hit
-                    for hit in rank(global_catalog, global_expr, filters, global_limit, query)
-                    if not isinstance(hit, SearchHit) or hit.chunk_id not in local_passages
+                    for hit in rank(
+                        global_catalog,
+                        global_expr,
+                        filters,
+                        global_limit,
+                        query,
+                    )
+                    if not isinstance(hit, SearchHit)
+                    or hit.chunk_id not in local_passages
                 )
                 hits.sort(key=lambda hit: hit.score, reverse=True)
         if filters.is_temporal_order():
@@ -669,9 +758,14 @@ class Fts5Retriever:
         *,
         catalog_for: CatalogLookup | None = None,
     ) -> list[SummaryHit]:
-        """Search cross-session workstream topics with member evidence expansion."""
+        """Search workstream topics with member evidence expansion."""
         return self._search_summaries(
-            self._search_topics_catalog, project_slug, query, filters, limit, catalog_for
+            self._search_topics_catalog,
+            project_slug,
+            query,
+            filters,
+            limit,
+            catalog_for,
         )
 
     def search_sessions(
@@ -683,14 +777,21 @@ class Fts5Retriever:
         *,
         catalog_for: CatalogLookup | None = None,
     ) -> list[SummaryHit]:
-        """Search the summary level and expand each hit to its evidence chunks."""
+        """Search summaries and expand each hit to evidence chunks."""
         return self._search_summaries(
-            self._search_summaries_catalog, project_slug, query, filters, limit, catalog_for
+            self._search_summaries_catalog,
+            project_slug,
+            query,
+            filters,
+            limit,
+            catalog_for,
         )
 
     def _search_summaries(
         self,
-        rank: Callable[[ProjectCatalog, str, SearchFilters, int, str], list[SummaryHit]],
+        rank: Callable[
+            [ProjectCatalog, str, SearchFilters, int, str], list[SummaryHit]
+        ],
         project_slug: str,
         query: str,
         filters: SearchFilters,
@@ -715,7 +816,10 @@ class Fts5Retriever:
             )
             for hit in hits:
                 if hit.level == "topic":
-                    predicate = "c.session_uid IN (SELECT session_uid FROM topic_members WHERE topic_id = ?)"
+                    predicate = (
+                        "c.session_uid IN (SELECT session_uid"
+                        " FROM topic_members WHERE topic_id = ?)"
+                    )
                     owner_id = hit.summary_id
                 elif hit.session_uid:
                     predicate, owner_id = "c.session_uid = ?", hit.session_uid
@@ -732,7 +836,7 @@ class Fts5Retriever:
 
 
 class HybridRetriever:
-    """Combines FTS5 with built-in Qdrant vector search and optional external retriever via RRF."""
+    """Fuse FTS5, Qdrant vectors, and external results via RRF."""
 
     def __init__(
         self,
@@ -742,6 +846,7 @@ class HybridRetriever:
         vector_store: QdrantVectorStore | None = None,
         reranker: Reranker | None = None,
     ) -> None:
+        """Store config and optional injected backends."""
         self.cfg = cfg
         self.fts = Fts5Retriever(cfg)
         self._injected_embedder = embedder
@@ -755,7 +860,10 @@ class HybridRetriever:
         filters: SearchFilters,
         limit: int,
     ) -> list[tuple[str, str, float]]:
-        has_injected = self._injected_embedder is not None and self._injected_store is not None
+        has_injected = (
+            self._injected_embedder is not None
+            and self._injected_store is not None
+        )
         if not self.cfg.embeddings.enabled and not has_injected:
             return []
 
@@ -781,7 +889,9 @@ class HybridRetriever:
                 score_threshold=self.cfg.retriever.vector_score_threshold,
             )
         except (EmbeddingError, VectorStoreError, Exception) as exc:
-            logger.warning("Qdrant semantic retrieval failed; falling back: %s", exc)
+            logger.warning(
+                "Qdrant semantic retrieval failed; falling back: %s", exc
+            )
             return []
         finally:
             if owns_emb and emb is not None:
@@ -830,7 +940,9 @@ class HybridRetriever:
             )
             if proc.returncode != 0:
                 logger.warning(
-                    "External retriever exited %d: %s", proc.returncode, proc.stderr[:200]
+                    "External retriever exited %d: %s",
+                    proc.returncode,
+                    proc.stderr[:200],
                 )
                 return []
             raw = json.loads(proc.stdout)
@@ -839,7 +951,9 @@ class HybridRetriever:
             out: list[tuple[str, float]] = []
             for item in raw:
                 if isinstance(item, dict) and item.get("chunk_id"):
-                    out.append((str(item["chunk_id"]), float(item.get("score", 0.0))))
+                    out.append(
+                        (str(item["chunk_id"]), float(item.get("score", 0.0)))
+                    )
             return out
         except Exception as exc:
             logger.warning("External retriever failed: %s", exc)
@@ -871,7 +985,9 @@ class HybridRetriever:
             predicates = [f"chunk_id IN ({ph})"]
             args: list[Any] = list(chunk_ids)
             if filters is not None:
-                extra_clauses, extra_params = _chunk_filter_clauses(filters, "chunks")
+                extra_clauses, extra_params = _chunk_filter_clauses(
+                    filters, "chunks"
+                )
                 predicates.extend(extra_clauses)
                 args.extend(extra_params)
             rows = catalog.con.execute(
@@ -904,7 +1020,11 @@ class HybridRetriever:
         return out
 
     def _fallback_owner_chunks(
-        self, catalog: ProjectCatalog, owner_col: str, owner_uid: str, filters: SearchFilters
+        self,
+        catalog: ProjectCatalog,
+        owner_col: str,
+        owner_uid: str,
+        filters: SearchFilters,
     ) -> list[str]:
         predicates = [f"c.{owner_col} = ?"]
         args: list[Any] = [owner_uid]
@@ -915,7 +1035,8 @@ class HybridRetriever:
             f"""
             SELECT c.chunk_id AS chunk_id FROM chunks c
             WHERE {" AND ".join(predicates)}
-            ORDER BY COALESCE(utc_instant(c.timestamp_end), utc_instant(c.timestamp_start)) DESC,
+            ORDER BY COALESCE(utc_instant(c.timestamp_end),"""
+            """ utc_instant(c.timestamp_start)) DESC,
                 c.chunk_id ASC
             LIMIT ?
             """,
@@ -930,7 +1051,7 @@ class HybridRetriever:
         filters: SearchFilters,
         catalog_for: CatalogLookup,
     ) -> list[tuple[str, str]]:
-        """Chunks sharing extracted entities with seeds, ranked by shared count."""
+        """Rank chunks by entities shared with seeds."""
         capped = seeds[: max(self.cfg.retriever.graph_max_seeds, 1)]
         by_slug: dict[str, list[str]] = {}
         for hit in capped:
@@ -1057,7 +1178,9 @@ class HybridRetriever:
                 )
             ]
             if len(child_ids) < _EXPANSION_CHILDREN:
-                for fallback_id in self._fallback_owner_chunks(catalog, owner_col, nid, filters):
+                for fallback_id in self._fallback_owner_chunks(
+                    catalog, owner_col, nid, filters
+                ):
                     if fallback_id not in child_ids:
                         child_ids.append(fallback_id)
                     if len(child_ids) >= _EXPANSION_CHILDREN:
@@ -1069,19 +1192,27 @@ class HybridRetriever:
                     continue
                 child_order.append(cid)
                 pairs.append((slug, cid))
-        for slug, cid in self._entity_linked_chunks(seeds, child_order, filters, catalog_for):
+        for slug, cid in self._entity_linked_chunks(
+            seeds, child_order, filters, catalog_for
+        ):
             child_order.append(cid)
             pairs.append((slug, cid))
         if not pairs:
             return seeds
         loaded = self._load_chunks_by_pairs(
-            pairs, catalog_for=catalog_for, default_source="graph", query=query, filters=filters
+            pairs,
+            catalog_for=catalog_for,
+            default_source="graph",
+            query=query,
+            filters=filters,
         )
         k = rcfg.rrf_k
         scores: dict[str, float] = {}
         hit_map: dict[str, SearchHit] = {}
         for rank, hit in enumerate(seeds, start=1):
-            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (k + rank)
+            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (
+                k + rank
+            )
             hit_map[hit.chunk_id] = hit
         leg_rank = 0
         for cid in child_order:
@@ -1089,7 +1220,9 @@ class HybridRetriever:
             if hit is None:
                 continue
             leg_rank += 1
-            scores[cid] = scores.get(cid, 0.0) + rcfg.graph_weight / (k + leg_rank)
+            scores[cid] = scores.get(cid, 0.0) + rcfg.graph_weight / (
+                k + leg_rank
+            )
             if cid not in hit_map:
                 hit.source = "graph"
                 hit_map[cid] = hit
@@ -1101,7 +1234,9 @@ class HybridRetriever:
             out.append(hit)
         return out[:fetch_limit]
 
-    def _maybe_rerank(self, query: str, hits: list[SearchHit], limit: int) -> list[SearchHit]:
+    def _maybe_rerank(
+        self, query: str, hits: list[SearchHit], limit: int
+    ) -> list[SearchHit]:
         """Reorder the shortlist with the configured cross-encoder, if any.
 
         Reranking refines an existing ranking; any failure degrades to the
@@ -1118,14 +1253,18 @@ class HybridRetriever:
             pool = hits[:pool_size]
             documents = [
                 prepare_text_for_embedding(
-                    h.passage_text or h.text, "", self.cfg.rerank.max_input_tokens
+                    h.passage_text or h.text,
+                    "",
+                    self.cfg.rerank.max_input_tokens,
                 )[0]
                 for h in pool
             ]
             try:
                 scored = reranker.rerank(query, documents)
             except Exception as exc:
-                logger.warning("Reranking failed; keeping fusion order: %s", exc)
+                logger.warning(
+                    "Reranking failed; keeping fusion order: %s", exc
+                )
                 return hits[:limit]
             by_index = {
                 h.index: h.score
@@ -1160,16 +1299,26 @@ class HybridRetriever:
         *,
         catalog_for: CatalogLookup | None = None,
     ) -> list[SearchHit] | list[SummaryHit]:
+        """Search history with fusion, expansion, and shaping."""
         if filters.order not in VALID_TEMPORAL_ORDERS:
             raise ValueError(
-                f"Invalid temporal order {filters.order!r}; expected one of {VALID_TEMPORAL_ORDERS}"
+                f"Invalid temporal order {filters.order!r};"
+                f" expected one of {VALID_TEMPORAL_ORDERS}"
             )
         if level not in VALID_SEARCH_LEVELS:
             raise ValueError(
-                f"Invalid search level {level!r}; expected one of {VALID_SEARCH_LEVELS}"
+                f"Invalid search level {level!r};"
+                f" expected one of {VALID_SEARCH_LEVELS}"
             )
-        expand = self.cfg.retriever.graph_expansion if expand_graph is None else expand_graph
-        shaping = self.cfg.retriever.deduplicate or self.cfg.retriever.mmr_lambda < 1.0
+        expand = (
+            self.cfg.retriever.graph_expansion
+            if expand_graph is None
+            else expand_graph
+        )
+        shaping = (
+            self.cfg.retriever.deduplicate
+            or self.cfg.retriever.mmr_lambda < 1.0
+        )
         mult = self.cfg.retriever.candidate_multiplier
         fetch_limit = _temporal_pool_limit(limit, mult) if shaping else limit
         if (
@@ -1180,22 +1329,41 @@ class HybridRetriever:
             fetch_limit = max(fetch_limit, self.cfg.rerank.max_candidates)
         with _read_catalogs(self.cfg, catalog_for) as lookup:
             if level in ("session", "topic"):
-                search = self.fts.search_sessions if level == "session" else self.fts.search_topics
+                search = (
+                    self.fts.search_sessions
+                    if level == "session"
+                    else self.fts.search_topics
+                )
                 summaries = search(
-                    project_slug, query, filters, limit=fetch_limit, catalog_for=lookup
+                    project_slug,
+                    query,
+                    filters,
+                    limit=fetch_limit,
+                    catalog_for=lookup,
                 )
                 return self._shape_results(summaries, filters, limit)
             if level == "passage":
                 hits = self.fts.search_passages(
-                    project_slug, query, filters, limit=fetch_limit, catalog_for=lookup
+                    project_slug,
+                    query,
+                    filters,
+                    limit=fetch_limit,
+                    catalog_for=lookup,
                 )
             else:
                 hits = self._search_inner(
-                    project_slug, query, filters, limit=fetch_limit, mode=mode, catalog_for=lookup
+                    project_slug,
+                    query,
+                    filters,
+                    limit=fetch_limit,
+                    mode=mode,
+                    catalog_for=lookup,
                 )
             if not filters.is_temporal_order():
                 if expand:
-                    hits = self._expand_with_graph(hits, query, filters, fetch_limit, lookup)
+                    hits = self._expand_with_graph(
+                        hits, query, filters, fetch_limit, lookup
+                    )
                 hits = self._maybe_rerank(query, hits, fetch_limit)
         return self._shape_results(hits, filters, limit)
 
@@ -1205,7 +1373,9 @@ class HybridRetriever:
         filters: SearchFilters,
         limit: int,
     ) -> list[T]:
-        shaped = _deduplicate_hits(hits) if self.cfg.retriever.deduplicate else hits
+        shaped = (
+            _deduplicate_hits(hits) if self.cfg.retriever.deduplicate else hits
+        )
         if filters.is_temporal_order() or self.cfg.retriever.mmr_lambda >= 1.0:
             return shaped[:limit]
         mmr_lambda = self.cfg.retriever.mmr_lambda
@@ -1240,28 +1410,46 @@ class HybridRetriever:
         effective_mode = mode or self.cfg.retriever.mode
         if effective_mode not in VALID_RETRIEVER_MODES:
             raise ValueError(
-                f"Invalid retriever mode {effective_mode!r}; expected one of {VALID_RETRIEVER_MODES}"
+                f"Invalid retriever mode {effective_mode!r};"
+                f" expected one of {VALID_RETRIEVER_MODES}"
             )
 
         if effective_mode == "fts5":
             return self.fts.search(
-                project_slug, query, filters, limit=limit, catalog_for=catalog_for
+                project_slug,
+                query,
+                filters,
+                limit=limit,
+                catalog_for=catalog_for,
             )
 
         if filters.needs_filter_pool():
-            cand_limit = _temporal_pool_limit(limit, self.cfg.retriever.candidate_multiplier)
+            cand_limit = _temporal_pool_limit(
+                limit, self.cfg.retriever.candidate_multiplier
+            )
         else:
-            cand_limit = max(limit * max(1, self.cfg.retriever.candidate_multiplier), 16)
-        qdrant_triples = self._query_qdrant(project_slug, query, filters, limit=cand_limit)
-        ext_pairs = self._query_external(project_slug, query, filters, limit=cand_limit)
+            cand_limit = max(
+                limit * max(1, self.cfg.retriever.candidate_multiplier), 16
+            )
+        qdrant_triples = self._query_qdrant(
+            project_slug, query, filters, limit=cand_limit
+        )
+        ext_pairs = self._query_external(
+            project_slug, query, filters, limit=cand_limit
+        )
 
         if effective_mode == "vector":
             if not qdrant_triples and not ext_pairs:
                 logger.warning(
-                    "Vector search returned no results or was unavailable; falling back to FTS5."
+                    "Vector search returned no results or was unavailable;"
+                    " falling back to FTS5."
                 )
                 return self.fts.search(
-                    project_slug, query, filters, limit=limit, catalog_for=catalog_for
+                    project_slug,
+                    query,
+                    filters,
+                    limit=limit,
+                    catalog_for=catalog_for,
                 )
 
             if qdrant_triples and not ext_pairs:
@@ -1307,7 +1495,11 @@ class HybridRetriever:
             fts_hits: list[SearchHit] = []
         else:
             fts_hits = self.fts.search(
-                project_slug, query, filters, limit=cand_limit, catalog_for=catalog_for
+                project_slug,
+                query,
+                filters,
+                limit=cand_limit,
+                catalog_for=catalog_for,
             )
             if not qdrant_triples and not ext_pairs:
                 return fts_hits[:limit]
@@ -1320,7 +1512,9 @@ class HybridRetriever:
         sources_by_cid: dict[str, set[str]] = {}
 
         for rank, h in enumerate(fts_hits, start=1):
-            rrf_scores[h.chunk_id] = rrf_scores.get(h.chunk_id, 0.0) + w_fts / (k + rank)
+            rrf_scores[h.chunk_id] = rrf_scores.get(h.chunk_id, 0.0) + w_fts / (
+                k + rank
+            )
             hit_map[h.chunk_id] = h
             sources_by_cid.setdefault(h.chunk_id, set()).add("fts5")
 
@@ -1341,7 +1535,9 @@ class HybridRetriever:
             )
             hit_map.update(loaded)
 
-        for rank, (cid, _slug, _vec_score) in enumerate(qdrant_triples, start=1):
+        for rank, (cid, _slug, _vec_score) in enumerate(
+            qdrant_triples, start=1
+        ):
             if cid not in hit_map:
                 continue
             rrf_scores[cid] = rrf_scores.get(cid, 0.0) + w_vec / (k + rank)
@@ -1360,7 +1556,9 @@ class HybridRetriever:
             hit.score = fused_score
             srcs = sources_by_cid.get(cid, set())
             hit.source = (
-                "hybrid_rrf" if len(srcs) > 1 else (next(iter(srcs)) if srcs else hit.source)
+                "hybrid_rrf"
+                if len(srcs) > 1
+                else (next(iter(srcs)) if srcs else hit.source)
             )
             results.append(hit)
         if filters.is_temporal_order():
@@ -1369,17 +1567,24 @@ class HybridRetriever:
 
 
 class ProjectReader:
-    """High-level read/query facade over per-project stores for CLI and MCP tools."""
+    """Read/query facade over per-project stores.
+
+    Backs CLI and MCP tools.
+    """
 
     def __init__(self, cfg: AppConfig) -> None:
+        """Store config and build the hybrid retriever."""
         self.cfg = cfg
         self.retriever = HybridRetriever(cfg)
 
     def resolve_project(self, target: str) -> dict[str, Any]:
+        """Resolve a target to project metadata and stats."""
         with _read_catalogs(self.cfg) as lookup:
             return self._resolve_project(target, lookup)
 
-    def _resolve_project(self, target: str, catalog_for: CatalogLookup) -> dict[str, Any]:
+    def _resolve_project(
+        self, target: str, catalog_for: CatalogLookup
+    ) -> dict[str, Any]:
         registry_context = (
             RegistryStore(self.cfg.store_dir, read_only=True)
             if (self.cfg.store_dir / "registry.sqlite").is_file()
@@ -1387,14 +1592,19 @@ class ProjectReader:
         )
         with registry_context as registry:
             mappings = registry.existing_slugs_by_root() if registry else {}
-            pinfo = ProjectResolver(self.cfg.projects, mappings).resolve_slug_or_path(target)
-            reg_entry = registry.get_project(pinfo.project_slug) if registry else None
+            pinfo = ProjectResolver(
+                self.cfg.projects, mappings
+            ).resolve_slug_or_path(target)
+            reg_entry = (
+                registry.get_project(pinfo.project_slug) if registry else None
+            )
 
         proj_dir = self.cfg.project_dir(pinfo.project_slug)
         catalog = catalog_for(pinfo.project_slug)
         return {
             "project_slug": pinfo.project_slug,
-            "project_root": pinfo.project_root or (reg_entry["project_root"] if reg_entry else ""),
+            "project_root": pinfo.project_root
+            or (reg_entry["project_root"] if reg_entry else ""),
             "project_name": pinfo.project_name,
             "raw_workspace_path": pinfo.raw_workspace_path,
             "worktree": pinfo.worktree,
@@ -1429,6 +1639,7 @@ class ProjectReader:
         exclude_sessions: list[str] | None = None,
         expand_graph: bool | None = None,
     ) -> tuple[dict[str, Any], list[SearchHit] | list[SummaryHit]]:
+        """Search project history and return hits with metadata."""
         filters = SearchFilters(
             harnesses=harnesses,
             record_kinds=record_kinds,
@@ -1470,6 +1681,7 @@ class ProjectReader:
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """List sessions with optional filters and summaries."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
@@ -1490,12 +1702,17 @@ class ProjectReader:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.extend([limit, offset])
 
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             rows = cat.con.execute(
-                f"""
-                SELECT session_uid, harness, profile, session_id, record_kind,
-                       parent_session_id, is_subagent, agent_role, title, git_branch,
-                       worktree, model, started_at, ended_at, turn_count, agf_summaries_json
+                """
+                SELECT session_uid, harness, profile, session_id,"""
+                """ record_kind,
+                       parent_session_id, is_subagent, agent_role,"""
+                """ title, git_branch,
+                       worktree, model, started_at, ended_at, turn_count,"""
+                f""" agf_summaries_json
                 FROM sessions
                 {where}
                 ORDER BY COALESCE(ended_at, started_at) DESC
@@ -1510,7 +1727,9 @@ class ProjectReader:
             sessions.append(
                 {
                     "session_uid": r["session_uid"],
-                    "uri": session_turns_uri(resolved["project_slug"], r["session_uid"]),
+                    "uri": session_turns_uri(
+                        resolved["project_slug"], r["session_uid"]
+                    ),
                     "harness": r["harness"],
                     "profile": r["profile"],
                     "session_id": r["session_id"],
@@ -1540,14 +1759,18 @@ class ProjectReader:
         max_turns: int | None = None,
         max_chars: int | None = None,
     ) -> dict[str, Any] | None:
+        """Fetch session turns within optional bounds."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
             return None
 
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             srow = cat.con.execute(
-                "SELECT * FROM sessions WHERE session_uid = ? OR session_id = ? LIMIT 1",
+                "SELECT * FROM sessions WHERE session_uid = ?"
+                " OR session_id = ? LIMIT 1",
                 (session_uid_or_id, session_uid_or_id),
             ).fetchone()
             if srow is None:
@@ -1568,7 +1791,8 @@ class ProjectReader:
                 params.append(max_turns + 1)
 
             trows = cat.con.execute(
-                f"SELECT * FROM turns WHERE {' AND '.join(clauses)} ORDER BY turn_index ASC{limit_sql}",
+                f"SELECT * FROM turns WHERE {' AND '.join(clauses)}"
+                f" ORDER BY turn_index ASC{limit_sql}",
                 params,
             ).fetchall()
 
@@ -1616,10 +1840,15 @@ class ProjectReader:
 
         if turn_start is not None and turn_end is not None:
             turns_uri = session_turns_uri(
-                resolved["project_slug"], srow["session_uid"], turn_start, turn_end
+                resolved["project_slug"],
+                srow["session_uid"],
+                turn_start,
+                turn_end,
             )
         else:
-            turns_uri = session_turns_uri(resolved["project_slug"], srow["session_uid"])
+            turns_uri = session_turns_uri(
+                resolved["project_slug"], srow["session_uid"]
+            )
         return {
             "project_slug": resolved["project_slug"],
             "uri": turns_uri,
@@ -1647,6 +1876,7 @@ class ProjectReader:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """List artifacts with optional kind filters."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
@@ -1661,11 +1891,15 @@ class ProjectReader:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.extend([limit, offset])
 
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             rows = cat.con.execute(
-                f"""
-                SELECT artifact_uid, harness, profile, record_kind, artifact_name,
-                       session_id, title, summary, updated_at, LENGTH(content) AS content_chars
+                """
+                SELECT artifact_uid, harness, profile, record_kind,"""
+                """ artifact_name,
+                       session_id, title, summary, updated_at,"""
+                f""" LENGTH(content) AS content_chars
                 FROM artifacts
                 {where}
                 ORDER BY updated_at DESC, artifact_name ASC
@@ -1678,7 +1912,9 @@ class ProjectReader:
         artifacts: list[dict[str, Any]] = []
         for r in rows:
             item = dict(r)
-            item["uri"] = artifact_uri(resolved["project_slug"], r["artifact_uid"])
+            item["uri"] = artifact_uri(
+                resolved["project_slug"], r["artifact_uid"]
+            )
             raw_summary = item.get("summary")
             if (
                 isinstance(raw_summary, str)
@@ -1702,14 +1938,18 @@ class ProjectReader:
         artifact_uid: str,
         max_chars: int = 12000,
     ) -> dict[str, Any] | None:
+        """Fetch one artifact with truncated content."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
             return None
 
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             row = cat.con.execute(
-                "SELECT * FROM artifacts WHERE artifact_uid = ? OR artifact_name = ? LIMIT 1",
+                "SELECT * FROM artifacts WHERE artifact_uid = ?"
+                " OR artifact_name = ? LIMIT 1",
                 (artifact_uid, artifact_uid),
             ).fetchone()
             if row is None:
@@ -1737,12 +1977,15 @@ class ProjectReader:
         project_target: str,
         chunk_id: str,
     ) -> dict[str, Any] | None:
+        """Fetch one chunk by its identifier."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
             return None
 
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             row = cat.con.execute(
                 "SELECT * FROM chunks WHERE chunk_id = ? LIMIT 1",
                 (chunk_id,),
@@ -1775,6 +2018,7 @@ class ProjectReader:
         max_chars: int = 24000,
         artifact_chars: int = 12000,
     ) -> dict[str, Any] | None:
+        """Resolve an evidence URI to its payload."""
         ref = parse_evidence_uri(uri)
         if ref.kind == "session_turns" and ref.session_uid:
             return self.get_session_turns(
@@ -1816,6 +2060,7 @@ class ProjectReader:
         session_uid: str | None = None,
         limit: int = 8,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Search extracted claims with optional filters."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
@@ -1833,7 +2078,9 @@ class ProjectReader:
             clauses.append("c.session_uid = ?")
             params.append(session_uid)
         params.append(limit)
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             rows = cat.con.execute(
                 f"""
                 SELECT
@@ -1849,7 +2096,9 @@ class ProjectReader:
                 params,
             ).fetchall()
             claim_ids = [str(r["claim_id"]) for r in rows]
-            relations: dict[str, list[dict[str, Any]]] = {cid: [] for cid in claim_ids}
+            relations: dict[str, list[dict[str, Any]]] = {
+                cid: [] for cid in claim_ids
+            }
             if claim_ids:
                 ph = ",".join("?" for _ in claim_ids)
                 for rel in cat.con.execute(
@@ -1859,7 +2108,9 @@ class ProjectReader:
                     """,
                     [*claim_ids, *claim_ids],
                 ).fetchall():
-                    relations.setdefault(str(rel["source_claim_id"]), []).append(
+                    relations.setdefault(
+                        str(rel["source_claim_id"]), []
+                    ).append(
                         {
                             "direction": "out",
                             "relation": str(rel["relation"]),
@@ -1867,7 +2118,9 @@ class ProjectReader:
                             "confidence": rel["confidence"],
                         }
                     )
-                    relations.setdefault(str(rel["target_claim_id"]), []).append(
+                    relations.setdefault(
+                        str(rel["target_claim_id"]), []
+                    ).append(
                         {
                             "direction": "in",
                             "relation": str(rel["relation"]),
@@ -1878,7 +2131,11 @@ class ProjectReader:
         out: list[dict[str, Any]] = []
         for r in rows:
             raw_rank = float(r["rank_score"])
-            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            score = (
+                -raw_rank / (1.0 - raw_rank)
+                if raw_rank < 0
+                else 1.0 / (1.0 + raw_rank)
+            )
             item = {
                 "claim_id": str(r["claim_id"]),
                 "score": round(score, 6),
@@ -1898,7 +2155,11 @@ class ProjectReader:
                 "extractor_version": r["extractor_version"],
                 "relations": relations.get(str(r["claim_id"]), []),
             }
-            if r["session_uid"] and r["turn_start"] is not None and r["turn_end"] is not None:
+            if (
+                r["session_uid"]
+                and r["turn_start"] is not None
+                and r["turn_end"] is not None
+            ):
                 item["turns_uri"] = session_turns_uri(
                     resolved["project_slug"],
                     str(r["session_uid"]),
@@ -1913,12 +2174,15 @@ class ProjectReader:
         project_target: str,
         branch: str,
     ) -> dict[str, Any] | None:
+        """Fetch one topic with its member sessions."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
             return None
 
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             row = cat.con.execute(
                 "SELECT * FROM topics WHERE branch = ? LIMIT 1",
                 (branch,),
@@ -1927,8 +2191,10 @@ class ProjectReader:
                 return None
             members = cat.con.execute(
                 """
-                SELECT s.session_uid, s.title, s.harness, s.started_at, s.ended_at
-                FROM topic_members m JOIN sessions s ON s.session_uid = m.session_uid
+                SELECT s.session_uid, s.title, s.harness,"""
+                """ s.started_at, s.ended_at
+                FROM topic_members m JOIN sessions s"""
+                """ ON s.session_uid = m.session_uid
                 WHERE m.topic_id = ?
                 ORDER BY s.session_uid ASC
                 """,
@@ -1950,7 +2216,9 @@ class ProjectReader:
             "members": [
                 {
                     "session_uid": str(m["session_uid"]),
-                    "uri": session_turns_uri(resolved["project_slug"], str(m["session_uid"])),
+                    "uri": session_turns_uri(
+                        resolved["project_slug"], str(m["session_uid"])
+                    ),
                     "title": m["title"],
                     "harness": m["harness"],
                     "started_at": m["started_at"],
@@ -1967,6 +2235,7 @@ class ProjectReader:
         entity_types: list[str] | None = None,
         limit: int = 8,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Search extracted entities with optional filters."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
@@ -1981,13 +2250,16 @@ class ProjectReader:
             clauses.append(f"e.entity_type IN ({ph})")
             params.extend(entity_types)
         params.append(limit)
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             rows = cat.con.execute(
-                f"""
+                """
                 SELECT
                     e.*,
                     bm25(entities_fts) AS rank_score,
-                    snippet(entities_fts, 2, '[', ']', ' … ', 24) AS match_snippet
+                    snippet(entities_fts, 2, '[', ']',"""
+                f""" ' … ', 24) AS match_snippet
                 FROM entities_fts
                 JOIN entities e ON e.entity_id = entities_fts.entity_id
                 WHERE {" AND ".join(clauses)}
@@ -1998,7 +2270,9 @@ class ProjectReader:
             ).fetchall()
             entity_ids = [str(r["entity_id"]) for r in rows]
             mentions: dict[str, list[str]] = {eid: [] for eid in entity_ids}
-            relations: dict[str, list[dict[str, Any]]] = {eid: [] for eid in entity_ids}
+            relations: dict[str, list[dict[str, Any]]] = {
+                eid: [] for eid in entity_ids
+            }
             if entity_ids:
                 ph = ",".join("?" for _ in entity_ids)
                 for row in cat.con.execute(
@@ -2010,15 +2284,20 @@ class ProjectReader:
                     entity_ids,
                 ).fetchall():
                     if len(mentions[str(row["entity_id"])]) < 5:
-                        mentions[str(row["entity_id"])].append(str(row["chunk_id"]))
+                        mentions[str(row["entity_id"])].append(
+                            str(row["chunk_id"])
+                        )
                 for rel in cat.con.execute(
                     f"""
                     SELECT * FROM entity_relations
-                    WHERE source_entity_id IN ({ph}) OR target_entity_id IN ({ph})
+                    WHERE source_entity_id IN ({ph})"""
+                    f""" OR target_entity_id IN ({ph})
                     """,
                     [*entity_ids, *entity_ids],
                 ).fetchall():
-                    relations.setdefault(str(rel["source_entity_id"]), []).append(
+                    relations.setdefault(
+                        str(rel["source_entity_id"]), []
+                    ).append(
                         {
                             "direction": "out",
                             "relation": str(rel["relation"]),
@@ -2026,7 +2305,9 @@ class ProjectReader:
                             "strength": rel["strength"],
                         }
                     )
-                    relations.setdefault(str(rel["target_entity_id"]), []).append(
+                    relations.setdefault(
+                        str(rel["target_entity_id"]), []
+                    ).append(
                         {
                             "direction": "in",
                             "relation": str(rel["relation"]),
@@ -2037,7 +2318,11 @@ class ProjectReader:
         out: list[dict[str, Any]] = []
         for r in rows:
             raw_rank = float(r["rank_score"])
-            score = -raw_rank / (1.0 - raw_rank) if raw_rank < 0 else 1.0 / (1.0 + raw_rank)
+            score = (
+                -raw_rank / (1.0 - raw_rank)
+                if raw_rank < 0
+                else 1.0 / (1.0 + raw_rank)
+            )
             eid = str(r["entity_id"])
             out.append(
                 {
@@ -2047,10 +2332,13 @@ class ProjectReader:
                     "entity_type": str(r["entity_type"]),
                     "name": str(r["name"]),
                     "description": str(r["description"]),
-                    "snippet": str(r["match_snippet"] or r["description"] or r["name"]),
+                    "snippet": str(
+                        r["match_snippet"] or r["description"] or r["name"]
+                    ),
                     "mention_count": int(r["mention_count"]),
                     "mention_uris": [
-                        chunk_uri(resolved["project_slug"], cid) for cid in mentions.get(eid, [])
+                        chunk_uri(resolved["project_slug"], cid)
+                        for cid in mentions.get(eid, [])
                     ],
                     "relations": relations.get(eid, []),
                     "extractor_version": r["extractor_version"],
@@ -2063,11 +2351,14 @@ class ProjectReader:
         project_target: str,
         entity_id: str,
     ) -> dict[str, Any] | None:
+        """Fetch one entity with mentions and relations."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         if not (proj_dir / "catalog.sqlite").is_file():
             return None
-        with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+        with ProjectCatalog(
+            proj_dir, resolved["project_slug"], read_only=True
+        ) as cat:
             row = cat.con.execute(
                 "SELECT * FROM entities WHERE entity_id = ? LIMIT 1",
                 (entity_id,),
@@ -2119,13 +2410,15 @@ class ProjectReader:
             "description": str(row["description"]),
             "mention_count": int(row["mention_count"]),
             "mention_uris": [
-                chunk_uri(resolved["project_slug"], str(m["chunk_id"])) for m in mention_rows
+                chunk_uri(resolved["project_slug"], str(m["chunk_id"]))
+                for m in mention_rows
             ],
             "relations": relations,
             "extractor_version": row["extractor_version"],
         }
 
     def get_export_status(self, project_target: str) -> dict[str, Any]:
+        """Report export, manifest, and embedding status."""
         resolved = self.resolve_project(project_target)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         export_dir = proj_dir / "exports"
@@ -2138,7 +2431,9 @@ class ProjectReader:
                 manifest = None
         embedding_status = None
         if resolved["store_exists"]:
-            with ProjectCatalog(proj_dir, resolved["project_slug"], read_only=True) as cat:
+            with ProjectCatalog(
+                proj_dir, resolved["project_slug"], read_only=True
+            ) as cat:
                 embedding_status = read_project_embedding_status(cat, self.cfg)
         return {
             "project_slug": resolved["project_slug"],

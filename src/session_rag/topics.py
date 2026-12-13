@@ -22,6 +22,8 @@ TOPIC_MAX_TITLES = 10
 
 @dataclass(slots=True)
 class TopicDraft:
+    """Unpersisted branch-cohort topic draft with member sessions."""
+
     topic_id: str
     branch: str
     title: str
@@ -38,6 +40,7 @@ def _short_uid(uid: str) -> str:
 
 
 def build_topic_drafts(session_rows: list[dict[str, Any]]) -> list[TopicDraft]:
+    """Build one topic draft per branch with enough sessions."""
     counter = get_token_counter()
     by_branch: dict[str, list[dict[str, Any]]] = {}
     for row in session_rows:
@@ -52,7 +55,9 @@ def build_topic_drafts(session_rows: list[dict[str, Any]]) -> list[TopicDraft]:
             continue
         start = timestamp_edge(r.get("started_at") for r in members)
         end = timestamp_edge((r.get("ended_at") for r in members), latest=True)
-        harnesses = sorted({str(r["harness"]) for r in members if r.get("harness")})
+        harnesses = sorted(
+            {str(r["harness"]) for r in members if r.get("harness")}
+        )
         lines = [
             f"Workstream on branch {branch}: {len(members)} sessions"
             + (f" [{', '.join(harnesses)}]" if harnesses else "")
@@ -61,7 +66,9 @@ def build_topic_drafts(session_rows: list[dict[str, Any]]) -> list[TopicDraft]:
             lines.append(f"Span: {start or '?'} → {end or '?'}")
         shown = members[:TOPIC_MAX_TITLES]
         titles = "; ".join(
-            f"{r.get('title') or '(untitled)'} ({_short_uid(str(r['session_uid']))})" for r in shown
+            f"{r.get('title') or '(untitled)'} "
+            f"({_short_uid(str(r['session_uid']))})"
+            for r in shown
         )
         if len(members) > TOPIC_MAX_TITLES:
             titles += f"; +{len(members) - TOPIC_MAX_TITLES} more"

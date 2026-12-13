@@ -37,7 +37,9 @@ def _session(
     )
 
 
-def _chunk(cid: str, text: str, uid: str, sid: str, branch: str | None) -> ChunkRecord:
+def _chunk(
+    cid: str, text: str, uid: str, sid: str, branch: str | None
+) -> ChunkRecord:
     return ChunkRecord(
         chunk_id=cid,
         session_uid=uid,
@@ -82,20 +84,56 @@ def _seed(tmp_path: Path) -> AppConfig:
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
         assert catalog.get_meta("schema_version") == SCHEMA_VERSION
         catalog.upsert_session(
-            _session("muse:default:ta", "ta", BRANCH, "quokka widget checkout flow"),
-            [_chunk("ta-c0", "quokka widget checkout flow work", "muse:default:ta", "ta", BRANCH)],
+            _session(
+                "muse:default:ta", "ta", BRANCH, "quokka widget checkout flow"
+            ),
+            [
+                _chunk(
+                    "ta-c0",
+                    "quokka widget checkout flow work",
+                    "muse:default:ta",
+                    "ta",
+                    BRANCH,
+                )
+            ],
         )
         catalog.upsert_session(
-            _session("codex:default:tb", "tb", BRANCH, "quokka widget cart total", harness="codex"),
-            [_chunk("tb-c0", "quokka widget cart total work", "codex:default:tb", "tb", BRANCH)],
+            _session(
+                "codex:default:tb",
+                "tb",
+                BRANCH,
+                "quokka widget cart total",
+                harness="codex",
+            ),
+            [
+                _chunk(
+                    "tb-c0",
+                    "quokka widget cart total work",
+                    "codex:default:tb",
+                    "tb",
+                    BRANCH,
+                )
+            ],
         )
         catalog.upsert_session(
             _session("muse:default:tl", "tl", "solo", "loner session"),
-            [_chunk("tl-c0", "unrelated solo notes", "muse:default:tl", "tl", "solo")],
+            [
+                _chunk(
+                    "tl-c0",
+                    "unrelated solo notes",
+                    "muse:default:tl",
+                    "tl",
+                    "solo",
+                )
+            ],
         )
         catalog.upsert_session(
             _session("muse:default:tn", "tn", None, "unbranched session"),
-            [_chunk("tn-c0", "unbranched notes", "muse:default:tn", "tn", None)],
+            [
+                _chunk(
+                    "tn-c0", "unbranched notes", "muse:default:tn", "tn", None
+                )
+            ],
         )
         assert catalog.rebuild_topics() == 1
     return cfg
@@ -115,7 +153,10 @@ def test_rebuild_creates_branch_cohorts(tmp_path: Path) -> None:
         members = catalog.con.execute(
             "SELECT session_uid FROM topic_members ORDER BY session_uid"
         ).fetchall()
-        assert [m["session_uid"] for m in members] == ["codex:default:tb", "muse:default:ta"]
+        assert [m["session_uid"] for m in members] == [
+            "codex:default:tb",
+            "muse:default:ta",
+        ]
         assert catalog.rebuild_topics() == 1
         assert catalog.stats()["topic_count"] == 1
 
@@ -125,7 +166,15 @@ def test_rebuild_picks_up_new_members(tmp_path: Path) -> None:
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
         catalog.upsert_session(
             _session("muse:default:tc", "tc", BRANCH, "quokka widget receipts"),
-            [_chunk("tc-c0", "quokka widget receipts work", "muse:default:tc", "tc", BRANCH)],
+            [
+                _chunk(
+                    "tc-c0",
+                    "quokka widget receipts work",
+                    "muse:default:tc",
+                    "tc",
+                    BRANCH,
+                )
+            ],
         )
         assert catalog.rebuild_topics() == 1
         row = catalog.con.execute("SELECT member_count FROM topics").fetchone()
@@ -140,8 +189,13 @@ def test_rebuild_computes_topic_bounds_by_instant(tmp_path: Path) -> None:
             ("2026-11-01T01:00:00+02:00", "2026-11-01 23:59:59-02:00"),
         )
         assert catalog.rebuild_topics() == 1
-        topic = catalog.con.execute("SELECT timestamp_start, timestamp_end FROM topics").fetchone()
-    assert tuple(topic) == ("2026-11-01T01:00:00+02:00", "2026-11-01 23:59:59-02:00")
+        topic = catalog.con.execute(
+            "SELECT timestamp_start, timestamp_end FROM topics"
+        ).fetchone()
+    assert tuple(topic) == (
+        "2026-11-01T01:00:00+02:00",
+        "2026-11-01 23:59:59-02:00",
+    )
 
 
 def test_build_topic_drafts_skips_small_and_unbranched() -> None:
@@ -171,7 +225,12 @@ def test_build_topic_drafts_skips_small_and_unbranched() -> None:
 def test_topic_level_search_expands_member_evidence(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     hits = HybridRetriever(cfg).search(
-        SLUG, "quokka widget", SearchFilters(), limit=5, mode="fts5", level="topic"
+        SLUG,
+        "quokka widget",
+        SearchFilters(),
+        limit=5,
+        mode="fts5",
+        level="topic",
     )
     assert len(hits) == 1
     hit = hits[0]
@@ -184,12 +243,22 @@ def test_topic_level_search_expands_member_evidence(tmp_path: Path) -> None:
 def test_topic_branch_filter(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     hits = HybridRetriever(cfg).search(
-        SLUG, "quokka", SearchFilters(branches=[BRANCH]), limit=5, mode="fts5", level="topic"
+        SLUG,
+        "quokka",
+        SearchFilters(branches=[BRANCH]),
+        limit=5,
+        mode="fts5",
+        level="topic",
     )
     assert len(hits) == 1
     assert hits[0].topic_branch == BRANCH
     missing = HybridRetriever(cfg).search(
-        SLUG, "quokka", SearchFilters(branches=["nope"]), limit=5, mode="fts5", level="topic"
+        SLUG,
+        "quokka",
+        SearchFilters(branches=["nope"]),
+        limit=5,
+        mode="fts5",
+        level="topic",
     )
     assert missing == []
 
@@ -197,16 +266,28 @@ def test_topic_branch_filter(tmp_path: Path) -> None:
 def test_topic_combined_filters_require_one_chunk(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
-        catalog.con.execute("UPDATE chunks SET model = 'planner' WHERE chunk_id = 'ta-c0'")
-        catalog.con.execute("UPDATE chunks SET model = 'builder' WHERE chunk_id = 'tb-c0'")
+        catalog.con.execute(
+            "UPDATE chunks SET model = 'planner' WHERE chunk_id = 'ta-c0'"
+        )
+        catalog.con.execute(
+            "UPDATE chunks SET model = 'builder' WHERE chunk_id = 'tb-c0'"
+        )
     retriever = HybridRetriever(cfg)
-    assert retriever.search(SLUG, "quokka", SearchFilters(models=["planner"]), level="topic")
+    assert retriever.search(
+        SLUG, "quokka", SearchFilters(models=["planner"]), level="topic"
+    )
     hits = retriever.search(
-        SLUG, "quokka", SearchFilters(harnesses=["codex"], models=["builder"]), level="topic"
+        SLUG,
+        "quokka",
+        SearchFilters(harnesses=["codex"], models=["builder"]),
+        level="topic",
     )
     assert [child["chunk_id"] for child in hits[0].child_chunks] == ["tb-c0"]
     assert not retriever.search(
-        SLUG, "quokka", SearchFilters(harnesses=["codex"], models=["planner"]), level="topic"
+        SLUG,
+        "quokka",
+        SearchFilters(harnesses=["codex"], models=["planner"]),
+        level="topic",
     )
 
 
@@ -220,7 +301,10 @@ def test_get_topic_detail(tmp_path: Path) -> None:
         "codex:default:tb",
         "muse:default:ta",
     ]
-    assert all(m["uri"].startswith(f"session-rag://{SLUG}/sessions/") for m in topic["members"])
+    assert all(
+        m["uri"].startswith(f"session-rag://{SLUG}/sessions/")
+        for m in topic["members"]
+    )
     assert ProjectReader(cfg).get_topic(SLUG, "ghost") is None
 
 
@@ -234,7 +318,9 @@ def test_topic_uri_round_trip_and_resource(tmp_path: Path) -> None:
     assert back is not None and back["branch"] == BRANCH
     server = create_mcp_server(cfg, auto_refresh=False)
     templates = asyncio.run(server.list_resource_templates())
-    assert "session-rag://{slug}/topics/{branch}" in [t.uri_template for t in templates]
+    assert "session-rag://{slug}/topics/{branch}" in [
+        t.uri_template for t in templates
+    ]
     contents = asyncio.run(server.read_resource(uri))
     data = json.loads(contents[0].content)["data"]
     assert data["found"] is True
@@ -250,10 +336,14 @@ def test_topic_temporal_order(tmp_path: Path) -> None:
         old_b = _session("muse:default:o2", "o2", "oldies", "quokka oldies two")
         old_b.started_at = "2026-01-03T00:00:00Z"
         old_b.ended_at = "2026-01-04T00:00:00Z"
-        new_a = _session("muse:default:n1", "n1", "newbies", "quokka newbies one")
+        new_a = _session(
+            "muse:default:n1", "n1", "newbies", "quokka newbies one"
+        )
         new_a.started_at = "2026-06-01T00:00:00Z"
         new_a.ended_at = "2026-06-02T00:00:00Z"
-        new_b = _session("muse:default:n2", "n2", "newbies", "quokka newbies two")
+        new_b = _session(
+            "muse:default:n2", "n2", "newbies", "quokka newbies two"
+        )
         new_b.started_at = "2026-06-03T00:00:00Z"
         new_b.ended_at = "2026-06-04T00:00:00Z"
         for s in (old_a, old_b, new_a, new_b):
@@ -271,7 +361,12 @@ def test_topic_temporal_order(tmp_path: Path) -> None:
             )
         assert catalog.rebuild_topics() == 2
     hits = HybridRetriever(cfg).search(
-        SLUG, "quokka", SearchFilters(order="newest"), limit=5, mode="fts5", level="topic"
+        SLUG,
+        "quokka",
+        SearchFilters(order="newest"),
+        limit=5,
+        mode="fts5",
+        level="topic",
     )
     assert [h.topic_branch for h in hits] == ["newbies", "oldies"]
 

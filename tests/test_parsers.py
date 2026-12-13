@@ -36,7 +36,10 @@ def test_codex_parser_active_zst_subagent_and_memory(synthetic_env) -> None:
 
     sessions = [
         parse_codex_session(
-            s.path, s.profile, synthetic_env.cfg.content, synthetic_env.cfg.collection
+            s.path,
+            s.profile,
+            synthetic_env.cfg.content,
+            synthetic_env.cfg.collection,
         )
         for s in sources
         if s.kind == "session"
@@ -59,13 +62,17 @@ def test_codex_parser_active_zst_subagent_and_memory(synthetic_env) -> None:
     assert sub_s.agent_role == "reviewer"
 
     mem_src = next(s for s in sources if s.kind == "memory")
-    mem = parse_codex_memory(mem_src.path, mem_src.profile, synthetic_env.codex_root)
+    mem = parse_codex_memory(
+        mem_src.path, mem_src.profile, synthetic_env.codex_root
+    )
     assert mem is not None
     assert mem.record_kind == "memory"
     assert "uv run pytest" in mem.content
 
 
-def test_antigravity_parser_snapshot_transcript_fts_and_artifact(synthetic_env) -> None:
+def test_antigravity_parser_snapshot_transcript_fts_and_artifact(
+    synthetic_env,
+) -> None:
     summaries, snap_con = load_antigravity_snapshot(synthetic_env.ag_root)
     assert snap_con is not None
     try:
@@ -106,7 +113,12 @@ def test_antigravity_parser_snapshot_transcript_fts_and_artifact(synthetic_env) 
         assert any("WAL" in t.text for t in fts_sess.turns)
 
         # Artifact with .metadata.json
-        art_path = synthetic_env.ag_root / "brain" / "ag-conv-1111" / "implementation_plan.md"
+        art_path = (
+            synthetic_env.ag_root
+            / "brain"
+            / "ag-conv-1111"
+            / "implementation_plan.md"
+        )
         art = parse_antigravity_artifact(
             art_path, "ag-conv-1111", "default", summaries["ag-conv-1111"]
         )
@@ -125,13 +137,17 @@ def test_muse_parser_session_and_subagent(synthetic_env) -> None:
     main_src = next(s for s in sources if not s.is_subagent)
     sub_src = next(s for s in sources if s.is_subagent)
 
-    main_s = parse_muse_session(main_src, synthetic_env.cfg.content, synthetic_env.cfg.collection)
+    main_s = parse_muse_session(
+        main_src, synthetic_env.cfg.content, synthetic_env.cfg.collection
+    )
     assert main_s is not None
     assert main_s.title == "Rate limiter tuning"
     assert main_s.git_branch == "feat/auth"
     assert main_s.model == "muse-pro"
     assert len(main_s.turns) == 2
-    assert main_s.turns[1].thinking and "burst limit" in main_s.turns[1].thinking
+    assert (
+        main_s.turns[1].thinking and "burst limit" in main_s.turns[1].thinking
+    )
     assert main_s.turns[1].tool_calls[0].tool_name == "edit_file"
 
     sub_s = parse_muse_session(
@@ -157,7 +173,9 @@ def test_claude_parser_profile_subagent_and_memory(synthetic_env) -> None:
     sub_src = next(s for s in sources if s.kind == "subagent")
     mem_src = next(s for s in sources if s.kind == "memory")
 
-    main_s = parse_claude_session(main_src, synthetic_env.cfg.content, synthetic_env.cfg.collection)
+    main_s = parse_claude_session(
+        main_src, synthetic_env.cfg.content, synthetic_env.cfg.collection
+    )
     assert main_s is not None
     assert main_s.profile == "meredith"
     assert main_s.title == "Database migration audit"
@@ -166,7 +184,9 @@ def test_claude_parser_profile_subagent_and_memory(synthetic_env) -> None:
     assert main_s.turns[1].tool_calls[0].tool_name == "Read"
     assert main_s.turns[1].tool_calls[0].status == "ok"
 
-    sub_s = parse_claude_session(sub_src, synthetic_env.cfg.content, synthetic_env.cfg.collection)
+    sub_s = parse_claude_session(
+        sub_src, synthetic_env.cfg.content, synthetic_env.cfg.collection
+    )
     assert sub_s is not None
     assert sub_s.is_subagent is True
     assert sub_s.parent_session_id == "cc-sess-999"
@@ -180,12 +200,19 @@ def test_claude_parser_profile_subagent_and_memory(synthetic_env) -> None:
 
 
 def test_agf_enricher_and_graceful_fallback(synthetic_env) -> None:
-    idx = collect_agf_index(synthetic_env.cfg.agf, synthetic_env.cfg.harnesses.claude_roots)
+    idx = collect_agf_index(
+        synthetic_env.cfg.agf, synthetic_env.cfg.harnesses.claude_roots
+    )
     assert idx.available is True
-    assert idx.lookup("codex", "default", "01a17f00-1d96-7792-9c93-32ba197240fd") is not None
+    assert (
+        idx.lookup("codex", "default", "01a17f00-1d96-7792-9c93-32ba197240fd")
+        is not None
+    )
     assert idx.lookup("claude", "meredith", "cc-sess-999") is not None
 
     # Graceful fallback when agf binary does not exist
-    missing_idx = collect_agf_index(AgfConfig(enabled=True, binary="/nonexistent/agf"))
+    missing_idx = collect_agf_index(
+        AgfConfig(enabled=True, binary="/nonexistent/agf")
+    )
     assert missing_idx.available is False
     assert missing_idx.warnings

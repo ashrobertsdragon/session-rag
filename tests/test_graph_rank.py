@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,19 +22,21 @@ from session_rag.retriever import HybridRetriever
 SLUG = "eval-ppr"
 
 
-def _neighbors_factory(edges):
+def _neighbors_factory(edges) -> Callable[[str, str], list[Any]]:
     index: dict[Node, list] = {}
     for edge in edges:
         index.setdefault((edge.source_type, edge.source_id), []).append(edge)
         index.setdefault((edge.target_type, edge.target_id), []).append(edge)
 
-    def neighbors(node_type: str, node_id: str):
+    def neighbors(node_type: str, node_id: str) -> list[Any]:
         return list(index.get((node_type, node_id), []))
 
     return neighbors
 
 
-def _hub_fixture():
+def _hub_fixture() -> tuple[
+    Node, dict[str, float], Callable[[str, str], list[Any]]
+]:
     seed: Node = ("session", "s")
     edges = [
         make_edge("session", "s", "on_branch", "branch", "hub"),
@@ -43,7 +47,9 @@ def _hub_fixture():
         make_edge("session", "x", "on_branch", "branch", "hub"),
     ]
     for n in range(10):
-        edges.append(make_edge("session", f"leaf{n}", "on_branch", "branch", "hub"))
+        edges.append(
+            make_edge("session", f"leaf{n}", "on_branch", "branch", "hub")
+        )
     weights = {"on_branch": 1.0, "spawned_subagent": 1.0}
     return seed, weights, _neighbors_factory(edges)
 
@@ -92,7 +98,12 @@ def test_collect_subgraph_respects_caps_and_weights() -> None:
     assert len(capped) <= 4
     assert seed in capped
     zero = collect_subgraph(
-        {seed: 1.0}, 2, neighbors, {"on_branch": 0.0, "spawned_subagent": 1.0}, 25, 200
+        {seed: 1.0},
+        2,
+        neighbors,
+        {"on_branch": 0.0, "spawned_subagent": 1.0},
+        25,
+        200,
     )
     assert zero[seed] == {}
     assert rank_reached({}, 2, neighbors, weights, 25, 200) == {}
@@ -114,12 +125,16 @@ def test_disabled_edge_does_not_use_pagerank_node_budget() -> None:
             make_edge(*late, "active", *reached),
         ]
     )
-    adjacency = collect_subgraph({early: 1, late: 1}, 1, neighbors, {"active": 1}, 5, 3)
+    adjacency = collect_subgraph(
+        {early: 1, late: 1}, 1, neighbors, {"active": 1}, 5, 3
+    )
     assert set(adjacency) == {early, late, reached}
     assert adjacency[late] == {reached: 1.0}
 
 
-def _chunk(chunk_id: str, text: str, uid: str, sid: str, branch: str) -> ChunkRecord:
+def _chunk(
+    chunk_id: str, text: str, uid: str, sid: str, branch: str
+) -> ChunkRecord:
     return ChunkRecord(
         chunk_id=chunk_id,
         session_uid=uid,
@@ -177,7 +192,15 @@ def _seed(tmp_path: Path) -> AppConfig:
                 title="quokka pa",
                 git_branch="feat",
             ),
-            [_chunk("pa-c0", "quokka widget alpha", "muse:default:pa", "pa", "feat")],
+            [
+                _chunk(
+                    "pa-c0",
+                    "quokka widget alpha",
+                    "muse:default:pa",
+                    "pa",
+                    "feat",
+                )
+            ],
         )
         catalog.upsert_session(
             SessionRecord(
@@ -204,18 +227,30 @@ def _seed(tmp_path: Path) -> AppConfig:
     return cfg
 
 
-def test_ppr_expansion_returns_graph_hits_deterministically(tmp_path: Path) -> None:
+def test_ppr_expansion_returns_graph_hits_deterministically(
+    tmp_path: Path,
+) -> None:
     cfg = _seed(tmp_path)
     cfg.retriever.graph_expansion = True
     cfg.retriever.graph_ranker = "ppr"
     first = HybridRetriever(cfg).search(
-        SLUG, "quokka widget", SearchFilters(), limit=10, mode="fts5", expand_graph=True
+        SLUG,
+        "quokka widget",
+        SearchFilters(),
+        limit=10,
+        mode="fts5",
+        expand_graph=True,
     )
     by_id = {h.chunk_id: h for h in first}
     assert by_id["pa-c0"].source == "fts5"
     assert by_id["pb-c0"].source == "graph"
     second = HybridRetriever(cfg).search(
-        SLUG, "quokka widget", SearchFilters(), limit=10, mode="fts5", expand_graph=True
+        SLUG,
+        "quokka widget",
+        SearchFilters(),
+        limit=10,
+        mode="fts5",
+        expand_graph=True,
     )
     assert [h.chunk_id for h in first] == [h.chunk_id for h in second]
 

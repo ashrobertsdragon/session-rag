@@ -57,9 +57,13 @@ def test_llama_cpp_sends_documents_format_and_parses_results() -> None:
 
 def test_llama_cpp_parses_tei_bare_list_and_sorts() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[{"index": 0, "score": 0.2}, {"index": 2, "score": 0.9}])
+        return httpx.Response(
+            200, json=[{"index": 0, "score": 0.2}, {"index": 2, "score": 0.9}]
+        )
 
-    rr = LlamaCppReranker(RerankConfig(model="bge-reranker-v2-m3"), transport=_transport(handler))
+    rr = LlamaCppReranker(
+        RerankConfig(model="bge-reranker-v2-m3"), transport=_transport(handler)
+    )
     hits = rr.rerank("q", ["a", "b", "c"])
     assert [(h.index, h.score) for h in hits] == [(2, 0.9), (0, 0.2)]
     rr.close()
@@ -86,12 +90,18 @@ def test_cohere_sends_model_query_documents_with_auth() -> None:
             json={"results": [{"index": 0, "relevance_score": 0.5}], "id": "x"},
         )
 
-    cfg = RerankConfig(provider="cohere_compatible", model="rerank-v3.5", api_key="sk-test")
+    cfg = RerankConfig(
+        provider="cohere_compatible", model="rerank-v3.5", api_key="sk-test"
+    )
     rr = CohereCompatibleReranker(cfg, transport=_transport(handler))
     hits = rr.rerank("q", ["doc"])
     assert seen["path"] == "/v2/rerank"
     assert seen["auth"] == "Bearer sk-test"
-    assert seen["payload"] == {"model": "rerank-v3.5", "query": "q", "documents": ["doc"]}
+    assert seen["payload"] == {
+        "model": "rerank-v3.5",
+        "query": "q",
+        "documents": ["doc"],
+    }
     assert hits == [RerankHit(index=0, score=0.5)]
     rr.close()
 
@@ -101,7 +111,11 @@ def test_cohere_requires_model_and_remote_key() -> None:
         CohereCompatibleReranker(RerankConfig(provider="cohere_compatible"))
     with pytest.raises(RerankConfigError, match="API key required"):
         CohereCompatibleReranker(
-            RerankConfig(provider="cohere_compatible", model="m", api_key_env="NO_SUCH_KEY_XYZ")
+            RerankConfig(
+                provider="cohere_compatible",
+                model="m",
+                api_key_env="NO_SUCH_KEY_XYZ",
+            )
         )
 
     rr = CohereCompatibleReranker(
@@ -111,7 +125,9 @@ def test_cohere_requires_model_and_remote_key() -> None:
             base_url="http://127.0.0.1:8099",
             api_key_env="NO_SUCH_KEY_XYZ",
         ),
-        transport=_transport(lambda req: httpx.Response(200, json={"results": []})),
+        transport=_transport(
+            lambda req: httpx.Response(200, json={"results": []})
+        ),
     )
     assert rr.rerank("q", ["d"]) == []
     rr.close()
@@ -137,9 +153,13 @@ def test_retry_on_503_then_success() -> None:
         calls["n"] += 1
         if calls["n"] == 1:
             return httpx.Response(503, json={"message": "busy"})
-        return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 1.0}]})
+        return httpx.Response(
+            200, json={"results": [{"index": 0, "relevance_score": 1.0}]}
+        )
 
-    rr = LlamaCppReranker(RerankConfig(max_retries=1), transport=_transport(handler))
+    rr = LlamaCppReranker(
+        RerankConfig(max_retries=1), transport=_transport(handler)
+    )
     assert rr.rerank("q", ["d"]) == [RerankHit(index=0, score=1.0)]
     assert calls["n"] == 2
     rr.close()
@@ -153,9 +173,13 @@ def test_connection_and_timeout_retries_share_budget(monkeypatch) -> None:
         failure = next(events, None)
         if failure:
             raise failure
-        return httpx.Response(200, json={"results": [{"index": 0, "score": -2.0}]})
+        return httpx.Response(
+            200, json={"results": [{"index": 0, "score": -2.0}]}
+        )
 
-    with LlamaCppReranker(RerankConfig(max_retries=2), transport=_transport(handler)) as rr:
+    with LlamaCppReranker(
+        RerankConfig(max_retries=2), transport=_transport(handler)
+    ) as rr:
         assert rr.rerank("q", ["d"]) == [RerankHit(index=0, score=-2.0)]
 
 
@@ -163,7 +187,9 @@ def test_persistent_500_raises_rerank_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, text="boom")
 
-    rr = LlamaCppReranker(RerankConfig(max_retries=0), transport=_transport(handler))
+    rr = LlamaCppReranker(
+        RerankConfig(max_retries=0), transport=_transport(handler)
+    )
     with pytest.raises(RerankError, match="HTTP 500"):
         rr.rerank("q", ["d"])
     rr.close()
@@ -200,7 +226,10 @@ class _ReverseReranker:
 
     def rerank(self, query: str, documents: list[str]) -> list[RerankHit]:
         self.calls.append((query, documents))
-        return [RerankHit(index=i, score=float(i + 1)) for i in range(len(documents))]
+        return [
+            RerankHit(index=i, score=float(i + 1))
+            for i in range(len(documents))
+        ]
 
     def close(self) -> None: ...
 
@@ -231,7 +260,9 @@ def _eval_cfg(tmp_path) -> tuple[AppConfig, str]:
 
 def test_retriever_reranks_reorders_and_marks_source(tmp_path) -> None:
     cfg, slug = _eval_cfg(tmp_path)
-    plain = HybridRetriever(cfg).search(slug, "JWKS", SearchFilters(), limit=5, mode="fts5")
+    plain = HybridRetriever(cfg).search(
+        slug, "JWKS", SearchFilters(), limit=5, mode="fts5"
+    )
     fake = _ReverseReranker()
     reranked = HybridRetriever(cfg, reranker=fake).search(
         slug, "JWKS", SearchFilters(), limit=5, mode="fts5"
@@ -258,7 +289,9 @@ def test_retriever_rerank_respects_limit_and_pool(tmp_path) -> None:
 
 def test_retriever_rerank_failure_falls_back_to_fusion_order(tmp_path) -> None:
     cfg, slug = _eval_cfg(tmp_path)
-    plain = HybridRetriever(cfg).search(slug, "JWKS", SearchFilters(), limit=5, mode="fts5")
+    plain = HybridRetriever(cfg).search(
+        slug, "JWKS", SearchFilters(), limit=5, mode="fts5"
+    )
     fallback = HybridRetriever(cfg, reranker=_FailingReranker()).search(
         slug, "JWKS", SearchFilters(), limit=5, mode="fts5"
     )
@@ -271,7 +304,10 @@ def test_retriever_rerank_ignores_out_of_range_indexes(tmp_path) -> None:
 
     class _WeirdReranker(_ReverseReranker):
         def rerank(self, query: str, documents: list[str]) -> list[RerankHit]:
-            return [RerankHit(index=99, score=9.0), RerankHit(index=0, score=0.1)]
+            return [
+                RerankHit(index=99, score=9.0),
+                RerankHit(index=0, score=0.1),
+            ]
 
     hits = HybridRetriever(cfg, reranker=_WeirdReranker()).search(
         slug, "JWKS", SearchFilters(), limit=5, mode="fts5"
@@ -321,17 +357,27 @@ def test_oracle_rerank_improves_eval_ndcg(tmp_path) -> None:
     by_text = {q.query: q.query_id for q in eval_set.queries}
     retriever = HybridRetriever(cfg)
 
-    def plain(query: str, filters: SearchFilters, limit: int, mode: str | None):
-        hits = retriever.search(eval_set.project_slug, query, filters, limit=limit, mode=mode)
+    def plain(
+        query: str, filters: SearchFilters, limit: int, mode: str | None
+    ) -> list[str]:
+        hits = retriever.search(
+            eval_set.project_slug, query, filters, limit=limit, mode=mode
+        )
         return [h.chunk_id for h in hits]
 
-    def oracle(query: str, filters: SearchFilters, limit: int, mode: str | None):
+    def oracle(
+        query: str, filters: SearchFilters, limit: int, mode: str | None
+    ) -> list[str]:
         ranked = plain(query, filters, limit, mode)
         grades = qrels[by_text[query]]
         return sorted(ranked, key=lambda cid: grades.get(cid, 0), reverse=True)
 
-    base = run_eval(plain, eval_set, k_values=(5,), limit=10, default_mode="fts5")
-    ideal = run_eval(oracle, eval_set, k_values=(5,), limit=10, default_mode="fts5")
+    base = run_eval(
+        plain, eval_set, k_values=(5,), limit=10, default_mode="fts5"
+    )
+    ideal = run_eval(
+        oracle, eval_set, k_values=(5,), limit=10, default_mode="fts5"
+    )
 
     for res in ideal.results:
         if res.has_relevant and res.query_id != "q-tool":

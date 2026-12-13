@@ -143,7 +143,12 @@ def _seed_views(tmp_path: Path) -> AppConfig:
         ["quokka widget alpha", "quokka widget beta"],
     )
     vb, vb_chunks = _session(
-        "muse:work:vb", "vb", "dev", "m2", "work", ["quokka widget gamma", "quokka widget delta"]
+        "muse:work:vb",
+        "vb",
+        "dev",
+        "m2",
+        "work",
+        ["quokka widget gamma", "quokka widget delta"],
     )
     vc, vc_chunks = _session(
         "muse:default:vc",
@@ -187,7 +192,9 @@ def _seed_views(tmp_path: Path) -> AppConfig:
 
 
 def _ids(cfg: AppConfig, filters: SearchFilters, **kwargs: Any) -> set[str]:
-    hits = HybridRetriever(cfg).search(SLUG, "quokka widget", filters, limit=10, **kwargs)
+    hits = HybridRetriever(cfg).search(
+        SLUG, "quokka widget", filters, limit=10, **kwargs
+    )
     return {h.chunk_id for h in hits}
 
 
@@ -200,7 +207,9 @@ def test_branch_model_profile_filters(tmp_path: Path) -> None:
 
 def test_agent_role_and_roles_filters(tmp_path: Path) -> None:
     cfg = _seed_views(tmp_path)
-    got = _ids(cfg, SearchFilters(agent_roles=["researcher"], include_subagents=True))
+    got = _ids(
+        cfg, SearchFilters(agent_roles=["researcher"], include_subagents=True)
+    )
     assert got == {"vc-c0"}
     assert _ids(cfg, SearchFilters(roles=["assistant"])) == {"va-c1", "vb-c1"}
     assert _ids(cfg, SearchFilters(roles=["user"])) == {"va-c0", "vb-c0"}
@@ -210,12 +219,22 @@ def test_tools_and_has_tools_filters(tmp_path: Path) -> None:
     cfg = _seed_views(tmp_path)
     assert _ids(cfg, SearchFilters(tools=["edit_file"])) == {"va-c1"}
     assert _ids(cfg, SearchFilters(has_tools=True)) == {"va-c1", "vb-c1"}
-    assert _ids(cfg, SearchFilters(has_tools=False)) == {"va-c0", "vb-c0", "vz-c0"}
+    assert _ids(cfg, SearchFilters(has_tools=False)) == {
+        "va-c0",
+        "vb-c0",
+        "vz-c0",
+    }
 
 
 def test_exclude_sessions_by_uid_and_id(tmp_path: Path) -> None:
     cfg = _seed_views(tmp_path)
-    assert _ids(cfg, SearchFilters()) == {"va-c0", "va-c1", "vb-c0", "vb-c1", "vz-c0"}
+    assert _ids(cfg, SearchFilters()) == {
+        "va-c0",
+        "va-c1",
+        "vb-c0",
+        "vb-c1",
+        "vz-c0",
+    }
     no_va = _ids(cfg, SearchFilters(exclude_sessions=["muse:default:va"]))
     assert no_va == {"vb-c0", "vb-c1", "vz-c0"}
     no_vb = _ids(cfg, SearchFilters(exclude_sessions=["vb"]))
@@ -224,27 +243,38 @@ def test_exclude_sessions_by_uid_and_id(tmp_path: Path) -> None:
 
 def test_view_filters_compose(tmp_path: Path) -> None:
     cfg = _seed_views(tmp_path)
-    assert _ids(cfg, SearchFilters(branches=["main"], has_tools=True)) == {"va-c1"}
+    assert _ids(cfg, SearchFilters(branches=["main"], has_tools=True)) == {
+        "va-c1"
+    }
     assert _ids(cfg, SearchFilters(models=["m2"], roles=["user"])) == {"vb-c0"}
 
 
 def test_session_level_applies_view_exists(tmp_path: Path) -> None:
     cfg = _seed_views(tmp_path)
     hits = HybridRetriever(cfg).search(
-        SLUG, "quokka", SearchFilters(branches=["dev"]), limit=10, mode="fts5", level="session"
+        SLUG,
+        "quokka",
+        SearchFilters(branches=["dev"]),
+        limit=10,
+        mode="fts5",
+        level="session",
     )
     assert [h.session_uid for h in hits] == ["muse:work:vb"]
 
 
 def test_passage_level_applies_view_filters(tmp_path: Path) -> None:
     cfg = _seed_views(tmp_path)
-    assert _ids(cfg, SearchFilters(models=["m1"]), mode="fts5", level="passage") == {
+    assert _ids(
+        cfg, SearchFilters(models=["m1"]), mode="fts5", level="passage"
+    ) == {
         "va-c0",
         "va-c1",
     }
 
 
-def test_external_results_enforced_against_catalog(tmp_path: Path, monkeypatch) -> None:
+def test_external_results_enforced_against_catalog(
+    tmp_path: Path, monkeypatch
+) -> None:
     import subprocess
 
     cfg = _seed_views(tmp_path)
@@ -261,7 +291,7 @@ def test_external_results_enforced_against_catalog(tmp_path: Path, monkeypatch) 
         returncode = 0
         stderr = ""
 
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd, **kwargs) -> Any:
         proc = _Proc()
         proc.stdout = payload
         return proc
@@ -274,7 +304,9 @@ def test_external_results_enforced_against_catalog(tmp_path: Path, monkeypatch) 
     assert hits[0].source == "external"
 
 
-def test_external_hint_payload_carries_view_filters(tmp_path: Path, monkeypatch) -> None:
+def test_external_hint_payload_carries_view_filters(
+    tmp_path: Path, monkeypatch
+) -> None:
     import subprocess
 
     cfg = _seed_views(tmp_path)
@@ -286,7 +318,7 @@ def test_external_hint_payload_carries_view_filters(tmp_path: Path, monkeypatch)
         stdout = "[]"
         stderr = ""
 
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd, **kwargs) -> Any:
         seen["payload"] = json.loads(kwargs["input"])
         return _Proc()
 
@@ -320,7 +352,12 @@ def test_mcp_search_view_params(tmp_path: Path) -> None:
     async def _run() -> dict[str, Any]:
         result = await server.call_tool(
             "search_project_history",
-            {"query": "quokka widget", "project_path": SLUG, "branches": ["dev"], "limit": 10},
+            {
+                "query": "quokka widget",
+                "project_path": SLUG,
+                "branches": ["dev"],
+                "limit": 10,
+            },
         )
         structured = getattr(result, "structured_content", None)
         if isinstance(structured, dict) and structured:
@@ -331,7 +368,9 @@ def test_mcp_search_view_params(tmp_path: Path) -> None:
     assert {h["chunk_id"] for h in data["hits"]} == {"vb-c0", "vb-c1"}
 
 
-def test_cli_query_branch_filter(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_query_branch_filter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     cfg = _seed_views(tmp_path)
     rc = cli_main(
         [

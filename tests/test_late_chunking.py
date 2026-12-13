@@ -51,9 +51,13 @@ class _StubVectorStore:
         self.dim = dim
         return True
 
-    def upsert_chunks(self, chunks: list[Any], vectors: list[list[float]]) -> int:
+    def upsert_chunks(
+        self, chunks: list[Any], vectors: list[list[float]]
+    ) -> int:
         for chunk in chunks:
-            cid = chunk["chunk_id"] if isinstance(chunk, dict) else chunk.chunk_id
+            cid = (
+                chunk["chunk_id"] if isinstance(chunk, dict) else chunk.chunk_id
+            )
             self.upserted.append(str(cid))
         return len(chunks)
 
@@ -70,7 +74,9 @@ class _StubVectorStore:
         pass
 
 
-def _chunk(chunk_id: str, text: str, index: int, uid: str, sid: str) -> ChunkRecord:
+def _chunk(
+    chunk_id: str, text: str, index: int, uid: str, sid: str
+) -> ChunkRecord:
     return ChunkRecord(
         chunk_id=chunk_id,
         session_uid=uid,
@@ -129,13 +135,33 @@ def _seed(tmp_path: Path) -> AppConfig:
         catalog.upsert_session(
             _session("muse:default:la", "la"),
             [
-                _chunk("la-c0", "quokka widget alpha design", 0, "muse:default:la", "la"),
-                _chunk("la-c1", "nebula orbit rollout steps", 1, "muse:default:la", "la"),
+                _chunk(
+                    "la-c0",
+                    "quokka widget alpha design",
+                    0,
+                    "muse:default:la",
+                    "la",
+                ),
+                _chunk(
+                    "la-c1",
+                    "nebula orbit rollout steps",
+                    1,
+                    "muse:default:la",
+                    "la",
+                ),
             ],
         )
         catalog.upsert_session(
             _session("muse:default:lb", "lb"),
-            [_chunk("lb-c0", "solo chunk atlas notes", 0, "muse:default:lb", "lb")],
+            [
+                _chunk(
+                    "lb-c0",
+                    "solo chunk atlas notes",
+                    0,
+                    "muse:default:lb",
+                    "lb",
+                )
+            ],
         )
     return cfg
 
@@ -148,20 +174,35 @@ def test_late_window_format_orders_siblings_and_excludes_target() -> None:
         512,
         get_token_counter(),
     )
-    assert text.startswith("Document context:\nsibling one\n\nsibling two\n\nTarget chunk:\n")
+    assert text.startswith(
+        "Document context:\nsibling one\n\nsibling two\n\nTarget chunk:\n"
+    )
     assert text.endswith("generated context\n\ntarget body")
     assert text.count("target body") == 1
 
 
 def test_late_window_falls_back_without_siblings_or_budget() -> None:
-    assert build_late_window_text("body", "", [], 512, get_token_counter()) == "body"
-    assert build_late_window_text("body", "", ["sib"], 0, get_token_counter()) == "body"
-    assert build_late_window_text("body", "", ["  "], 512, get_token_counter()) == "body"
+    assert (
+        build_late_window_text("body", "", [], 512, get_token_counter())
+        == "body"
+    )
+    assert (
+        build_late_window_text("body", "", ["sib"], 0, get_token_counter())
+        == "body"
+    )
+    assert (
+        build_late_window_text("body", "", ["  "], 512, get_token_counter())
+        == "body"
+    )
 
 
 def test_late_window_truncates_prefix_to_budget() -> None:
-    full = build_late_window_text("body", "", ["alpha beta gamma delta"], 1000, get_token_counter())
-    tiny = build_late_window_text("body", "", ["alpha beta gamma delta"], 2, get_token_counter())
+    full = build_late_window_text(
+        "body", "", ["alpha beta gamma delta"], 1000, get_token_counter()
+    )
+    tiny = build_late_window_text(
+        "body", "", ["alpha beta gamma delta"], 2, get_token_counter()
+    )
     assert "alpha beta gamma delta" in full
     assert "alpha beta gamma delta" not in tiny
     assert tiny.endswith("Target chunk:\nbody")
@@ -172,7 +213,12 @@ def test_late_window_inputs_are_deterministic() -> None:
         LateChunkItem(("muse:default:la", None), "la-c1", 1, "second"),
         LateChunkItem(("muse:default:la", None), "la-c0", 0, "first"),
     ]
-    siblings = {("muse:default:la", None): [("la-c0", 0, "first"), ("la-c1", 1, "second")]}
+    siblings = {
+        ("muse:default:la", None): [
+            ("la-c0", 0, "first"),
+            ("la-c1", 1, "second"),
+        ]
+    }
     first = late_window_inputs(items, siblings, 512, get_token_counter())
     second = late_window_inputs(items, siblings, 512, get_token_counter())
     assert first == second
@@ -197,7 +243,9 @@ def test_strategy_changes_fingerprint_but_defaults_are_stable() -> None:
     assert base.embeddings.profile_fingerprint() == fp_default
 
 
-def test_chunking_strategy_config_round_trip_and_validation(tmp_path: Path) -> None:
+def test_chunking_strategy_config_round_trip_and_validation(
+    tmp_path: Path,
+) -> None:
     cfg_file = tmp_path / "cfg.toml"
     cfg_file.write_text(
         '[embeddings]\nchunking_strategy = "late_window"\nlate_context_tokens = 64\n',
@@ -221,19 +269,25 @@ def test_backfill_embeds_late_windows(tmp_path: Path) -> None:
     cfg.embeddings.chunking_strategy = "late_window"
     embedder = _RecordingEmbedder()
     store = _StubVectorStore()
-    report = EmbeddingSyncer(cfg, embedder=embedder, vector_store=store).embed_project(
-        SLUG, rebuild=True
-    )
+    report = EmbeddingSyncer(
+        cfg, embedder=embedder, vector_store=store
+    ).embed_project(SLUG, rebuild=True)
     assert report.chunks_upserted == 3
     inputs = [text for call in embedder.calls for text in call]
     assert len(inputs) == 3
     by_target = {text.split("Target chunk:\n")[-1]: text for text in inputs}
-    assert "quokka widget alpha design" in by_target["nebula orbit rollout steps"]
-    assert "nebula orbit rollout steps" in by_target["quokka widget alpha design"]
+    assert (
+        "quokka widget alpha design" in by_target["nebula orbit rollout steps"]
+    )
+    assert (
+        "nebula orbit rollout steps" in by_target["quokka widget alpha design"]
+    )
     assert by_target["solo chunk atlas notes"] == "solo chunk atlas notes"
 
 
-def test_backfill_reserves_model_input_tokens_for_target(tmp_path: Path) -> None:
+def test_backfill_reserves_model_input_tokens_for_target(
+    tmp_path: Path,
+) -> None:
     cfg = _seed(tmp_path)
     cfg.embeddings.chunking_strategy = "late_window"
     cfg.embeddings.max_input_tokens = 24
@@ -250,10 +304,19 @@ def test_backfill_reserves_model_input_tokens_for_target(tmp_path: Path) -> None
         )
 
     embedder = _RecordingEmbedder()
-    EmbeddingSyncer(cfg, embedder=embedder, vector_store=_StubVectorStore()).embed_project(SLUG)
-    text = next(text for batch in embedder.calls for text in batch if text.endswith(target))
+    EmbeddingSyncer(
+        cfg, embedder=embedder, vector_store=_StubVectorStore()
+    ).embed_project(SLUG)
+    text = next(
+        text
+        for batch in embedder.calls
+        for text in batch
+        if text.endswith(target)
+    )
     assert text.startswith("Document context:\nsibling")
-    assert get_token_counter().count(cfg.embeddings.document_prefix + text) <= 24
+    assert (
+        get_token_counter().count(cfg.embeddings.document_prefix + text) <= 24
+    )
 
 
 @pytest.mark.parametrize("has_siblings", [False, True])
@@ -275,21 +338,32 @@ def test_generated_context_cannot_displace_target_in_provider_input(
         catalog.upsert_session(_session(uid, "la"), chunks)
 
     embedder = _RecordingEmbedder()
-    EmbeddingSyncer(cfg, embedder=embedder, vector_store=_StubVectorStore()).embed_project(SLUG)
-    text = next(text for batch in embedder.calls for text in batch if text.endswith(target.text))
+    EmbeddingSyncer(
+        cfg, embedder=embedder, vector_store=_StubVectorStore()
+    ).embed_project(SLUG)
+    text = next(
+        text
+        for batch in embedder.calls
+        for text in batch
+        if text.endswith(target.text)
+    )
     prepared, truncated = prepare_text_for_embedding(
         text, cfg.embeddings.document_prefix, cfg.embeddings.max_input_tokens
     )
     assert not truncated
     assert prepared.endswith(target.text)
-    assert prepared.startswith(cfg.embeddings.document_prefix + "generated context")
+    assert prepared.startswith(
+        cfg.embeddings.document_prefix + "generated context"
+    )
 
 
 def test_per_chunk_strategy_embeds_bare_text(tmp_path: Path) -> None:
     cfg = _seed(tmp_path)
     embedder = _RecordingEmbedder()
     store = _StubVectorStore()
-    EmbeddingSyncer(cfg, embedder=embedder, vector_store=store).embed_project(SLUG, rebuild=True)
+    EmbeddingSyncer(cfg, embedder=embedder, vector_store=store).embed_project(
+        SLUG, rebuild=True
+    )
     inputs = [text for call in embedder.calls for text in call]
     assert "Document context:" not in "\n".join(inputs)
     assert "quokka widget alpha design" in inputs
@@ -306,9 +380,23 @@ def test_incremental_path_embeds_late_windows(tmp_path: Path) -> None:
         catalog.upsert_session(
             _session("muse:default:la", "la"),
             [
-                _chunk("la-c0", "quokka widget alpha design", 0, "muse:default:la", "la"),
-                _chunk("la-c1", "nebula orbit rollout steps", 1, "muse:default:la", "la"),
-                _chunk("la-c2", "atlas followup tasks", 2, "muse:default:la", "la"),
+                _chunk(
+                    "la-c0",
+                    "quokka widget alpha design",
+                    0,
+                    "muse:default:la",
+                    "la",
+                ),
+                _chunk(
+                    "la-c1",
+                    "nebula orbit rollout steps",
+                    1,
+                    "muse:default:la",
+                    "la",
+                ),
+                _chunk(
+                    "la-c2", "atlas followup tasks", 2, "muse:default:la", "la"
+                ),
             ],
         )
     embedder.calls.clear()
@@ -339,10 +427,22 @@ def test_late_window_delete_reembeds_survivors_and_retries_failed_vector_operati
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
         catalog.upsert_session(
             _session("muse:default:la", "la"),
-            [_chunk("la-c0", "quokka widget alpha design", 0, "muse:default:la", "la")],
+            [
+                _chunk(
+                    "la-c0",
+                    "quokka widget alpha design",
+                    0,
+                    "muse:default:la",
+                    "la",
+                )
+            ],
         )
         latest = catalog.latest_changelog_seq()
-        deletes = [entry for entry in catalog.get_changes(prior.new_seq) if entry.op == "delete"]
+        deletes = [
+            entry
+            for entry in catalog.get_changes(prior.new_seq)
+            if entry.op == "delete"
+        ]
         assert [entry.session_uid for entry in deletes] == ["muse:default:la"]
         if legacy_delete:
             catalog.con.execute(
@@ -363,14 +463,18 @@ def test_late_window_delete_reembeds_survivors_and_retries_failed_vector_operati
     store.fail_deletes = True
     with pytest.raises(RuntimeError, match="vector delete failed"):
         syncer.embed_project(SLUG)
-    assert sorted(text for batch in embedder.calls for text in batch) == sorted(after_delete)
+    assert sorted(text for batch in embedder.calls for text in batch) == sorted(
+        after_delete
+    )
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
         assert catalog.get_meta(seq_key) == str(prior.new_seq)
 
     embedder.calls.clear()
     store.fail_deletes = False
     report = syncer.embed_project(SLUG)
-    assert sorted(text for batch in embedder.calls for text in batch) == sorted(after_delete)
+    assert sorted(text for batch in embedder.calls for text in batch) == sorted(
+        after_delete
+    )
     assert report.chunks_upserted == len(after_delete)
     assert report.chunks_deleted == 1
     assert store.deleted == ["la-c1"]

@@ -1,4 +1,8 @@
-"""Antigravity CLI parser: safe WAL-consistent SQLite backup, transcript.jsonl, FTS fallback, brain/*.md."""
+"""Antigravity CLI parser.
+
+Snapshots SQLite with WAL consistency; reads transcript.jsonl, FTS
+fallback, and brain/*.md artifacts.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +17,12 @@ from typing import Any
 
 from session_rag.config import CollectionConfig, ContentConfig
 from session_rag.filters import is_sensitive_filename
-from session_rag.models import ArtifactRecord, SessionRecord, ToolCallSummary, TurnRecord
+from session_rag.models import (
+    ArtifactRecord,
+    SessionRecord,
+    ToolCallSummary,
+    TurnRecord,
+)
 from session_rag.parsers import (
     build_tool_summary,
     extract_markdown_title,
@@ -39,6 +48,8 @@ _TOOL_STEP_TYPES = frozenset(
 
 @dataclass(slots=True)
 class AntigravitySummaryMeta:
+    """Conversation metadata from conversation_summaries."""
+
     conversation_id: str
     title: str | None
     preview: str | None
@@ -50,22 +61,30 @@ class AntigravitySummaryMeta:
 
 
 def _snapshot_sqlite_readonly(db_path: Path) -> sqlite3.Connection | None:
-    """Create a consistent in-memory SQLite snapshot of a potentially live WAL database."""
+    """Create a consistent in-memory SQLite snapshot.
+
+    Handles a potentially live WAL database.
+    """
     if not db_path.is_file():
         return None
     mem_con = sqlite3.connect(":memory:")
     try:
-        src_con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        src_con = sqlite3.connect(
+            f"file:{db_path}?mode=ro", uri=True, timeout=5.0
+        )
         try:
             src_con.backup(mem_con)
             return mem_con
         finally:
             src_con.close()
     except sqlite3.Error as exc:
-        logger.debug("Direct read-only backup failed for %s (%s); trying temp copy", db_path, exc)
+        logger.debug(
+            "Direct read-only backup failed for %s (%s); trying temp copy",
+            db_path,
+            exc,
+        )
         mem_con.close()
 
-    # Fallback: copy DB + active WAL/SHM into a temporary directory, then backup to memory
     try:
         with tempfile.TemporaryDirectory(prefix="ag-db-snap-") as tmpdir:
             tmp_db = Path(tmpdir) / db_path.name
@@ -107,7 +126,10 @@ def _first_workspace_uri(raw_uris: str | None) -> str | None:
 def load_antigravity_snapshot(
     ag_root: Path,
 ) -> tuple[dict[str, AntigravitySummaryMeta], sqlite3.Connection | None]:
-    """Load conversation_summaries metadata and keep the in-memory snapshot for FTS fallback."""
+    """Load conversation metadata from the summaries database.
+
+    Keeps the in-memory snapshot for FTS fallback queries.
+    """
     db_path = ag_root / "conversation_summaries.db"
     con = _snapshot_sqlite_readonly(db_path)
     if con is None:
@@ -118,7 +140,8 @@ def load_antigravity_snapshot(
         rows = con.execute(
             """
             SELECT conversation_id, title, preview, workspace_uris,
-                   parent_conversation_id, nesting_depth, agent_name, last_modified_time
+                   parent_conversation_id, nesting_depth, agent_name,
+                   last_modified_time
             FROM conversation_summaries
             """
         ).fetchall()
@@ -129,13 +152,17 @@ def load_antigravity_snapshot(
                 title=str(row[1]).strip() or None if row[1] else None,
                 preview=str(row[2]).strip() or None if row[2] else None,
                 workspace_uri=_first_workspace_uri(row[3]),
-                parent_conversation_id=str(row[4]).strip() or None if row[4] else None,
+                parent_conversation_id=str(row[4]).strip() or None
+                if row[4]
+                else None,
                 nesting_depth=int(row[5] or 0),
                 agent_name=str(row[6]).strip() or None if row[6] else None,
                 last_modified_time=parse_timestamp(row[7]),
             )
     except sqlite3.Error as exc:
-        logger.warning("Could not query conversation_summaries in %s: %s", db_path, exc)
+        logger.warning(
+            "Could not query conversation_summaries in %s: %s", db_path, exc
+        )
     return summaries, con
 
 
@@ -147,8 +174,13 @@ def parse_antigravity_transcript(
     content_cfg: ContentConfig,
     collection_cfg: CollectionConfig,
 ) -> SessionRecord | None:
-    """Parse an Antigravity brain/<id>/.system_generated/logs/transcript.jsonl file."""
-    is_subagent = bool(meta and (meta.parent_conversation_id or meta.nesting_depth > 0))
+    """Parse an Antigravity transcript.jsonl file.
+
+    Reads brain/<id>/.system_generated/logs/transcript.jsonl.
+    """
+    is_subagent = bool(
+        meta and (meta.parent_conversation_id or meta.nesting_depth > 0)
+    )
     if is_subagent and not collection_cfg.include_subagents:
         return None
 
@@ -181,7 +213,11 @@ def parse_antigravity_transcript(
         elif step_type == "PLANNER_RESPONSE":
             text = str(obj.get("content") or "").strip()
             thinking_raw = obj.get("thinking")
-            thinking = str(thinking_raw).strip() if isinstance(thinking_raw, str) else None
+            thinking = (
+                str(thinking_raw).strip()
+                if isinstance(thinking_raw, str)
+                else None
+            )
             if thinking == "":
                 thinking = None
             step_model = obj.get("model")
@@ -229,10 +265,11 @@ def parse_antigravity_transcript(
 
             output_val = obj.get("error") or obj.get("content")
             st, preview = summarize_tool_output(
-                output_val, status=status_val, max_chars=content_cfg.max_tool_output_chars
+                output_val,
+                status=status_val,
+                max_chars=content_cfg.max_tool_output_chars,
             )
 
-            # Attach concise outcome to preceding assistant turn if present
             if turns and turns[-1].role == "assistant":
                 last_tcs = turns[-1].tool_calls
                 matched = False
@@ -289,15 +326,21 @@ def parse_antigravity_fts_fallback(
     meta: AntigravitySummaryMeta | None,
     collection_cfg: CollectionConfig,
 ) -> SessionRecord | None:
-    """Recover user/agent text from conversations_fts when transcript.jsonl is absent."""
-    is_subagent = bool(meta and (meta.parent_conversation_id or meta.nesting_depth > 0))
+    """Recover conversation text from conversations_fts.
+
+    Used when transcript.jsonl is absent.
+    """
+    is_subagent = bool(
+        meta and (meta.parent_conversation_id or meta.nesting_depth > 0)
+    )
     if is_subagent and not collection_cfg.include_subagents:
         return None
 
     try:
         rows = con.execute(
             """
-            SELECT chunk_index, user_body, agent_body, last_modified_time, workspace
+            SELECT chunk_index, user_body, agent_body, last_modified_time,
+                workspace
             FROM conversations_fts
             WHERE conversation_id = ?
             ORDER BY CAST(chunk_index AS INTEGER) ASC
@@ -319,12 +362,20 @@ def parse_antigravity_fts_fallback(
             last_ts = ts
         if isinstance(user_body, str) and user_body.strip():
             turns.append(
-                TurnRecord(turn_index=len(turns), role="user", timestamp=ts, text=user_body.strip())
+                TurnRecord(
+                    turn_index=len(turns),
+                    role="user",
+                    timestamp=ts,
+                    text=user_body.strip(),
+                )
             )
         if isinstance(agent_body, str) and agent_body.strip():
             turns.append(
                 TurnRecord(
-                    turn_index=len(turns), role="assistant", timestamp=ts, text=agent_body.strip()
+                    turn_index=len(turns),
+                    role="assistant",
+                    timestamp=ts,
+                    text=agent_body.strip(),
                 )
             )
 
@@ -355,13 +406,18 @@ def parse_antigravity_artifact(
     profile: str,
     meta: AntigravitySummaryMeta | None,
 ) -> ArtifactRecord | None:
-    """Parse a top-level brain/<conversation_id>/*.md artifact and optional .metadata.json."""
+    """Parse a brain/<conversation_id>/*.md artifact.
+
+    Also reads the optional sidecar .metadata.json file.
+    """
     if is_sensitive_filename(md_path):
         return None
     try:
         content = md_path.read_text(encoding="utf-8", errors="replace").strip()
     except OSError as exc:
-        logger.warning("Failed to read Antigravity artifact %s: %s", md_path, exc)
+        logger.warning(
+            "Failed to read Antigravity artifact %s: %s", md_path, exc
+        )
         return None
     if not content:
         return None
@@ -371,8 +427,13 @@ def parse_antigravity_artifact(
     meta_file = Path(f"{md_path}.metadata.json")
     if meta_file.is_file():
         try:
-            mdata: dict[str, Any] = json.loads(meta_file.read_text(encoding="utf-8"))
-            if isinstance(mdata.get("summary"), str) and mdata["summary"].strip():
+            mdata: dict[str, Any] = json.loads(
+                meta_file.read_text(encoding="utf-8")
+            )
+            if (
+                isinstance(mdata.get("summary"), str)
+                and mdata["summary"].strip()
+            ):
                 summary = mdata["summary"].strip()
             if mdata.get("updatedAt"):
                 updated_at = parse_timestamp(mdata["updatedAt"]) or updated_at

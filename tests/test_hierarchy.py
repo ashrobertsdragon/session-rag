@@ -45,7 +45,11 @@ def _session(**overrides) -> SessionRecord:
         started_at="2026-11-25T08:00:00Z",
         ended_at="2026-11-25T08:10:00Z",
         turns=[
-            TurnRecord(turn_index=0, role="user", text="Review API gateway throttling settings."),
+            TurnRecord(
+                turn_index=0,
+                role="user",
+                text="Review API gateway throttling settings.",
+            ),
             TurnRecord(
                 turn_index=1,
                 role="assistant",
@@ -82,7 +86,9 @@ def test_summarize_session_handles_empty_session() -> None:
 
 
 def test_summarize_session_is_deterministic() -> None:
-    assert summarize_session(_session()).text == summarize_session(_session()).text
+    assert (
+        summarize_session(_session()).text == summarize_session(_session()).text
+    )
 
 
 def test_summarize_artifact_extracts_fields() -> None:
@@ -149,7 +155,9 @@ def test_legacy_db_without_summary_tables_recovers(tmp_path: Path) -> None:
     import sqlite3
 
     raw = sqlite3.connect(str(proj_dir / "catalog.sqlite"))
-    raw.execute("UPDATE catalog_meta SET value = '2' WHERE key = 'schema_version'")
+    raw.execute(
+        "UPDATE catalog_meta SET value = '2' WHERE key = 'schema_version'"
+    )
     raw.execute("DROP TABLE summaries_fts")
     raw.execute("DROP TABLE summaries")
     raw.commit()
@@ -160,7 +168,9 @@ def test_legacy_db_without_summary_tables_recovers(tmp_path: Path) -> None:
         count = catalog.con.execute("SELECT COUNT(*) FROM summaries").fetchone()
         assert int(count[0]) == 0
     assert (
-        HybridRetriever(cfg).search(slug, "throttling", SearchFilters(), limit=5, level="session")
+        HybridRetriever(cfg).search(
+            slug, "throttling", SearchFilters(), limit=5, level="session"
+        )
         == []
     )
 
@@ -168,7 +178,11 @@ def test_legacy_db_without_summary_tables_recovers(tmp_path: Path) -> None:
 def test_session_search_returns_summary_with_expansion(tmp_path: Path) -> None:
     cfg, slug = _eval_h_cfg(tmp_path)
     hits = HybridRetriever(cfg).search(
-        slug, "API gateway throttling sustained bursts", SearchFilters(), limit=5, level="session"
+        slug,
+        "API gateway throttling sustained bursts",
+        SearchFilters(),
+        limit=5,
+        level="session",
     )
     assert hits
     assert all(isinstance(h, SummaryHit) for h in hits)
@@ -177,7 +191,11 @@ def test_session_search_returns_summary_with_expansion(tmp_path: Path) -> None:
     assert hits[0].session_uid == "muse:default:eval-h-rate"
     children = hits[0].child_chunks
     assert 1 <= len(children) <= 3
-    assert {c["chunk_id"] for c in children} <= {"eval-h-r1", "eval-h-r2", "eval-h-r3"}
+    assert {c["chunk_id"] for c in children} <= {
+        "eval-h-r1",
+        "eval-h-r2",
+        "eval-h-r3",
+    }
     assert all(c["snippet"] for c in children)
 
 
@@ -185,11 +203,19 @@ def test_session_search_all_broad_queries(tmp_path: Path) -> None:
     cfg, slug = _eval_h_cfg(tmp_path)
     retriever = HybridRetriever(cfg)
     cases = [
-        ("JWT signing keys rotation strategy", "summary:session:antigravity:default:eval-h-auth"),
-        ("pyrefly generic annotations cache loader", "summary:session:codex:default:eval-h-cache"),
+        (
+            "JWT signing keys rotation strategy",
+            "summary:session:antigravity:default:eval-h-auth",
+        ),
+        (
+            "pyrefly generic annotations cache loader",
+            "summary:session:codex:default:eval-h-cache",
+        ),
     ]
     for query, expected in cases:
-        hits = retriever.search(slug, query, SearchFilters(), limit=5, level="session")
+        hits = retriever.search(
+            slug, query, SearchFilters(), limit=5, level="session"
+        )
         assert [h.summary_id for h in hits][:1] == [expected]
 
 
@@ -238,13 +264,19 @@ def test_session_search_until_bound(tmp_path: Path) -> None:
 def test_invalid_level_raises(tmp_path: Path) -> None:
     cfg, slug = _eval_h_cfg(tmp_path)
     with pytest.raises(ValueError, match="Invalid search level"):
-        HybridRetriever(cfg).search(slug, "x", SearchFilters(), limit=5, level="paragraph")
+        HybridRetriever(cfg).search(
+            slug, "x", SearchFilters(), limit=5, level="paragraph"
+        )
 
 
 def test_summary_hit_serializes(tmp_path: Path) -> None:
     cfg, slug = _eval_h_cfg(tmp_path)
     hits = HybridRetriever(cfg).search(
-        slug, "API gateway throttling", SearchFilters(), limit=1, level="session"
+        slug,
+        "API gateway throttling",
+        SearchFilters(),
+        limit=1,
+        level="session",
     )
     payload = hits[0].to_dict(include_full_text=False)
     assert payload["summary_id"] == "summary:session:muse:default:eval-h-rate"
@@ -259,15 +291,24 @@ def test_hierarchy_eval_session_recall(tmp_path: Path) -> None:
     build_eval_catalog(eval_set, cfg)
     retriever = HybridRetriever(cfg)
 
-    def retrieve(query: str, filters: SearchFilters, limit: int, mode: str | None):
+    def retrieve(
+        query: str, filters: SearchFilters, limit: int, mode: str | None
+    ) -> list[str]:
         return [
             h.summary_id
             for h in retriever.search(
-                eval_set.project_slug, query, filters, limit=limit, mode=mode, level="session"
+                eval_set.project_slug,
+                query,
+                filters,
+                limit=limit,
+                mode=mode,
+                level="session",
             )
         ]
 
-    report = run_eval(retrieve, eval_set, k_values=(5,), limit=10, default_mode="fts5")
+    report = run_eval(
+        retrieve, eval_set, k_values=(5,), limit=10, default_mode="fts5"
+    )
     assert report.mean_recall[5] == pytest.approx(1.0)
     assert report.mean_ndcg[5] == pytest.approx(1.0)
 
@@ -283,8 +324,15 @@ def test_mcp_session_level_search(synthetic_env) -> None:
 
     async def _run() -> None:
         tools = {t.name: t for t in await server.list_tools()}
-        level_schema = tools["search_project_history"].input_schema["properties"]["level"]
-        assert level_schema.get("enum") == ["chunk", "session", "passage", "topic"]
+        level_schema = tools["search_project_history"].input_schema[
+            "properties"
+        ]["level"]
+        assert level_schema.get("enum") == [
+            "chunk",
+            "session",
+            "passage",
+            "topic",
+        ]
         result = await server.call_tool(
             "search_project_history",
             {"query": "pyrefly", "level": "session", "mode": "fts5"},

@@ -1,4 +1,4 @@
-"""Configuration loading with XDG defaults and multi-profile harness discovery."""
+"""Load configuration with XDG defaults and multi-profile discovery."""
 
 from __future__ import annotations
 
@@ -15,17 +15,25 @@ VALID_EMBEDDING_PROVIDERS = ("llama_cpp", "openai_compatible")
 VALID_RERANK_PROVIDERS = ("llama_cpp", "cohere_compatible")
 VALID_RETRIEVER_MODES = ("hybrid", "fts5", "vector")
 VALID_HARNESSES = ("codex", "antigravity", "muse", "claude")
-VALID_RECORD_KINDS = ("transcript", "subagent_transcript", "fts_fallback", "artifact", "memory")
+VALID_RECORD_KINDS = (
+    "transcript",
+    "subagent_transcript",
+    "fts_fallback",
+    "artifact",
+    "memory",
+)
 VALID_ARTIFACT_KINDS = ("artifact", "memory")
 
 
 def default_store_dir() -> Path:
+    """Return the default session-rag data directory."""
     xdg = os.environ.get("XDG_DATA_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
     return base / "session-rag"
 
 
 def default_config_path() -> Path:
+    """Return the default session-rag config file path."""
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
     return base / "session-rag" / "config.toml"
@@ -60,7 +68,7 @@ def resolve_default_agf_binary() -> str | None:
 
 
 def resolve_default_llama_server_binary() -> str | None:
-    """Prefer ~/.llama-cpp/llama-server if executable, then llama-server on PATH."""
+    """Prefer ~/.llama-cpp/llama-server, else llama-server on PATH."""
     local_bin = Path.home() / ".llama-cpp" / "llama-server"
     if local_bin.is_file() and os.access(local_bin, os.X_OK):
         return str(local_bin)
@@ -69,6 +77,8 @@ def resolve_default_llama_server_binary() -> str | None:
 
 @dataclass(slots=True)
 class ProjectMappingConfig:
+    """Project slug-to-root mapping with aliases and globs."""
+
     slug: str
     root: str
     name: str | None = None
@@ -78,6 +88,8 @@ class ProjectMappingConfig:
 
 @dataclass(slots=True)
 class HarnessConfig:
+    """Harness enablement flags and per-profile source roots."""
+
     codex: bool = True
     antigravity: bool = True
     muse: bool = True
@@ -86,14 +98,19 @@ class HarnessConfig:
         default_factory=lambda: {"default": Path.home() / ".codex"}
     )
     antigravity_roots: dict[str, Path] = field(
-        default_factory=lambda: {"default": Path.home() / ".gemini" / "antigravity-cli"}
+        default_factory=lambda: {
+            "default": Path.home() / ".gemini" / "antigravity-cli"
+        }
     )
     muse_roots: dict[str, Path] = field(
-        default_factory=lambda: {"default": Path.home() / ".local" / "share" / "muse"}
+        default_factory=lambda: {
+            "default": Path.home() / ".local" / "share" / "muse"
+        }
     )
     claude_roots: dict[str, Path] = field(default_factory=discover_claude_roots)
 
     def enabled_harnesses(self) -> set[str]:
+        """Return the set of enabled harness names."""
         enabled: set[str] = set()
         if self.codex:
             enabled.add("codex")
@@ -108,6 +125,8 @@ class HarnessConfig:
 
 @dataclass(slots=True)
 class CollectionConfig:
+    """Toggles for which session materials to collect."""
+
     include_subagents: bool = True
     include_artifacts: bool = True
     include_memories: bool = True
@@ -118,6 +137,8 @@ class CollectionConfig:
 
 @dataclass(slots=True)
 class AgfConfig:
+    """Settings for the external agf summarization binary."""
+
     enabled: bool = True
     binary: str | None = field(default_factory=resolve_default_agf_binary)
     timeout_seconds: int = 30
@@ -125,6 +146,8 @@ class AgfConfig:
 
 @dataclass(slots=True)
 class ContentConfig:
+    """Toggles and budgets for turn content extraction."""
+
     include_thinking: bool = True
     include_tool_summaries: bool = True
     max_tool_arg_chars: int = 200
@@ -134,6 +157,8 @@ class ContentConfig:
 
 @dataclass(slots=True)
 class ChunkingConfig:
+    """Token budgets for chunking normalized turns."""
+
     target_tokens: int = 1800
     max_tokens: int = 2000
     min_tokens: int = 200
@@ -141,6 +166,7 @@ class ChunkingConfig:
     passage_tokens: int = 200
 
     def fingerprint(self, content: ContentConfig) -> str:
+        """Build a fingerprint of chunking and content settings."""
         payload = {
             "target_tokens": self.target_tokens,
             "max_tokens": self.max_tokens,
@@ -153,35 +179,49 @@ class ChunkingConfig:
             "max_tool_output_chars": content.max_tool_output_chars,
             "max_thinking_chars": content.max_thinking_chars,
         }
-        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode()
+        ).hexdigest()[:16]
 
 
 @dataclass(slots=True)
 class FilterConfig:
+    """Project include and exclude filters."""
+
     include_projects: list[str] = field(default_factory=list)
     exclude_projects: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
 class RedactionConfig:
+    """Secret redaction toggle and extra patterns."""
+
     enabled: bool = True
     extra_patterns: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
 class McpConfig:
+    """MCP server refresh behavior settings."""
+
     auto_refresh: bool = True
     refresh_cooldown_seconds: int = 60
 
 
 @dataclass(slots=True)
 class HooksConfig:
+    """Post-sync hook command settings."""
+
     post_sync_command: str | None = None
 
 
 @dataclass(slots=True)
 class LlamaCppConfig:
-    binary: str | None = field(default_factory=resolve_default_llama_server_binary)
+    """Settings for launching and connecting to llama-server."""
+
+    binary: str | None = field(
+        default_factory=resolve_default_llama_server_binary
+    )
     model_path: Path | None = None
     hf_repo: str | None = None
     host: str = "127.0.0.1"
@@ -200,6 +240,8 @@ class LlamaCppConfig:
 
 @dataclass(slots=True)
 class EmbeddingsConfig:
+    """Embedding provider and batching settings."""
+
     enabled: bool = False
     provider: str = "llama_cpp"
     auto_embed_on_sync: bool = False
@@ -221,6 +263,7 @@ class EmbeddingsConfig:
     llama_cpp: LlamaCppConfig = field(default_factory=LlamaCppConfig)
 
     def effective_base_url(self) -> str:
+        """Return the effective embedding API base URL."""
         if self.base_url:
             return self.base_url.rstrip("/")
         if self.provider == "llama_cpp":
@@ -228,6 +271,7 @@ class EmbeddingsConfig:
         return "https://api.openai.com/v1"
 
     def resolve_api_key(self) -> str | None:
+        """Return the embedding API key from env or config."""
         if self.api_key_env:
             env_val = os.environ.get(self.api_key_env, "").strip()
             if env_val:
@@ -239,6 +283,7 @@ class EmbeddingsConfig:
         return None
 
     def profile_fingerprint(self) -> str:
+        """Build a fingerprint of the embedding profile."""
         llama_model: str | None = None
         if self.provider == "llama_cpp":
             if self.llama_cpp.hf_repo:
@@ -259,11 +304,15 @@ class EmbeddingsConfig:
             payload["late_context_tokens"] = self.late_context_tokens
             payload["late_window_version"] = 2
             payload["max_input_tokens"] = self.max_input_tokens
-        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode()
+        ).hexdigest()[:12]
 
 
 @dataclass(slots=True)
 class QdrantConfig:
+    """Qdrant connection and collection settings."""
+
     url: str = "http://127.0.0.1:6335"
     grpc_port: int = 6336
     api_key_env: str | None = None
@@ -277,6 +326,7 @@ class QdrantConfig:
     storage_dir: Path | None = None
 
     def resolve_api_key(self) -> str | None:
+        """Return the Qdrant API key from the environment."""
         if not self.api_key_env:
             return None
         val = os.environ.get(self.api_key_env, "").strip()
@@ -285,6 +335,8 @@ class QdrantConfig:
 
 @dataclass(slots=True)
 class RetrieverConfig:
+    """Retrieval, fusion, and graph expansion settings."""
+
     external_command: str | None = None
     external_timeout_seconds: int = 10
     mode: str = "hybrid"
@@ -305,12 +357,18 @@ class RetrieverConfig:
     graph_ranker: str = "bfs"
     graph_ppr_damping: float = 0.85
     graph_relation_weights: dict[str, float] = field(
-        default_factory=lambda: {"spawned_subagent": 1.0, "produced_during": 0.8, "on_branch": 0.3}
+        default_factory=lambda: {
+            "spawned_subagent": 1.0,
+            "produced_during": 0.8,
+            "on_branch": 0.3,
+        }
     )
 
 
 @dataclass(slots=True)
 class EnrichmentConfig:
+    """Contextual enrichment model settings."""
+
     enabled: bool = False
     model: str | None = None
     base_url: str | None = None
@@ -322,11 +380,13 @@ class EnrichmentConfig:
     max_retries: int = 1
 
     def effective_base_url(self) -> str:
+        """Return the effective enrichment API base URL."""
         if self.base_url:
             return self.base_url.rstrip("/")
         return "https://api.openai.com/v1"
 
     def resolve_api_key(self) -> str | None:
+        """Return the enrichment API key from env or config."""
         if self.api_key_env:
             env_val = os.environ.get(self.api_key_env, "").strip()
             if env_val:
@@ -338,7 +398,10 @@ class EnrichmentConfig:
         return None
 
     def context_version(self) -> str:
-        """Fingerprint identifying the enrichment recipe; version drift triggers regen."""
+        """Build the enrichment recipe fingerprint.
+
+        Version drift triggers regeneration.
+        """
         from session_rag.enrichment import CONTEXT_PROMPT_VERSION
 
         payload = {
@@ -347,11 +410,15 @@ class EnrichmentConfig:
             "max_context_tokens": self.max_context_tokens,
             "neighbor_chars": self.neighbor_chars,
         }
-        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode()
+        ).hexdigest()[:12]
 
 
 @dataclass(slots=True)
 class ClaimsConfig:
+    """Claim extraction model settings."""
+
     enabled: bool = False
     model: str | None = None
     base_url: str | None = None
@@ -363,11 +430,13 @@ class ClaimsConfig:
     max_retries: int = 1
 
     def effective_base_url(self) -> str:
+        """Return the effective claims API base URL."""
         if self.base_url:
             return self.base_url.rstrip("/")
         return "https://api.openai.com/v1"
 
     def resolve_api_key(self) -> str | None:
+        """Return the claims API key from env or config."""
         if self.api_key_env:
             env_val = os.environ.get(self.api_key_env, "").strip()
             if env_val:
@@ -379,7 +448,10 @@ class ClaimsConfig:
         return None
 
     def extractor_version(self) -> str:
-        """Fingerprint identifying the claim extraction recipe; drift triggers regen."""
+        """Build the claim extraction recipe fingerprint.
+
+        Version drift triggers regeneration.
+        """
         from session_rag.claims import CLAIM_PROMPT_VERSION
 
         payload = {
@@ -388,11 +460,15 @@ class ClaimsConfig:
             "max_claims_per_chunk": self.max_claims_per_chunk,
             "max_tokens": self.max_tokens,
         }
-        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode()
+        ).hexdigest()[:12]
 
 
 @dataclass(slots=True)
 class EntitiesConfig:
+    """Entity extraction model settings."""
+
     enabled: bool = False
     model: str | None = None
     base_url: str | None = None
@@ -405,11 +481,13 @@ class EntitiesConfig:
     max_retries: int = 1
 
     def effective_base_url(self) -> str:
+        """Return the effective entities API base URL."""
         if self.base_url:
             return self.base_url.rstrip("/")
         return "https://api.openai.com/v1"
 
     def resolve_api_key(self) -> str | None:
+        """Return the entities API key from env or config."""
         if self.api_key_env:
             env_val = os.environ.get(self.api_key_env, "").strip()
             if env_val:
@@ -421,7 +499,10 @@ class EntitiesConfig:
         return None
 
     def extractor_version(self) -> str:
-        """Fingerprint identifying the entity extraction recipe; drift triggers regen."""
+        """Build the entity extraction recipe fingerprint.
+
+        Version drift triggers regeneration.
+        """
         from session_rag.entities import ENTITY_PROMPT_VERSION
 
         payload = {
@@ -431,11 +512,15 @@ class EntitiesConfig:
             "max_relations_per_chunk": self.max_relations_per_chunk,
             "max_tokens": self.max_tokens,
         }
-        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode()
+        ).hexdigest()[:12]
 
 
 @dataclass(slots=True)
 class RerankConfig:
+    """Reranker provider and candidate settings."""
+
     enabled: bool = False
     provider: str = "llama_cpp"
     model: str | None = None
@@ -448,6 +533,7 @@ class RerankConfig:
     max_retries: int = 1
 
     def effective_base_url(self) -> str:
+        """Return the effective rerank API base URL."""
         if self.base_url:
             return self.base_url.rstrip("/")
         if self.provider == "llama_cpp":
@@ -455,6 +541,7 @@ class RerankConfig:
         return "https://api.cohere.com/v2"
 
     def resolve_api_key(self) -> str | None:
+        """Return the rerank API key from env or config."""
         if self.api_key_env:
             env_val = os.environ.get(self.api_key_env, "").strip()
             if env_val:
@@ -468,6 +555,8 @@ class RerankConfig:
 
 @dataclass(slots=True)
 class AppConfig:
+    """Root application configuration aggregating all sections."""
+
     store_dir: Path = field(default_factory=default_store_dir)
     config_path: Path | None = None
     harnesses: HarnessConfig = field(default_factory=HarnessConfig)
@@ -490,33 +579,43 @@ class AppConfig:
 
     @property
     def registry_db_path(self) -> Path:
+        """Return the registry database path."""
         return self.store_dir / "registry.sqlite"
 
     @property
     def projects_dir(self) -> Path:
+        """Return the per-project store directory."""
         return self.store_dir / "projects"
 
     def project_dir(self, project_slug: str) -> Path:
+        """Return the store directory for a project slug."""
         return self.projects_dir / project_slug
 
     def qdrant_collection_name(self) -> str:
+        """Return the resolved Qdrant collection name."""
         if self.qdrant.collection_name:
             return self.qdrant.collection_name
-        return f"{self.qdrant.collection_prefix}_{self.embeddings.profile_fingerprint()}"
+        prefix = self.qdrant.collection_prefix
+        return f"{prefix}_{self.embeddings.profile_fingerprint()}"
 
     def qdrant_storage_dir(self) -> Path:
+        """Return the Qdrant storage directory."""
         if self.qdrant.storage_dir is not None:
             return self.qdrant.storage_dir
         return self.store_dir / "qdrant" / "storage"
 
     def runtime_dir(self) -> Path:
+        """Return the runtime state directory."""
         return self.store_dir / "runtime"
 
     def chunker_fingerprint(self) -> str:
+        """Build the chunker fingerprint for content settings."""
         return self.chunking.fingerprint(self.content)
 
 
-def _parse_roots(raw: dict[str, Any] | None, default: dict[str, Path]) -> dict[str, Path]:
+def _parse_roots(
+    raw: dict[str, Any] | None, default: dict[str, Path]
+) -> dict[str, Path]:
     if not raw:
         return default
     return {str(k): _expand_path(v) for k, v in raw.items()}
@@ -526,14 +625,16 @@ def load_config(
     config_path: str | Path | None = None,
     store_dir: str | Path | None = None,
 ) -> AppConfig:
-    """Load configuration from TOML file (if present) and apply CLI overrides."""
+    """Load configuration from TOML file, applying CLI overrides."""
     resolved_cfg_path: Path | None = None
     data: dict[str, Any] = {}
 
     if config_path is not None:
         resolved_cfg_path = _expand_path(config_path)
         if not resolved_cfg_path.is_file():
-            raise FileNotFoundError(f"Config file not found: {resolved_cfg_path}")
+            raise FileNotFoundError(
+                f"Config file not found: {resolved_cfg_path}"
+            )
         with resolved_cfg_path.open("rb") as f:
             data = tomllib.load(f)
     else:
@@ -555,11 +656,15 @@ def load_config(
         for key in ("codex", "antigravity", "muse", "claude"):
             if key in h:
                 setattr(cfg.harnesses, key, bool(h[key]))
-        cfg.harnesses.codex_roots = _parse_roots(h.get("codex_roots"), cfg.harnesses.codex_roots)
+        cfg.harnesses.codex_roots = _parse_roots(
+            h.get("codex_roots"), cfg.harnesses.codex_roots
+        )
         cfg.harnesses.antigravity_roots = _parse_roots(
             h.get("antigravity_roots"), cfg.harnesses.antigravity_roots
         )
-        cfg.harnesses.muse_roots = _parse_roots(h.get("muse_roots"), cfg.harnesses.muse_roots)
+        cfg.harnesses.muse_roots = _parse_roots(
+            h.get("muse_roots"), cfg.harnesses.muse_roots
+        )
         if "claude_roots" in h:
             cfg.harnesses.claude_roots = _parse_roots(h.get("claude_roots"), {})
 
@@ -590,7 +695,11 @@ def load_config(
         for key in ("include_thinking", "include_tool_summaries"):
             if key in ct:
                 setattr(cfg.content, key, bool(ct[key]))
-        for key in ("max_tool_arg_chars", "max_tool_output_chars", "max_thinking_chars"):
+        for key in (
+            "max_tool_arg_chars",
+            "max_tool_output_chars",
+            "max_thinking_chars",
+        ):
             if key in ct:
                 setattr(cfg.content, key, int(ct[key]))
 
@@ -609,23 +718,31 @@ def load_config(
     flt = data.get("filters") or {}
     if isinstance(flt, dict):
         if "include_projects" in flt:
-            cfg.filters.include_projects = [str(p) for p in flt["include_projects"]]
+            cfg.filters.include_projects = [
+                str(p) for p in flt["include_projects"]
+            ]
         if "exclude_projects" in flt:
-            cfg.filters.exclude_projects = [str(p) for p in flt["exclude_projects"]]
+            cfg.filters.exclude_projects = [
+                str(p) for p in flt["exclude_projects"]
+            ]
 
     red = data.get("redaction") or {}
     if isinstance(red, dict):
         if "enabled" in red:
             cfg.redaction.enabled = bool(red["enabled"])
         if "extra_patterns" in red:
-            cfg.redaction.extra_patterns = [str(p) for p in red["extra_patterns"]]
+            cfg.redaction.extra_patterns = [
+                str(p) for p in red["extra_patterns"]
+            ]
 
     m = data.get("mcp") or {}
     if isinstance(m, dict):
         if "auto_refresh" in m:
             cfg.mcp.auto_refresh = bool(m["auto_refresh"])
         if "refresh_cooldown_seconds" in m:
-            cfg.mcp.refresh_cooldown_seconds = int(m["refresh_cooldown_seconds"])
+            cfg.mcp.refresh_cooldown_seconds = int(
+                m["refresh_cooldown_seconds"]
+            )
 
     hk = data.get("hooks") or {}
     if isinstance(hk, dict) and hk.get("post_sync_command"):
@@ -659,11 +776,17 @@ def load_config(
         lc = emb.get("llama_cpp") or {}
         if isinstance(lc, dict):
             if "binary" in lc and lc["binary"]:
-                cfg.embeddings.llama_cpp.binary = str(_expand_path(lc["binary"]))
+                cfg.embeddings.llama_cpp.binary = str(
+                    _expand_path(lc["binary"])
+                )
             if "model_path" in lc and lc["model_path"]:
-                cfg.embeddings.llama_cpp.model_path = _expand_path(lc["model_path"])
+                cfg.embeddings.llama_cpp.model_path = _expand_path(
+                    lc["model_path"]
+                )
             if "hf_repo" in lc:
-                cfg.embeddings.llama_cpp.hf_repo = str(lc["hf_repo"]) if lc["hf_repo"] else None
+                cfg.embeddings.llama_cpp.hf_repo = (
+                    str(lc["hf_repo"]) if lc["hf_repo"] else None
+                )
             if "host" in lc and lc["host"]:
                 cfg.embeddings.llama_cpp.host = str(lc["host"])
             if "port" in lc:
@@ -675,13 +798,17 @@ def load_config(
                 if key in lc:
                     setattr(cfg.embeddings.llama_cpp, key, int(lc[key]))
             if "pooling" in lc:
-                cfg.embeddings.llama_cpp.pooling = str(lc["pooling"]) if lc["pooling"] else None
+                cfg.embeddings.llama_cpp.pooling = (
+                    str(lc["pooling"]) if lc["pooling"] else None
+                )
             if "gpu_layers" in lc and lc["gpu_layers"] is not None:
                 cfg.embeddings.llama_cpp.gpu_layers = int(lc["gpu_layers"])
             if "threads" in lc and lc["threads"] is not None:
                 cfg.embeddings.llama_cpp.threads = int(lc["threads"])
             if "extra_args" in lc and lc["extra_args"] is not None:
-                cfg.embeddings.llama_cpp.extra_args = [str(x) for x in lc["extra_args"]]
+                cfg.embeddings.llama_cpp.extra_args = [
+                    str(x) for x in lc["extra_args"]
+                ]
             if "startup_timeout_seconds" in lc:
                 cfg.embeddings.llama_cpp.startup_timeout_seconds = float(
                     lc["startup_timeout_seconds"]
@@ -709,14 +836,21 @@ def load_config(
         if rt.get("external_command"):
             cfg.retriever.external_command = str(rt["external_command"])
         if "external_timeout_seconds" in rt:
-            cfg.retriever.external_timeout_seconds = int(rt["external_timeout_seconds"])
+            cfg.retriever.external_timeout_seconds = int(
+                rt["external_timeout_seconds"]
+            )
         if "mode" in rt and rt["mode"]:
             cfg.retriever.mode = str(rt["mode"])
         for key in ("rrf_k", "fts_weight", "vector_weight"):
             if key in rt:
                 setattr(cfg.retriever, key, float(rt[key]))
-        if "vector_score_threshold" in rt and rt["vector_score_threshold"] is not None:
-            cfg.retriever.vector_score_threshold = float(rt["vector_score_threshold"])
+        if (
+            "vector_score_threshold" in rt
+            and rt["vector_score_threshold"] is not None
+        ):
+            cfg.retriever.vector_score_threshold = float(
+                rt["vector_score_threshold"]
+            )
         if "candidate_multiplier" in rt:
             cfg.retriever.candidate_multiplier = int(rt["candidate_multiplier"])
         if "deduplicate" in rt:
@@ -738,7 +872,9 @@ def load_config(
                 setattr(cfg.retriever, key, float(rt[key]))
         if "graph_ranker" in rt:
             cfg.retriever.graph_ranker = str(rt["graph_ranker"])
-        if "graph_relation_weights" in rt and isinstance(rt["graph_relation_weights"], dict):
+        if "graph_relation_weights" in rt and isinstance(
+            rt["graph_relation_weights"], dict
+        ):
             merged = dict(cfg.retriever.graph_relation_weights)
             for rel, weight in rt["graph_relation_weights"].items():
                 merged[str(rel)] = float(weight)
@@ -812,29 +948,37 @@ def load_config(
                         slug=str(slug),
                         root=str(_expand_path(pdata["root"])),
                         name=pdata.get("name"),
-                        aliases=[str(_expand_path(x)) for x in (pdata.get("aliases") or [])],
+                        aliases=[
+                            str(_expand_path(x))
+                            for x in (pdata.get("aliases") or [])
+                        ],
                         globs=[str(x) for x in (pdata.get("globs") or [])],
                     )
                 )
 
     if cfg.embeddings.provider not in VALID_EMBEDDING_PROVIDERS:
         raise ValueError(
-            f"Invalid embeddings.provider {cfg.embeddings.provider!r}; expected one of {VALID_EMBEDDING_PROVIDERS}"
+            f"Invalid embeddings.provider {cfg.embeddings.provider!r}; "
+            f"expected one of {VALID_EMBEDDING_PROVIDERS}"
         )
     if cfg.retriever.mode not in VALID_RETRIEVER_MODES:
         raise ValueError(
-            f"Invalid retriever.mode {cfg.retriever.mode!r}; expected one of {VALID_RETRIEVER_MODES}"
+            f"Invalid retriever.mode {cfg.retriever.mode!r}; "
+            f"expected one of {VALID_RETRIEVER_MODES}"
         )
     if cfg.rerank.provider not in VALID_RERANK_PROVIDERS:
         raise ValueError(
-            f"Invalid rerank.provider {cfg.rerank.provider!r}; expected one of {VALID_RERANK_PROVIDERS}"
+            f"Invalid rerank.provider {cfg.rerank.provider!r}; "
+            f"expected one of {VALID_RERANK_PROVIDERS}"
         )
     if cfg.rerank.max_candidates < 1:
         raise ValueError("rerank.max_candidates must be >= 1")
     if cfg.rerank.max_input_tokens < 1:
         raise ValueError("rerank.max_input_tokens must be >= 1")
     if cfg.enrichment.enabled and not cfg.enrichment.model:
-        raise ValueError("enrichment.model is required when enrichment.enabled is true")
+        raise ValueError(
+            "enrichment.model is required when enrichment.enabled is true"
+        )
     if cfg.enrichment.max_context_tokens < 1:
         raise ValueError("enrichment.max_context_tokens must be >= 1")
     if cfg.enrichment.neighbor_chars < 0:
@@ -846,7 +990,9 @@ def load_config(
     if cfg.claims.max_tokens < 1:
         raise ValueError("claims.max_tokens must be >= 1")
     if cfg.entities.enabled and not cfg.entities.model:
-        raise ValueError("entities.model is required when entities.enabled is true")
+        raise ValueError(
+            "entities.model is required when entities.enabled is true"
+        )
     if cfg.entities.max_entities_per_chunk < 1:
         raise ValueError("entities.max_entities_per_chunk must be >= 1")
     if cfg.entities.max_relations_per_chunk < 0:
@@ -858,7 +1004,9 @@ def load_config(
     if cfg.embeddings.max_input_tokens < 1:
         raise ValueError("embeddings.max_input_tokens must be >= 1")
     if cfg.embeddings.chunking_strategy not in ("per_chunk", "late_window"):
-        raise ValueError("embeddings.chunking_strategy must be 'per_chunk' or 'late_window'")
+        raise ValueError(
+            "embeddings.chunking_strategy must be 'per_chunk' or 'late_window'"
+        )
     if cfg.embeddings.late_context_tokens < 0:
         raise ValueError("embeddings.late_context_tokens must be >= 0")
     if cfg.qdrant.upsert_batch_size < 1:
@@ -882,7 +1030,9 @@ def load_config(
         raise ValueError("retriever.graph_ppr_damping must be in (0, 1)")
     for rel, weight in cfg.retriever.graph_relation_weights.items():
         if weight < 0:
-            raise ValueError(f"retriever.graph_relation_weights[{rel}] must be >= 0")
+            raise ValueError(
+                f"retriever.graph_relation_weights[{rel}] must be >= 0"
+            )
     if cfg.chunking.passage_tokens < 1:
         raise ValueError("chunking.passage_tokens must be >= 1")
 

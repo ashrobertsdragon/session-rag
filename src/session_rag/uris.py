@@ -10,6 +10,8 @@ SCHEME = "session-rag"
 
 @dataclass(slots=True)
 class EvidenceRef:
+    """Parsed session-rag evidence URI with its components."""
+
     kind: str
     project_slug: str
     session_uid: str | None = None
@@ -31,7 +33,10 @@ def session_turns_uri(
     turn_start: int | None = None,
     turn_end: int | None = None,
 ) -> str:
-    base = f"{SCHEME}://{_segment(project_slug)}/sessions/{_segment(session_uid)}"
+    """Build a session-rag URI for a session or turn range."""
+    base = (
+        f"{SCHEME}://{_segment(project_slug)}/sessions/{_segment(session_uid)}"
+    )
     if turn_start is None and turn_end is None:
         return base
     if turn_start is None or turn_end is None:
@@ -41,7 +46,10 @@ def session_turns_uri(
     return f"{base}/turns/{turn_start}-{turn_end}"
 
 
-def chunk_uri(project_slug: str, chunk_id: str, passage_id: str | None = None) -> str:
+def chunk_uri(
+    project_slug: str, chunk_id: str, passage_id: str | None = None
+) -> str:
+    """Build a session-rag URI for a chunk, optional passage."""
     uri = f"{SCHEME}://{_segment(project_slug)}/chunks/{_segment(chunk_id)}"
     if passage_id:
         uri += f"#{_segment(passage_id)}"
@@ -49,18 +57,22 @@ def chunk_uri(project_slug: str, chunk_id: str, passage_id: str | None = None) -
 
 
 def artifact_uri(project_slug: str, artifact_uid: str) -> str:
+    """Build a session-rag URI for an artifact."""
     return f"{SCHEME}://{_segment(project_slug)}/artifacts/{_segment(artifact_uid)}"
 
 
 def topics_uri(project_slug: str, branch: str) -> str:
+    """Build a session-rag URI for a branch topic."""
     return f"{SCHEME}://{_segment(project_slug)}/topics/{_segment(branch)}"
 
 
 def entities_uri(project_slug: str, entity_id: str) -> str:
+    """Build a session-rag URI for an entity."""
     return f"{SCHEME}://{_segment(project_slug)}/entities/{_segment(entity_id)}"
 
 
 def parse_evidence_uri(uri: str) -> EvidenceRef:
+    """Parse a session-rag URI into an EvidenceRef record."""
     text = uri.strip()
     if "#" in text:
         text = text.split("#", 1)[0]
@@ -80,7 +92,9 @@ def parse_evidence_uri(uri: str) -> EvidenceRef:
         if not session_uid:
             raise ValueError(f"Invalid evidence URI shape in {uri!r}")
         if len(parts) == 3:
-            return EvidenceRef(kind="session_turns", project_slug=slug, session_uid=session_uid)
+            return EvidenceRef(
+                kind="session_turns", project_slug=slug, session_uid=session_uid
+            )
         if len(parts) == 5 and parts[3] == "turns":
             bounds = parts[4].split("-")
             if len(bounds) != 2:
@@ -101,11 +115,19 @@ def parse_evidence_uri(uri: str) -> EvidenceRef:
             )
         raise ValueError(f"Invalid evidence URI shape in {uri!r}")
     if kind == "chunks" and len(parts) == 3 and parts[2]:
-        return EvidenceRef(kind="chunk", project_slug=slug, chunk_id=unquote(parts[2]))
+        return EvidenceRef(
+            kind="chunk", project_slug=slug, chunk_id=unquote(parts[2])
+        )
     if kind == "artifacts" and len(parts) == 3 and parts[2]:
-        return EvidenceRef(kind="artifact", project_slug=slug, artifact_uid=unquote(parts[2]))
+        return EvidenceRef(
+            kind="artifact", project_slug=slug, artifact_uid=unquote(parts[2])
+        )
     if kind == "topics" and len(parts) == 3 and parts[2]:
-        return EvidenceRef(kind="topic", project_slug=slug, branch=unquote(parts[2]))
+        return EvidenceRef(
+            kind="topic", project_slug=slug, branch=unquote(parts[2])
+        )
     if kind == "entities" and len(parts) == 3 and parts[2]:
-        return EvidenceRef(kind="entity", project_slug=slug, entity_id=unquote(parts[2]))
+        return EvidenceRef(
+            kind="entity", project_slug=slug, entity_id=unquote(parts[2])
+        )
     raise ValueError(f"Invalid evidence URI shape in {uri!r}")

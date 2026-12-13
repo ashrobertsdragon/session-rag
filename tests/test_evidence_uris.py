@@ -22,7 +22,9 @@ from session_rag.uris import (
 
 
 def test_proposal_example_parses() -> None:
-    ref = parse_evidence_uri("session-rag://rag/sessions/claude:default:abc123/turns/15-23")
+    ref = parse_evidence_uri(
+        "session-rag://rag/sessions/claude:default:abc123/turns/15-23"
+    )
     assert ref.kind == "session_turns"
     assert ref.project_slug == "rag"
     assert ref.session_uid == "claude:default:abc123"
@@ -41,8 +43,13 @@ def test_builders_round_trip() -> None:
     assert chunk == "session-rag://eval-history/chunks/eval-a1"
     assert parse_evidence_uri(chunk).chunk_id == "eval-a1"
     assert parse_evidence_uri(chunk_uri("s", "c1", "c1:p0")).chunk_id == "c1"
-    art = artifact_uri("eval-history", "codex:default:memory:notes/deep note.md")
-    assert parse_evidence_uri(art).artifact_uid == "codex:default:memory:notes/deep note.md"
+    art = artifact_uri(
+        "eval-history", "codex:default:memory:notes/deep note.md"
+    )
+    assert (
+        parse_evidence_uri(art).artifact_uid
+        == "codex:default:memory:notes/deep note.md"
+    )
 
 
 def test_builders_reject_bad_ranges() -> None:
@@ -95,7 +102,9 @@ def _hit() -> SearchHit:
 
 
 def test_hit_payloads_carry_uris() -> None:
-    assert _hit().to_dict()["uri"] == "session-rag://eval-history/chunks/eval-a1"
+    assert (
+        _hit().to_dict()["uri"] == "session-rag://eval-history/chunks/eval-a1"
+    )
     session_hit = SummaryHit(
         summary_id="summary:session:x",
         level="session",
@@ -112,7 +121,10 @@ def test_hit_payloads_carry_uris() -> None:
         snippet="s",
         text="t",
     )
-    assert session_hit.to_dict()["uri"] == "session-rag://eval-history/sessions/muse:default:s1"
+    assert (
+        session_hit.to_dict()["uri"]
+        == "session-rag://eval-history/sessions/muse:default:s1"
+    )
     artifact_hit = SummaryHit(
         summary_id="summary:artifact:x",
         level="session",
@@ -171,7 +183,10 @@ def test_read_evidence_uri_dispatches(tmp_path: Path) -> None:
     assert art is not None
     assert art["artifact_uid"] == artifacts[0]["artifact_uid"]
     assert reader.read_evidence_uri(chunk_uri(slug, "missing")) is None
-    assert reader.read_evidence_uri(session_turns_uri(slug, "muse:default:ghost")) is None
+    assert (
+        reader.read_evidence_uri(session_turns_uri(slug, "muse:default:ghost"))
+        is None
+    )
     with pytest.raises(ValueError):
         reader.read_evidence_uri("session-rag://s/episodes/e1")
 
@@ -183,9 +198,13 @@ def test_search_and_detail_payloads_carry_uris(tmp_path: Path) -> None:
     for hit in hits:
         assert hit.to_dict()["uri"].startswith(f"session-rag://{slug}/chunks/")
     _, sessions = reader.list_sessions(slug)
-    detail = reader.get_session_turns(slug, sessions[0]["session_uid"], turn_start=0, turn_end=0)
+    detail = reader.get_session_turns(
+        slug, sessions[0]["session_uid"], turn_start=0, turn_end=0
+    )
     assert detail is not None
-    assert detail["uri"] == session_turns_uri(slug, sessions[0]["session_uid"], 0, 0)
+    assert detail["uri"] == session_turns_uri(
+        slug, sessions[0]["session_uid"], 0, 0
+    )
     _, artifacts = reader.list_artifacts(slug)
     assert artifacts[0]["uri"].startswith(f"session-rag://{slug}/artifacts/")
     full = reader.get_artifact(slug, artifacts[0]["artifact_uid"])
@@ -225,7 +244,9 @@ def test_mcp_templates_registered_and_readable(tmp_path: Path) -> None:
     assert ranged["data"]["uri"] == session_turns_uri(slug, uid, 0, 0)
     missing = _read_resource(server, chunk_uri(slug, "ghost"))
     assert missing["data"]["found"] is False
-    bad_range = _read_resource(server, f"session-rag://{slug}/sessions/{uid}/turns/xyz")
+    bad_range = _read_resource(
+        server, f"session-rag://{slug}/sessions/{uid}/turns/xyz"
+    )
     assert bad_range["data"]["found"] is False
 
 

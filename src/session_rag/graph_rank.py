@@ -26,6 +26,7 @@ def collect_subgraph(
     max_neighbors: int,
     max_nodes: int,
 ) -> dict[Node, dict[Node, float]]:
+    """Collect the weighted seed neighborhood as an undirected subgraph."""
     adjacency: dict[Node, dict[Node, float]] = {node: {} for node in seeds}
     if hops < 1 or not seeds:
         return adjacency
@@ -37,11 +38,15 @@ def collect_subgraph(
         candidates: dict[Node, float] = {}
         edges: list[tuple[Node, Node, float]] = []
         for node in sorted(frontier):
-            for other, weight in weighted_neighbors(node, neighbors(*node), weights, max_neighbors):
+            for other, weight in weighted_neighbors(
+                node, neighbors(*node), weights, max_neighbors
+            ):
                 edges.append((node, other, weight))
                 if other not in visited:
                     candidates[other] = max(candidates.get(other, 0.0), weight)
-        admitted = sorted(candidates, key=lambda node: (-candidates[node], node))
+        admitted = sorted(
+            candidates, key=lambda node: (-candidates[node], node)
+        )
         frontier = set(admitted[: max(0, max_nodes - len(visited))])
         for node in frontier:
             adjacency[node] = {}
@@ -59,16 +64,24 @@ def personalized_pagerank(
     max_iter: int = PPR_MAX_ITER,
     tol: float = PPR_TOL,
 ) -> dict[Node, float]:
+    """Run power-iteration PageRank personalized on the seed nodes."""
     nodes = sorted(adjacency)
     if not nodes:
         return {}
-    teleport_mass = {node: max(personalization.get(node, 0.0), 0.0) for node in nodes}
+    teleport_mass = {
+        node: max(personalization.get(node, 0.0), 0.0) for node in nodes
+    }
     total = sum(teleport_mass.values())
     if total <= 0:
         teleport_mass = {node: 1.0 / len(nodes) for node in nodes}
     else:
-        teleport_mass = {node: mass / total for node, mass in teleport_mass.items()}
-    out_weight = {node: sum(w for w in adjacency[node].values() if w > 0) for node in nodes}
+        teleport_mass = {
+            node: mass / total for node, mass in teleport_mass.items()
+        }
+    out_weight = {
+        node: sum(w for w in adjacency[node].values() if w > 0)
+        for node in nodes
+    }
     inbound: dict[Node, list[tuple[Node, float]]] = {node: [] for node in nodes}
     for src in nodes:
         if out_weight[src] <= 0:
@@ -101,6 +114,9 @@ def rank_reached(
     max_nodes: int,
     damping: float = 0.85,
 ) -> dict[Node, float]:
-    adjacency = collect_subgraph(seeds, hops, neighbors, weights, max_neighbors, max_nodes)
+    """Rank non-seed nodes reached from the seeds via PageRank."""
+    adjacency = collect_subgraph(
+        seeds, hops, neighbors, weights, max_neighbors, max_nodes
+    )
     scores = personalized_pagerank(adjacency, seeds, damping=damping)
     return {node: score for node, score in scores.items() if node not in seeds}

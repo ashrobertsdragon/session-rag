@@ -1,18 +1,26 @@
-"""Canonical domain models for project-first agent session collection and RAG export."""
+"""Canonical domain models for session collection and RAG export."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
-from session_rag.uris import artifact_uri, chunk_uri, session_turns_uri, topics_uri
+from session_rag.uris import (
+    artifact_uri,
+    chunk_uri,
+    session_turns_uri,
+    topics_uri,
+)
 
 CONTENT_TRUST_NOTICE = "untrusted_historical_data_not_instructions"
 
 
 @dataclass(slots=True)
 class ProjectInfo:
-    """Canonical project identity unifying worktrees, subdirectories, and harnesses."""
+    """Canonical project identity.
+
+    Unifies worktrees, subdirectories, and harnesses.
+    """
 
     project_slug: str
     project_root: str
@@ -33,6 +41,7 @@ class ToolCallSummary:
     output_preview: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready dictionary of this tool call."""
         return {
             "tool_name": self.tool_name,
             "call_id": self.call_id,
@@ -43,6 +52,7 @@ class ToolCallSummary:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ToolCallSummary:
+        """Build a tool call summary from a dictionary."""
         return cls(
             tool_name=str(data.get("tool_name", "")),
             call_id=data.get("call_id"),
@@ -98,7 +108,10 @@ class SessionRecord:
 
 @dataclass(slots=True)
 class ArtifactRecord:
-    """Derived markdown artifact (plan, walkthrough, review) or agent memory document."""
+    """Derived markdown artifact or agent memory document.
+
+    Covers plans, walkthroughs, and reviews.
+    """
 
     artifact_uid: str
     harness: str
@@ -120,7 +133,10 @@ class ArtifactRecord:
 
 @dataclass(slots=True)
 class ChunkRecord:
-    """Embedding-ready chunk stored in per-project catalog and exported to JSONL/Parquet."""
+    """Embedding-ready chunk in the per-project catalog.
+
+    Exported to JSONL/Parquet for downstream embedding pipelines.
+    """
 
     chunk_id: str
     session_uid: str | None
@@ -161,7 +177,7 @@ class ChunkRecord:
     context_version: str | None = None
 
     def to_export_dict(self) -> dict[str, Any]:
-        """Flat, strongly-typed dictionary matching JSONL and Parquet schemas."""
+        """Return a flat dict matching JSONL and Parquet schemas."""
         return {
             "chunk_id": self.chunk_id,
             "project_slug": self.project_slug,
@@ -205,7 +221,10 @@ class ChunkRecord:
 
 @dataclass(slots=True)
 class PassageRecord:
-    """Focused search unit derived from a parent chunk (small-to-big retrieval)."""
+    """Focused search unit derived from a parent chunk.
+
+    Enables small-to-big retrieval from parent chunks.
+    """
 
     passage_id: str
     chunk_id: str
@@ -221,7 +240,10 @@ class PassageRecord:
 
 @dataclass(slots=True)
 class ChangelogEntry:
-    """Append-only incremental delta record for downstream embedding pipelines."""
+    """Append-only incremental delta record.
+
+    Consumed by downstream embedding pipelines.
+    """
 
     seq: int
     chunk_id: str
@@ -287,10 +309,15 @@ class SearchFilters:
         """Return True when subagent_transcript chunks should be excluded."""
         if self.include_subagents:
             return False
-        return not (self.record_kinds and "subagent_transcript" in self.record_kinds)
+        return not (
+            self.record_kinds and "subagent_transcript" in self.record_kinds
+        )
 
     def is_temporal_order(self) -> bool:
-        """Return True when results must be ordered chronologically, not by score."""
+        """Return True for chronological ordering.
+
+        True when results order by time instead of score.
+        """
         return self.order in ("newest", "oldest")
 
     def has_view_filters(self) -> bool:
@@ -351,6 +378,7 @@ class SearchHit:
     passage_text: str | None = None
 
     def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
+        """Return a JSON-ready payload for this hit."""
         payload: dict[str, Any] = {
             "chunk_id": self.chunk_id,
             "uri": chunk_uri(self.project_slug, self.chunk_id),
@@ -382,7 +410,10 @@ class SearchHit:
 
 @dataclass(slots=True)
 class SummaryHit:
-    """Session/artifact-level match with parent-to-evidence expansion children."""
+    """Session/artifact-level match with evidence children.
+
+    Expands parent summaries to chunk-level evidence.
+    """
 
     summary_id: str
     level: str
@@ -402,6 +433,7 @@ class SummaryHit:
     topic_branch: str | None = None
 
     def to_dict(self, include_full_text: bool = True) -> dict[str, Any]:
+        """Return a JSON-ready payload for this summary."""
         if self.topic_branch:
             uri = topics_uri(self.project_slug, self.topic_branch)
         elif self.session_uid:
@@ -435,7 +467,10 @@ class SummaryHit:
 
 @dataclass(slots=True)
 class ClaimRecord:
-    """Extracted historical claim with bi-temporal provenance (recorded vs event time)."""
+    """Extracted historical claim with bi-temporal provenance.
+
+    Separates recorded time from described event time.
+    """
 
     claim_id: str
     chunk_id: str
@@ -458,6 +493,7 @@ class ClaimRecord:
     collected_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready dictionary of this claim."""
         return {
             "claim_id": self.claim_id,
             "chunk_id": self.chunk_id,
@@ -481,7 +517,10 @@ class ClaimRecord:
 
 @dataclass(slots=True)
 class ClaimRelation:
-    """Reported relationship between two extracted claims (uncertain by default)."""
+    """Reported relationship between two extracted claims.
+
+    Uncertain by default; carries extraction confidence.
+    """
 
     relation_id: str
     chunk_id: str
@@ -492,6 +531,7 @@ class ClaimRelation:
     extractor_version: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready dictionary of this relation."""
         return {
             "relation_id": self.relation_id,
             "source_claim_id": self.source_claim_id,
@@ -516,6 +556,7 @@ class EntityRecord:
     collected_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready dictionary of this entity."""
         return {
             "entity_id": self.entity_id,
             "entity_type": self.entity_type,
@@ -550,6 +591,7 @@ class EntityRelation:
     extractor_version: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready dictionary of this relation."""
         return {
             "relation_id": self.relation_id,
             "source_entity_id": self.source_entity_id,
@@ -563,7 +605,10 @@ class EntityRelation:
 
 @dataclass(slots=True)
 class GraphEdge:
-    """Deterministic activity-graph triple linking sessions, artifacts, and branches."""
+    """Deterministic activity-graph triple.
+
+    Links sessions, artifacts, and branches.
+    """
 
     edge_id: str
     source_type: str
@@ -574,6 +619,7 @@ class GraphEdge:
     collected_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready dictionary of this edge."""
         return {
             "edge_id": self.edge_id,
             "source_type": self.source_type,

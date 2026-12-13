@@ -1,4 +1,7 @@
-"""OpenAI-compatible /v1/embeddings HTTP provider (OpenAI, OpenRouter, Ollama, vLLM, llama-server)."""
+"""OpenAI-compatible embeddings HTTP provider.
+
+Supports OpenAI, OpenRouter, Ollama, vLLM, and llama-server.
+"""
 
 from __future__ import annotations
 
@@ -42,13 +45,17 @@ class OpenAICompatibleEmbedder:
         for_query: bool = False,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        """Configure the endpoint client, auth headers, and retries."""
         self.cfg = cfg
         self.base_url = (base_url or cfg.effective_base_url()).rstrip("/")
         self.for_query = for_query
         self.counter = get_token_counter()
 
         need_key = (
-            (not _is_localhost(self.base_url) and cfg.provider == "openai_compatible")
+            (
+                not _is_localhost(self.base_url)
+                and cfg.provider == "openai_compatible"
+            )
             if require_api_key is None
             else require_api_key
         )
@@ -57,14 +64,17 @@ class OpenAICompatibleEmbedder:
             env_hint = cfg.api_key_env or "OPENAI_API_KEY"
             raise EmbeddingConfigError(
                 f"API key required for embedding endpoint {self.base_url}; "
-                f"set environment variable {env_hint} or configure embeddings.api_key."
+                f"set environment variable {env_hint} or configure "
+                "embeddings.api_key."
             )
 
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        timeout = cfg.query_timeout_seconds if for_query else cfg.timeout_seconds
+        timeout = (
+            cfg.query_timeout_seconds if for_query else cfg.timeout_seconds
+        )
         self._max_retries = 0 if for_query else max(0, cfg.max_retries)
         self._client = httpx.Client(
             timeout=timeout,
@@ -73,15 +83,20 @@ class OpenAICompatibleEmbedder:
         )
 
     def close(self) -> None:
+        """Close the underlying HTTP client."""
         self._client.close()
 
     def __enter__(self) -> OpenAICompatibleEmbedder:
+        """Return this embedder as a context manager."""
         return self
 
     def __exit__(self, *args: Any) -> None:
+        """Close the embedder on context manager exit."""
         self.close()
 
-    def _retry_delay(self, attempt: int, resp: httpx.Response | None = None) -> float:
+    def _retry_delay(
+        self, attempt: int, resp: httpx.Response | None = None
+    ) -> float:
         if resp is not None:
             ra = resp.headers.get("Retry-After")
             if ra:
@@ -117,15 +132,19 @@ class OpenAICompatibleEmbedder:
             if resp.status_code == 200:
                 break
 
-            if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_retries:
+            if (
+                resp.status_code in _RETRYABLE_STATUS_CODES
+                and attempt < self._max_retries
+            ):
                 time.sleep(self._retry_delay(attempt, resp))
                 continue
 
             body_preview = resp.text[:300].strip()
             raise EmbeddingError(
-                f"Embedding request to {url} failed with HTTP {resp.status_code}: {body_preview}"
+                f"Embedding request to {url} failed "
+                f"with HTTP {resp.status_code}: {body_preview}"
             )
-        else:  # pragma: no cover - defensive
+        else:
             raise EmbeddingConnectionError(
                 f"Failed to connect to embedding endpoint {url}: {last_exc}"
             )
@@ -134,23 +153,31 @@ class OpenAICompatibleEmbedder:
         try:
             body = resp.json()
         except ValueError as exc:
-            raise EmbeddingError(f"Invalid JSON from embedding endpoint {url}: {exc}") from exc
+            raise EmbeddingError(
+                f"Invalid JSON from embedding endpoint {url}: {exc}"
+            ) from exc
 
         data = body.get("data")
         if not isinstance(data, list) or len(data) != len(batch):
             got = len(data) if isinstance(data, list) else type(data).__name__
             raise EmbeddingError(
-                f"Embedding response count mismatch from {url}: expected {len(batch)}, got {got}"
+                f"Embedding response count mismatch from {url}: "
+                f"expected {len(batch)}, got {got}"
             )
 
         indexed: list[tuple[int, list[float]]] = []
         for pos, item in enumerate(data):
-            if not isinstance(item, dict) or not isinstance(item.get("embedding"), list):
-                raise EmbeddingError(f"Malformed embedding item at position {pos} from {url}")
+            if not isinstance(item, dict) or not isinstance(
+                item.get("embedding"), list
+            ):
+                raise EmbeddingError(
+                    f"Malformed embedding item at position {pos} from {url}"
+                )
             raw_vec = [float(x) for x in item["embedding"]]
             if not raw_vec:
                 raise EmbeddingError(
-                    f"Empty embedding vector returned at position {pos} from {url}"
+                    f"Empty embedding vector returned "
+                    f"at position {pos} from {url}"
                 )
             idx = int(item.get("index", pos))
             indexed.append((idx, raw_vec))
@@ -162,7 +189,8 @@ class OpenAICompatibleEmbedder:
         for pos, vec in enumerate(vectors):
             if len(vec) != expected_dim:
                 raise EmbeddingError(
-                    f"Embedding dimension mismatch at item {pos}: expected {expected_dim}, got {len(vec)}"
+                    f"Embedding dimension mismatch at item {pos}: "
+                    f"expected {expected_dim}, got {len(vec)}"
                 )
 
         if self.cfg.normalize:
@@ -170,6 +198,7 @@ class OpenAICompatibleEmbedder:
         return vectors
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embed documents with prefixing and batching."""
         if not texts:
             return []
 
@@ -200,6 +229,7 @@ class OpenAICompatibleEmbedder:
         return out
 
     def embed_query(self, text: str) -> list[float]:
+        """Embed a single query with the query prefix."""
         prep, _ = prepare_text_for_embedding(
             text,
             self.cfg.query_prefix,
@@ -209,6 +239,7 @@ class OpenAICompatibleEmbedder:
         return self._post_embeddings([prep])[0]
 
     def health_check(self) -> dict[str, Any]:
+        """Probe the /models endpoint and report status."""
         url = f"{self.base_url}/models"
         try:
             resp = self._client.get(url, timeout=self.cfg.query_timeout_seconds)

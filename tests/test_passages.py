@@ -10,7 +10,12 @@ import pytest
 
 from session_rag.chunking import get_token_counter, split_passages
 from session_rag.config import AppConfig, load_config
-from session_rag.eval import build_eval_catalog, load_eval_set, run_eval
+from session_rag.eval import (
+    EvalReport,
+    build_eval_catalog,
+    load_eval_set,
+    run_eval,
+)
 from session_rag.mcp_server import create_mcp_server
 from session_rag.models import SearchFilters, SessionRecord
 from session_rag.pipeline import SyncPipeline
@@ -95,7 +100,9 @@ def test_upsert_builds_passages(tmp_path: Path) -> None:
         rows = catalog.con.execute(
             "SELECT passage_id, passage_index, token_count FROM passages ORDER BY passage_index"
         ).fetchall()
-        assert [r[0] for r in rows] == [f"c-long:p{i}" for i in range(len(expected))]
+        assert [r[0] for r in rows] == [
+            f"c-long:p{i}" for i in range(len(expected))
+        ]
         assert [r[1] for r in rows] == list(range(len(expected)))
         assert all(int(r[2]) > 0 for r in rows)
         fts = catalog.con.execute(
@@ -121,10 +128,16 @@ def _passage_cfg(tmp_path: Path) -> tuple[AppConfig, str]:
     return cfg, eval_set.project_slug
 
 
-def test_passage_search_expands_parent_with_focused_snippet(tmp_path: Path) -> None:
+def test_passage_search_expands_parent_with_focused_snippet(
+    tmp_path: Path,
+) -> None:
     cfg, slug = _passage_cfg(tmp_path)
     hits = HybridRetriever(cfg).search(
-        slug, "webhook retry backoff jitter", SearchFilters(), limit=5, level="passage"
+        slug,
+        "webhook retry backoff jitter",
+        SearchFilters(),
+        limit=5,
+        level="passage",
     )
     assert [h.chunk_id for h in hits].count("eval-sp-a1") == 1
     top = hits[0]
@@ -137,21 +150,29 @@ def test_passage_search_expands_parent_with_focused_snippet(tmp_path: Path) -> N
     assert "failover drill" in top.text
 
 
-def test_passage_level_beats_chunk_level_on_diluted_query(tmp_path: Path) -> None:
+def test_passage_level_beats_chunk_level_on_diluted_query(
+    tmp_path: Path,
+) -> None:
     cfg, slug = _passage_cfg(tmp_path)
     retriever = HybridRetriever(cfg)
     query = "webhook retry backoff jitter"
     passage_rank = next(
         i
         for i, h in enumerate(
-            retriever.search(slug, query, SearchFilters(), limit=5, level="passage"), start=1
+            retriever.search(
+                slug, query, SearchFilters(), limit=5, level="passage"
+            ),
+            start=1,
         )
         if h.chunk_id == "eval-sp-a1"
     )
     chunk_rank = next(
         i
         for i, h in enumerate(
-            retriever.search(slug, query, SearchFilters(), limit=5, mode="fts5"), start=1
+            retriever.search(
+                slug, query, SearchFilters(), limit=5, mode="fts5"
+            ),
+            start=1,
         )
         if h.chunk_id == "eval-sp-a1"
     )
@@ -159,7 +180,9 @@ def test_passage_level_beats_chunk_level_on_diluted_query(tmp_path: Path) -> Non
     assert chunk_rank > passage_rank
 
 
-def test_passage_reranker_scores_focused_text_and_precedes_unscored_hits(tmp_path: Path) -> None:
+def test_passage_reranker_scores_focused_text_and_precedes_unscored_hits(
+    tmp_path: Path,
+) -> None:
     cfg, slug = _passage_cfg(tmp_path)
     cfg.retriever.mmr_lambda = 0.7
 
@@ -175,7 +198,11 @@ def test_passage_reranker_scores_focused_text_and_precedes_unscored_hits(tmp_pat
 
     retriever = HybridRetriever(cfg, reranker=PartialReranker())
     hits = retriever.search(
-        slug, "webhook retry backoff jitter", SearchFilters(), limit=2, level="passage"
+        slug,
+        "webhook retry backoff jitter",
+        SearchFilters(),
+        limit=2,
+        level="passage",
     )
     assert [hit.chunk_id for hit in hits] == ["eval-sp-b1", "eval-sp-a1"]
     assert hits[0].score == -7.0
@@ -193,7 +220,9 @@ def test_passage_search_respects_filters_and_order(tmp_path: Path) -> None:
         level="passage",
     )
     assert {h.chunk_id for h in hits} == {"eval-sp-b1"}
-    hits = retriever.search(slug, "the", SearchFilters(order="oldest"), limit=5, level="passage")
+    hits = retriever.search(
+        slug, "the", SearchFilters(order="oldest"), limit=5, level="passage"
+    )
     assert [h.chunk_id for h in hits] == [
         "eval-sp-a1",
         "eval-sp-a2",
@@ -202,21 +231,30 @@ def test_passage_search_respects_filters_and_order(tmp_path: Path) -> None:
     ]
 
 
-def _run_passage_eval(tmp_path: Path, level: str):
+def _run_passage_eval(tmp_path: Path, level: str) -> EvalReport:
     cfg = AppConfig(store_dir=tmp_path / "store")
     eval_set = load_eval_set("passage_v1")
     build_eval_catalog(eval_set, cfg)
     retriever = HybridRetriever(cfg)
 
-    def retrieve(query: str, filters: SearchFilters, limit: int, mode: str | None):
+    def retrieve(
+        query: str, filters: SearchFilters, limit: int, mode: str | None
+    ) -> list[str]:
         return [
             h.chunk_id
             for h in retriever.search(
-                eval_set.project_slug, query, filters, limit=limit, mode=mode, level=level
+                eval_set.project_slug,
+                query,
+                filters,
+                limit=limit,
+                mode=mode,
+                level=level,
             )
         ]
 
-    return run_eval(retrieve, eval_set, k_values=(5,), limit=10, default_mode="fts5")
+    return run_eval(
+        retrieve, eval_set, k_values=(5,), limit=10, default_mode="fts5"
+    )
 
 
 def test_passage_eval_delta(tmp_path: Path) -> None:

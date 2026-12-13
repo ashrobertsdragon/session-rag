@@ -1,4 +1,4 @@
-"""Explicit presentation modes and response-wide token budgets for read payloads."""
+"""Presentation modes and token budgets for read payloads."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ type ResultItem = dict[str, JsonValue]
 
 
 class PresentationReport(TypedDict):
+    """Token budget report attached to a presented response."""
+
     tokenizer: str
     used_tokens_estimate: int
     mode: NotRequired[str]
@@ -48,13 +50,16 @@ _STUB_ID_KEYS = (
 
 
 def rendered_cost(item: ResultItem, counter: TokenCounter) -> int:
+    """Measure an item's rendered token cost with a counter."""
     return counter.count(json.dumps(item, ensure_ascii=False, sort_keys=True))
 
 
 def project_hit(item: ResultItem, mode: str) -> ResultItem:
+    """Project one hit into the requested presentation mode."""
     if mode not in VALID_PRESENTATION_MODES:
         raise ValueError(
-            f"Invalid presentation mode {mode!r}; expected one of {VALID_PRESENTATION_MODES}"
+            f"Invalid presentation mode {mode!r}; "
+            f"expected one of {VALID_PRESENTATION_MODES}"
         )
     if mode != "compact":
         return item
@@ -63,7 +68,10 @@ def project_hit(item: ResultItem, mode: str) -> ResultItem:
     if isinstance(children, list):
         slug = str(item.get("project_slug", ""))
         projected["child_chunks"] = [
-            {"chunk_id": child.get("chunk_id"), "uri": chunk_uri(slug, str(child.get("chunk_id")))}
+            {
+                "chunk_id": child.get("chunk_id"),
+                "uri": chunk_uri(slug, str(child.get("chunk_id"))),
+            }
             for child in children
             if isinstance(child, dict) and child.get("chunk_id")
         ]
@@ -71,6 +79,7 @@ def project_hit(item: ResultItem, mode: str) -> ResultItem:
 
 
 def hit_stub(item: ResultItem, omitted_cost: int) -> ResultItem:
+    """Build a stub entry recording an item's omitted token cost."""
     stub = {k: item[k] for k in _STUB_ID_KEYS if k in item}
     stub["truncated"] = True
     stub["omitted_tokens_estimate"] = omitted_cost
@@ -78,7 +87,9 @@ def hit_stub(item: ResultItem, omitted_cost: int) -> ResultItem:
 
 
 def _render_items(items: list[ResultItem], report: PresentationReport) -> str:
-    return json.dumps({"items": items, "presentation": report}, ensure_ascii=False)
+    return json.dumps(
+        {"items": items, "presentation": report}, ensure_ascii=False
+    )
 
 
 def _measure_response(
@@ -87,7 +98,7 @@ def _measure_response(
     render: ResponseRenderer,
     counter: TokenCounter,
 ) -> int:
-    """Count the complete response, accounting for the digits of the estimate itself."""
+    """Count the full response, including the estimate's own digits."""
     report["used_tokens_estimate"] = 0
     measured = counter.count(render(items, report))
     while measured > report["used_tokens_estimate"]:
@@ -105,7 +116,7 @@ def apply_budget(
     render: ResponseRenderer = _render_items,
     mode: str | None = None,
 ) -> tuple[list[ResultItem], PresentationReport]:
-    """Fit a complete prefix, then try stubs for the remaining items in order."""
+    """Fit a full prefix, then stub the remaining items in order."""
     if max_tokens < 1:
         raise ValueError(f"max_tokens must be >= 1, got {max_tokens}")
 
@@ -155,9 +166,14 @@ def present_hits(
     *,
     render: ResponseRenderer = _render_items,
 ) -> tuple[list[ResultItem], PresentationReport]:
+    """Present hits in a mode, applying an optional token budget."""
     projected = [project_hit(item, mode) for item in items]
     if max_tokens is None:
-        report = PresentationReport(mode=mode, tokenizer=counter.name, used_tokens_estimate=0)
+        report = PresentationReport(
+            mode=mode, tokenizer=counter.name, used_tokens_estimate=0
+        )
         _measure_response(projected, report, render, counter)
         return projected, report
-    return apply_budget(projected, max_tokens, counter, render=render, mode=mode)
+    return apply_budget(
+        projected, max_tokens, counter, render=render, mode=mode
+    )

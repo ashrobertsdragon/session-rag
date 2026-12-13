@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from session_rag.config import FilterConfig
-from session_rag.filters import is_sensitive_filename, normalize_workspace_path, project_allowed
+from session_rag.filters import (
+    is_sensitive_filename,
+    normalize_workspace_path,
+    project_allowed,
+)
 from session_rag.models import ProjectInfo
 from session_rag.redaction import Redactor
 
@@ -60,7 +64,9 @@ def test_sensitive_filename_denylist() -> None:
     assert is_sensitive_filename("/home/u/.config/muse/oauth_tokens.json")
     assert is_sensitive_filename("/home/u/.env.production")
     assert is_sensitive_filename("/home/u/server.pem")
-    assert not is_sensitive_filename("/home/u/.codex/sessions/2026/11/20/rollout-123.jsonl")
+    assert not is_sensitive_filename(
+        "/home/u/.codex/sessions/2026/11/20/rollout-123.jsonl"
+    )
     assert not is_sensitive_filename("/home/u/brain/abc/implementation_plan.md")
 
 
@@ -75,6 +81,12 @@ def test_project_filters_and_uri_normalization() -> None:
         project_name="monorepo",
     )
     assert project_allowed(proj, FilterConfig())
-    assert project_allowed(proj, FilterConfig(include_projects=["*/ProsePal/*"]))
-    assert not project_allowed(proj, FilterConfig(include_projects=["*/other/*"]))
-    assert not project_allowed(proj, FilterConfig(exclude_projects=["prosepal-monorepo"]))
+    assert project_allowed(
+        proj, FilterConfig(include_projects=["*/ProsePal/*"])
+    )
+    assert not project_allowed(
+        proj, FilterConfig(include_projects=["*/other/*"])
+    )
+    assert not project_allowed(
+        proj, FilterConfig(exclude_projects=["prosepal-monorepo"])
+    )

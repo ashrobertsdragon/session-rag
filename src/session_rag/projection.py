@@ -41,6 +41,7 @@ _MAX_FILENAME_BASE = 220
 
 
 def safe_filename(value: str, used: set[str]) -> str:
+    """Build a collision-free percent-encoded filename for a value."""
     name = quote(value, safe="")
     if not name or name in {".", ".."}:
         name = "_empty"
@@ -62,7 +63,10 @@ def safe_filename(value: str, used: set[str]) -> str:
 
 def _write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -120,10 +124,13 @@ def _project_sessions(cat: ProjectCatalog, slug: str) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def _project_session_turns(cat: ProjectCatalog, session_uid: str) -> list[dict[str, Any]]:
+def _project_session_turns(
+    cat: ProjectCatalog, session_uid: str
+) -> list[dict[str, Any]]:
     rows = cat.con.execute(
         """
-        SELECT turn_index, role, timestamp, model, text, thinking, tool_calls_json
+        SELECT turn_index, role, timestamp, model, text, thinking,"""
+        """ tool_calls_json
         FROM turns
         WHERE session_uid = ?
         ORDER BY turn_index ASC
@@ -146,7 +153,9 @@ def _project_session_turns(cat: ProjectCatalog, session_uid: str) -> list[dict[s
     return out
 
 
-def _session_summary(cat: ProjectCatalog, session_uid: str) -> dict[str, Any] | None:
+def _session_summary(
+    cat: ProjectCatalog, session_uid: str
+) -> dict[str, Any] | None:
     row = cat.con.execute(
         """
         SELECT title, text, recipe_version FROM summaries
@@ -211,7 +220,8 @@ def _write_sessions(
             body = "".join(_render_turn(t) for t in window)
             _write_text(
                 sdir / "turns" / fname,
-                f"> Source: {session_turns_uri(slug, uid, start, end)}\n\n{body}",
+                f"> Source: {session_turns_uri(slug, uid, start, end)}"
+                f"\n\n{body}",
             )
             file_count += 1
             turn_files.append(f"sessions/{dirname}/turns/{fname}")
@@ -221,12 +231,18 @@ def _write_sessions(
         entries.append(meta)
     _write_json(
         root / "sessions" / "index.json",
-        {"project_slug": slug, "session_count": len(entries), "sessions": entries},
+        {
+            "project_slug": slug,
+            "session_count": len(entries),
+            "sessions": entries,
+        },
     )
     return {"count": len(entries), "files": file_count + 1}
 
 
-def _write_artifacts(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, Any]:
+def _write_artifacts(
+    cat: ProjectCatalog, slug: str, root: Path
+) -> dict[str, Any]:
     rows = cat.con.execute(
         """
         SELECT artifact_uid, harness, profile, record_kind, artifact_name,
@@ -264,7 +280,11 @@ def _write_artifacts(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, An
         )
     _write_json(
         root / "artifacts" / "index.json",
-        {"project_slug": slug, "artifact_count": len(entries), "artifacts": entries},
+        {
+            "project_slug": slug,
+            "artifact_count": len(entries),
+            "artifacts": entries,
+        },
     )
     return {"count": len(entries), "files": len(entries) + 1}
 
@@ -287,14 +307,16 @@ def _write_topics(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, Any]:
         members = cat.con.execute(
             """
             SELECT s.session_uid, s.title, s.harness, s.started_at, s.ended_at
-            FROM topic_members m JOIN sessions s ON s.session_uid = m.session_uid
+            FROM topic_members m JOIN sessions s ON s.session_uid ="""
+            """ m.session_uid
             WHERE m.topic_id = ?
             ORDER BY s.session_uid ASC
             """,
             (str(r["topic_id"]),),
         ).fetchall()
         member_lines = "\n".join(
-            f"- [{m['session_uid']}]({session_turns_uri(slug, str(m['session_uid']))})"
+            f"- [{m['session_uid']}]"
+            f"({session_turns_uri(slug, str(m['session_uid']))})"
             f" — {m['title'] or '(untitled)'} ({m['harness']})"
             for m in members
         )
@@ -323,7 +345,9 @@ def _write_topics(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, Any]:
     return {"count": len(entries), "files": len(entries) + 1}
 
 
-def _write_entities(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, Any]:
+def _write_entities(
+    cat: ProjectCatalog, slug: str, root: Path
+) -> dict[str, Any]:
     rows = cat.con.execute(
         """
         SELECT entity_id, entity_type, name, description, mention_count,
@@ -334,7 +358,8 @@ def _write_entities(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, Any
     ).fetchall()
     rel_rows = cat.con.execute(
         """
-        SELECT source_entity_id, relation, target_entity_id, description, strength
+        SELECT source_entity_id, relation,"""
+        """ target_entity_id, description, strength
         FROM entity_relations
         ORDER BY relation_id ASC
         """
@@ -374,7 +399,10 @@ def _write_entities(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, Any
             "name": str(r["name"]),
             "description": str(r["description"]),
             "mention_count": int(r["mention_count"]),
-            "mention_uris": [chunk_uri(slug, cid) for cid in mentions.get(str(r["entity_id"]), [])],
+            "mention_uris": [
+                chunk_uri(slug, cid)
+                for cid in mentions.get(str(r["entity_id"]), [])
+            ],
             "relations": relations.get(str(r["entity_id"]), []),
             "extractor_version": r["extractor_version"],
         }
@@ -382,7 +410,11 @@ def _write_entities(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, Any
     ]
     _write_json(
         root / "entities" / "index.json",
-        {"project_slug": slug, "entity_count": len(entries), "entities": entries},
+        {
+            "project_slug": slug,
+            "entity_count": len(entries),
+            "entities": entries,
+        },
     )
     return {"count": len(entries), "files": 1}
 
@@ -431,9 +463,16 @@ def _write_claims(cat: ProjectCatalog, slug: str, root: Path) -> dict[str, Any]:
             "relations": relations.get(str(r["claim_id"]), []),
             "extractor_version": r["extractor_version"],
         }
-        if r["session_uid"] and r["turn_start"] is not None and r["turn_end"] is not None:
+        if (
+            r["session_uid"]
+            and r["turn_start"] is not None
+            and r["turn_end"] is not None
+        ):
             entry["turns_uri"] = session_turns_uri(
-                slug, str(r["session_uid"]), int(r["turn_start"]), int(r["turn_end"])
+                slug,
+                str(r["session_uid"]),
+                int(r["turn_start"]),
+                int(r["turn_end"]),
             )
         elif r["session_uid"]:
             entry["turns_uri"] = session_turns_uri(slug, str(r["session_uid"]))
@@ -504,7 +543,8 @@ def _check_destination(root: Path, slug: str) -> None:
                 os.close(fd)
     if not owned:
         raise ValueError(
-            f"Projection destination {root} is not owned by {slug!r}. Use a fresh output directory."
+            f"Projection destination {root} is not owned by {slug!r}. "
+            "Use a fresh output directory."
         )
 
 
@@ -512,7 +552,9 @@ def _check_destination(root: Path, slug: str) -> None:
 def _projection_lock(root: Path) -> Iterator[None]:
     digest = hashlib.sha256(root.name.encode()).hexdigest()
     lock_path = root.parent / f".session-rag-projection-{digest}.lock"
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    fd = os.open(
+        lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
+    )
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(f"Invalid projection lock file: {lock_path}")
@@ -529,7 +571,9 @@ def _publish_projection(staged: Path, root: Path, slug: str) -> None:
             staged.rename(root)
             return
 
-        recovery_dir = Path(tempfile.mkdtemp(prefix=".session-rag-previous-", dir=root.parent))
+        recovery_dir = Path(
+            tempfile.mkdtemp(prefix=".session-rag-previous-", dir=root.parent)
+        )
         previous = recovery_dir / root.name
         try:
             root.rename(previous)
@@ -540,7 +584,10 @@ def _publish_projection(staged: Path, root: Path, slug: str) -> None:
                 try:
                     previous.rename(root)
                 except OSError as recovery_error:
-                    publish_error.add_note(f"Previous projection is at {previous}: {recovery_error}")
+                    publish_error.add_note(
+                        f"Previous projection is at {previous}: "
+                        f"{recovery_error}"
+                    )
                 raise
         finally:
             if not previous.exists() and not previous.is_symlink():
@@ -555,6 +602,7 @@ def project_filesystem(
     sections: list[str] | None = None,
     turns_per_file: int = 50,
 ) -> dict[str, Any]:
+    """Render a project's catalog as a read-only filesystem tree."""
     wanted = list(sections) if sections else list(VALID_SECTIONS)
     unknown = [s for s in wanted if s not in VALID_SECTIONS]
     if unknown:
@@ -564,12 +612,16 @@ def project_filesystem(
     registered_paths: list[str] = []
     if cfg.registry_db_path.is_file():
         with RegistryStore(cfg.store_dir, read_only=True) as registry:
-            resolver = ProjectResolver(cfg.projects, registry.existing_slugs_by_root())
+            resolver = ProjectResolver(
+                cfg.projects, registry.existing_slugs_by_root()
+            )
             project = resolver.resolve_slug_or_path(project_target)
             if entry := registry.get_project(project.project_slug):
                 registered_paths = [entry["project_root"], *entry["aliases"]]
     else:
-        project = ProjectResolver(cfg.projects).resolve_slug_or_path(project_target)
+        project = ProjectResolver(cfg.projects).resolve_slug_or_path(
+            project_target
+        )
     slug = project.project_slug
     if not slug or slug in {".", ".."} or any(char in slug for char in "/\\\0"):
         raise ValueError(f"Unsafe project slug for projection: {slug!r}")
@@ -581,22 +633,34 @@ def project_filesystem(
 
     out_base = Path(out_dir).expanduser()
     if out_base.is_symlink():
-        raise ValueError(f"Projection output directory is a symlink: {out_base}")
+        raise ValueError(
+            f"Projection output directory is a symlink: {out_base}"
+        )
     out_base = out_base.resolve()
     root = out_base / slug
     protected = [catalog_path]
     protected.extend(
-        Path(path) for path in (project.project_root, project.worktree, *registered_paths) if path
+        Path(path)
+        for path in (project.project_root, project.worktree, *registered_paths)
+        if path
     )
     for path in protected:
-        if path.absolute().is_relative_to(root) or path.resolve().is_relative_to(root):
-            raise ValueError(f"Projection destination {root} contains protected path {path}")
+        if path.absolute().is_relative_to(
+            root
+        ) or path.resolve().is_relative_to(root):
+            raise ValueError(
+                f"Projection destination {root} contains protected path {path}"
+            )
     out_base.mkdir(parents=True, exist_ok=True)
     with _projection_lock(root):
         _check_destination(root, slug)
-    staged = Path(tempfile.mkdtemp(prefix=".session-rag-staging-", dir=out_base))
+    staged = Path(
+        tempfile.mkdtemp(prefix=".session-rag-staging-", dir=out_base)
+    )
     try:
-        summary = _render_projection(proj_dir, slug, staged, root, wanted, turns_per_file)
+        summary = _render_projection(
+            proj_dir, slug, staged, root, wanted, turns_per_file
+        )
         _publish_projection(staged, root, slug)
     finally:
         if staged.exists():
@@ -613,7 +677,9 @@ def _render_projection(
     turns_per_file: int,
 ) -> dict[str, Any]:
     writers = {
-        "sessions": lambda cat: _write_sessions(cat, slug, staged, turns_per_file),
+        "sessions": lambda cat: _write_sessions(
+            cat, slug, staged, turns_per_file
+        ),
         "artifacts": lambda cat: _write_artifacts(cat, slug, staged),
         "topics": lambda cat: _write_topics(cat, slug, staged),
         "entities": lambda cat: _write_entities(cat, slug, staged),
@@ -622,7 +688,9 @@ def _render_projection(
     section_stats: dict[str, Any] = {}
     with ProjectCatalog(proj_dir, slug, read_only=True) as cat:
         cat.con.execute("BEGIN")
-        chunk_count = cat.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        chunk_count = cat.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[
+            0
+        ]
         for name in wanted:
             section_stats[name] = writers[name](cat)
     generated_at = datetime.now(UTC).isoformat()

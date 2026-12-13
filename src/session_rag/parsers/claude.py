@@ -1,4 +1,4 @@
-"""Claude Code harness parser: multi-profile sessions, subagents, and project memory/*.md."""
+"""Claude Code parser: multi-profile sessions, subagents, memories."""
 
 from __future__ import annotations
 
@@ -9,7 +9,12 @@ from typing import Any
 
 from session_rag.config import CollectionConfig, ContentConfig
 from session_rag.filters import is_sensitive_filename
-from session_rag.models import ArtifactRecord, SessionRecord, ToolCallSummary, TurnRecord
+from session_rag.models import (
+    ArtifactRecord,
+    SessionRecord,
+    ToolCallSummary,
+    TurnRecord,
+)
 from session_rag.parsers import (
     build_tool_summary,
     extract_markdown_title,
@@ -23,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class DiscoveredClaudeSource:
+    """One discovered Claude Code source file with profile context."""
+
     path: Path
     profile: str
     kind: str  # session | subagent | memory
@@ -35,7 +42,7 @@ def discover_claude_sources(
     claude_roots: dict[str, Path],
     collection: CollectionConfig,
 ) -> list[DiscoveredClaudeSource]:
-    """Discover Claude Code sessions, subagents, and memory markdown files across all profiles."""
+    """Discover Claude sessions, subagents, and memories per profile."""
     sources: list[DiscoveredClaudeSource] = []
     for profile, root in claude_roots.items():
         projects_dir = root / "projects"
@@ -103,7 +110,7 @@ def peek_claude_workspace(path: Path) -> str | None:
 
 
 def resolve_encoded_dir_workspace(enc_dir: Path) -> str | None:
-    """Resolve true workspace path for a Claude projects/<enc>/ dir from sibling session cwds."""
+    """Resolve a Claude encoded project dir from sibling session cwds."""
     for p in sorted(enc_dir.glob("*.jsonl")):
         cwd = peek_claude_workspace(p)
         if cwd:
@@ -155,7 +162,7 @@ def parse_claude_session(
     content_cfg: ContentConfig,
     collection_cfg: CollectionConfig,
 ) -> SessionRecord | None:
-    """Parse a Claude Code session or subagent JSONL into a canonical SessionRecord."""
+    """Parse a Claude session or subagent JSONL into a SessionRecord."""
     raw_workspace: str | None = None
     git_branch: str | None = None
     title: str | None = None
@@ -176,7 +183,11 @@ def parse_claude_session(
                 started_at = ts
             ended_at = ts
 
-        if not raw_workspace and isinstance(obj.get("cwd"), str) and obj["cwd"].strip():
+        if (
+            not raw_workspace
+            and isinstance(obj.get("cwd"), str)
+            and obj["cwd"].strip()
+        ):
             raw_workspace = obj["cwd"].strip()
         if isinstance(obj.get("gitBranch"), str) and obj["gitBranch"].strip():
             git_branch = obj["gitBranch"].strip()
@@ -200,7 +211,9 @@ def parse_claude_session(
             msg = obj.get("message")
             if not isinstance(msg, dict):
                 continue
-            text = _extract_claude_user_text(msg.get("content"), tool_by_call_id, content_cfg)
+            text = _extract_claude_user_text(
+                msg.get("content"), tool_by_call_id, content_cfg
+            )
             if not text:
                 continue
             turns.append(
@@ -236,7 +249,9 @@ def parse_claude_session(
                         t = block["text"].strip()
                         if t:
                             text_parts.append(t)
-                    elif btype == "thinking" and isinstance(block.get("thinking"), str):
+                    elif btype == "thinking" and isinstance(
+                        block.get("thinking"), str
+                    ):
                         th = block["thinking"].strip()
                         if th:
                             thinking_parts.append(th)
@@ -253,11 +268,13 @@ def parse_claude_session(
                             tool_by_call_id[call_id] = tc
 
             text = "\n".join(text_parts).strip()
-            thinking = "\n".join(thinking_parts).strip() if thinking_parts else None
+            thinking = (
+                "\n".join(thinking_parts).strip() if thinking_parts else None
+            )
             if not text and not thinking and not tool_calls:
                 continue
 
-            # Merge consecutive streaming assistant fragments from the same message id if adjacent
+            # Merge adjacent streaming assistant fragments of one message.
             if (
                 turns
                 and turns[-1].role == "assistant"
@@ -267,7 +284,9 @@ def parse_claude_session(
             ):
                 if thinking:
                     turns[-1].thinking = (
-                        f"{turns[-1].thinking}\n{thinking}" if turns[-1].thinking else thinking
+                        f"{turns[-1].thinking}\n{thinking}"
+                        if turns[-1].thinking
+                        else thinking
                     )
                 turns[-1].tool_calls.extend(tool_calls)
             else:
@@ -287,7 +306,9 @@ def parse_claude_session(
         return None
 
     if not raw_workspace:
-        raw_workspace = resolve_encoded_dir_workspace(source.encoded_project_dir)
+        raw_workspace = resolve_encoded_dir_workspace(
+            source.encoded_project_dir
+        )
 
     if not title:
         for t in turns:
@@ -297,7 +318,9 @@ def parse_claude_session(
 
     is_subagent = source.kind == "subagent"
     uid_id = (
-        f"{parent_session_id}:{session_id}" if is_subagent and parent_session_id else session_id
+        f"{parent_session_id}:{session_id}"
+        if is_subagent and parent_session_id
+        else session_id
     )
     return SessionRecord(
         session_uid=f"claude:{source.profile}:{uid_id}",
@@ -325,7 +348,9 @@ def parse_claude_memory(
 ) -> ArtifactRecord | None:
     """Parse a Claude Code project memory markdown file."""
     try:
-        content = source.path.read_text(encoding="utf-8", errors="replace").strip()
+        content = source.path.read_text(
+            encoding="utf-8", errors="replace"
+        ).strip()
     except OSError as exc:
         logger.warning("Failed to read Claude memory %s: %s", source.path, exc)
         return None

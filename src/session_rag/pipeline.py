@@ -1,4 +1,4 @@
-"""End-to-end project-first incremental sync pipeline across all four harnesses."""
+"""Incrementally sync all harnesses into per-project stores."""
 
 from __future__ import annotations
 
@@ -14,11 +14,20 @@ from pathlib import Path
 from typing import Any
 
 from session_rag.agf_enricher import AgfIndex, collect_agf_index
-from session_rag.chunking import chunk_artifact, chunk_session, get_token_counter
+from session_rag.chunking import (
+    chunk_artifact,
+    chunk_session,
+    get_token_counter,
+)
 from session_rag.claims import ClaimExtractor, chunk_speaker_role
 from session_rag.config import AppConfig
 from session_rag.embedding_sync import EmbeddingSyncer
-from session_rag.enrichment import ChatClient, ContextEnricher, EnrichmentError, OpenAIChatClient
+from session_rag.enrichment import (
+    ChatClient,
+    ContextEnricher,
+    EnrichmentError,
+    OpenAIChatClient,
+)
 from session_rag.entities import EntityExtractor
 from session_rag.exporters import export_project
 from session_rag.filters import is_sensitive_filename, project_allowed
@@ -57,7 +66,12 @@ from session_rag.parsers.muse import (
 )
 from session_rag.project_resolver import ProjectResolver
 from session_rag.redaction import Redactor
-from session_rag.store import SCHEMA_VERSION, ProjectCatalog, RegistryStore, project_lock
+from session_rag.store import (
+    SCHEMA_VERSION,
+    ProjectCatalog,
+    RegistryStore,
+    project_lock,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +91,8 @@ def _parse_utc(ts: str | None) -> datetime | None:
 
 @dataclass(slots=True)
 class SyncReport:
+    """Incremental sync outcome counters and warnings."""
+
     projects_touched: list[str] = field(default_factory=list)
     files_scanned: int = 0
     files_skipped_unchanged: int = 0
@@ -96,6 +112,7 @@ class SyncReport:
     exports: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        """Return the report as a JSON-serializable dict."""
         return {
             "projects_touched": sorted(set(self.projects_touched)),
             "files_scanned": self.files_scanned,
@@ -133,8 +150,12 @@ class _SyncChatClients:
             if layer == "enrichment":
                 client = OpenAIChatClient(self.cfg.enrichment)
             else:
-                cfg = self.cfg.claims if layer == "claims" else self.cfg.entities
-                client = OpenAIChatClient(cfg, max_tokens=cfg.max_tokens, label=layer)
+                cfg = (
+                    self.cfg.claims if layer == "claims" else self.cfg.entities
+                )
+                client = OpenAIChatClient(
+                    cfg, max_tokens=cfg.max_tokens, label=layer
+                )
             self.clients[layer] = self.stack.enter_context(client)
         except EnrichmentError as exc:
             self.failures[layer] = str(exc)
@@ -143,9 +164,14 @@ class _SyncChatClients:
 
 
 class SyncPipeline:
-    """Coordinates discovery, project resolution, enrichment, redaction, chunking, storage, export."""
+    """Coordinate incremental sync into per-project stores.
+
+    Handle discovery, project resolution, enrichment, redaction,
+    chunking, storage, and export.
+    """
 
     def __init__(self, cfg: AppConfig) -> None:
+        """Store config and build the redactor and counters."""
         self.cfg = cfg
         self.redactor = Redactor(
             enabled=cfg.redaction.enabled,
@@ -160,14 +186,18 @@ class SyncPipeline:
             existing_slugs_by_root=registry.existing_slugs_by_root(),
         )
 
-    def _apply_project_to_session(self, session: SessionRecord, proj: ProjectInfo) -> None:
+    def _apply_project_to_session(
+        self, session: SessionRecord, proj: ProjectInfo
+    ) -> None:
         session.project_slug = proj.project_slug
         session.project_root = proj.project_root
         session.project_name = proj.project_name
         if proj.worktree and not session.worktree:
             session.worktree = proj.worktree
 
-    def _apply_project_to_artifact(self, artifact: ArtifactRecord, proj: ProjectInfo) -> None:
+    def _apply_project_to_artifact(
+        self, artifact: ArtifactRecord, proj: ProjectInfo
+    ) -> None:
         artifact.project_slug = proj.project_slug
         artifact.project_root = proj.project_root
         artifact.project_name = proj.project_name
@@ -185,7 +215,10 @@ class SyncPipeline:
         prev = registry.get_source_state(source_path)
         if prev is None:
             return True, None
-        if int(prev["mtime_ns"]) == mtime_ns and int(prev["size_bytes"]) == size_bytes:
+        if (
+            int(prev["mtime_ns"]) == mtime_ns
+            and int(prev["size_bytes"]) == size_bytes
+        ):
             return False, prev
         return True, prev
 
@@ -234,7 +267,11 @@ class SyncPipeline:
         return "default"
 
     def _run_post_sync_command(
-        self, project_slug: str, project_dir: Path, changed_chunks: int, report: SyncReport
+        self,
+        project_slug: str,
+        project_dir: Path,
+        changed_chunks: int,
+        report: SyncReport,
     ) -> None:
         cmd_tpl = self.cfg.hooks.post_sync_command
         if not cmd_tpl or changed_chunks <= 0:
@@ -248,13 +285,18 @@ class SyncPipeline:
         }
         try:
             args = [tok.format_map(values) for tok in shlex.split(cmd_tpl)]
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=120, check=False)
+            proc = subprocess.run(
+                args, capture_output=True, text=True, timeout=120, check=False
+            )
             if proc.returncode != 0:
                 report.warnings.append(
-                    f"post_sync_command failed ({proc.returncode}) for {project_slug}: {proc.stderr.strip()[:200]}"
+                    f"post_sync_command failed ({proc.returncode})"
+                    f" for {project_slug}: {proc.stderr.strip()[:200]}"
                 )
         except Exception as exc:
-            report.warnings.append(f"post_sync_command error for {project_slug}: {exc}")
+            report.warnings.append(
+                f"post_sync_command error for {project_slug}: {exc}"
+            )
 
     def _maybe_embed_project(
         self,
@@ -264,7 +306,10 @@ class SyncPipeline:
         report: SyncReport,
     ) -> None:
         do_embed = (
-            (self.cfg.embeddings.enabled and self.cfg.embeddings.auto_embed_on_sync)
+            (
+                self.cfg.embeddings.enabled
+                and self.cfg.embeddings.auto_embed_on_sync
+            )
             if embed_flag is None
             else bool(embed_flag)
         )
@@ -275,7 +320,9 @@ class SyncPipeline:
             report.chunks_embedded += res.chunks_upserted
             report.chunks_deleted_from_vectors += res.chunks_deleted
         except Exception as exc:
-            report.warnings.append(f"embedding sync failed for {project_slug}: {exc}")
+            report.warnings.append(
+                f"embedding sync failed for {project_slug}: {exc}"
+            )
 
     def _maybe_enrich_owner_chunks(
         self,
@@ -287,7 +334,10 @@ class SyncPipeline:
         report: SyncReport,
         clients: _SyncChatClients | None = None,
     ) -> int:
-        """Fill contextual keys for fresh chunks (sync path only; hooks stay fast)."""
+        """Fill contextual keys for fresh chunks.
+
+        Run on the sync path only; hooks stay fast.
+        """
         if not self.cfg.enrichment.enabled or not chunks:
             return 0
         stored = catalog.load_owner_contexts(owner_col, owner_uid)
@@ -300,20 +350,29 @@ class SyncPipeline:
             for chunk in chunks
         ):
             for chunk in chunks:
-                _, chunk.context_text, chunk.context_version = stored[chunk.chunk_id]
+                _, chunk.context_text, chunk.context_version = stored[
+                    chunk.chunk_id
+                ]
             return 0
         try:
             with ExitStack() as stack:
-                client = (clients or _SyncChatClients(self.cfg, stack)).get("enrichment")
+                client = (clients or _SyncChatClients(self.cfg, stack)).get(
+                    "enrichment"
+                )
                 enricher = ContextEnricher(self.cfg.enrichment, client)
-                enriched, failed = enricher.enrich_owner_chunks(chunks, title=title, stored=stored)
+                enriched, failed = enricher.enrich_owner_chunks(
+                    chunks, title=title, stored=stored
+                )
         except Exception as exc:
-            report.warnings.append(f"contextual enrichment failed for {owner_uid}: {exc}")
+            report.warnings.append(
+                f"contextual enrichment failed for {owner_uid}: {exc}"
+            )
             return 0
         report.chunks_enriched += enriched
         if failed:
             report.warnings.append(
-                f"Context generation failed for {failed} chunk(s) in {owner_uid}"
+                f"Context generation failed for {failed} "
+                f"chunk(s) in {owner_uid}"
             )
         return enriched
 
@@ -328,37 +387,55 @@ class SyncPipeline:
         report: SyncReport,
         clients: _SyncChatClients | None = None,
     ) -> None:
-        """Extract historical claims for fresh chunks (sync path only; hooks stay fast)."""
+        """Extract historical claims for fresh chunks.
+
+        Run on the sync path only; hooks stay fast.
+        """
         if not self.cfg.claims.enabled or not chunks:
             return
         stored = catalog.load_claim_states(owner_col, owner_uid)
         version = self.cfg.claims.extractor_version()
         hashes = {c.chunk_id: c.content_hash for c in chunks}
-        if all(stored.get(chunk_id) == (digest, version) for chunk_id, digest in hashes.items()):
+        if all(
+            stored.get(chunk_id) == (digest, version)
+            for chunk_id, digest in hashes.items()
+        ):
             return
         try:
             with ExitStack() as stack:
-                client = (clients or _SyncChatClients(self.cfg, stack)).get("claims")
+                client = (clients or _SyncChatClients(self.cfg, stack)).get(
+                    "claims"
+                )
                 extractor = ClaimExtractor(self.cfg.claims, client)
                 speakers = {
-                    chunk.chunk_id: chunk_speaker_role(chunk, turn_roles) for chunk in chunks
+                    chunk.chunk_id: chunk_speaker_role(chunk, turn_roles)
+                    for chunk in chunks
                 }
-                claims, relations, extracted_ids, _, failed = extractor.extract_owner_claims(
-                    chunks,
-                    title=title,
-                    speakers=speakers,
-                    stored=stored,
-                    collected_at=_utc_now(),
+                claims, relations, extracted_ids, _, failed = (
+                    extractor.extract_owner_claims(
+                        chunks,
+                        title=title,
+                        speakers=speakers,
+                        stored=stored,
+                        collected_at=_utc_now(),
+                    )
                 )
                 catalog.replace_chunk_claims(
-                    {cid: hashes[cid] for cid in extracted_ids}, version, claims, relations
+                    {cid: hashes[cid] for cid in extracted_ids},
+                    version,
+                    claims,
+                    relations,
                 )
         except Exception as exc:
-            report.warnings.append(f"claim extraction failed for {owner_uid}: {exc}")
+            report.warnings.append(
+                f"claim extraction failed for {owner_uid}: {exc}"
+            )
             return
         report.claims_extracted += len(claims)
         if failed:
-            report.warnings.append(f"Claim generation failed for {failed} chunk(s) in {owner_uid}")
+            report.warnings.append(
+                f"Claim generation failed for {failed} chunk(s) in {owner_uid}"
+            )
 
     def _maybe_extract_owner_entities(
         self,
@@ -370,17 +447,25 @@ class SyncPipeline:
         report: SyncReport,
         clients: _SyncChatClients | None = None,
     ) -> None:
-        """Extract technical entities for fresh chunks (sync path only; hooks stay fast)."""
+        """Extract technical entities for fresh chunks.
+
+        Run on the sync path only; hooks stay fast.
+        """
         if not self.cfg.entities.enabled or not chunks:
             return
         stored = catalog.load_entity_states(owner_col, owner_uid)
         version = self.cfg.entities.extractor_version()
         hashes = {c.chunk_id: c.content_hash for c in chunks}
-        if all(stored.get(chunk_id) == (digest, version) for chunk_id, digest in hashes.items()):
+        if all(
+            stored.get(chunk_id) == (digest, version)
+            for chunk_id, digest in hashes.items()
+        ):
             return
         try:
             with ExitStack() as stack:
-                client = (clients or _SyncChatClients(self.cfg, stack)).get("entities")
+                client = (clients or _SyncChatClients(self.cfg, stack)).get(
+                    "entities"
+                )
                 extractor = EntityExtractor(self.cfg.entities, client)
                 entities, mentions, relations, extracted_ids, _, failed = (
                     extractor.extract_owner_entities(
@@ -398,11 +483,15 @@ class SyncPipeline:
                     relations,
                 )
         except Exception as exc:
-            report.warnings.append(f"entity extraction failed for {owner_uid}: {exc}")
+            report.warnings.append(
+                f"entity extraction failed for {owner_uid}: {exc}"
+            )
             return
         report.entities_extracted += len(mentions)
         if failed:
-            report.warnings.append(f"Entity generation failed for {failed} chunk(s) in {owner_uid}")
+            report.warnings.append(
+                f"Entity generation failed for {failed} chunk(s) in {owner_uid}"
+            )
 
     def _enrichment_versions(self) -> dict[str, str]:
         versions: dict[str, str] = {}
@@ -430,13 +519,22 @@ class SyncPipeline:
                 continue
             first = chunks[0]
             project = ProjectInfo(
-                first.project_slug, first.project_root, first.project_name, first.raw_workspace_path
+                first.project_slug,
+                first.project_root,
+                first.project_name,
+                first.raw_workspace_path,
             )
             if not project_allowed(project, self.cfg.filters):
                 continue
             owner_col = "session_uid" if session_uid else "artifact_uid"
             if self._maybe_enrich_owner_chunks(
-                catalog, owner_col, owner_uid, first.title, chunks, report, clients
+                catalog,
+                owner_col,
+                owner_uid,
+                first.title,
+                chunks,
+                report,
+                clients,
             ):
                 catalog.update_chunk_contexts(chunks)
             turn_roles = (
@@ -445,10 +543,23 @@ class SyncPipeline:
                 else {}
             )
             self._maybe_extract_owner_claims(
-                catalog, owner_col, owner_uid, turn_roles, first.title, chunks, report, clients
+                catalog,
+                owner_col,
+                owner_uid,
+                turn_roles,
+                first.title,
+                chunks,
+                report,
+                clients,
             )
             self._maybe_extract_owner_entities(
-                catalog, owner_col, owner_uid, first.title, chunks, report, clients
+                catalog,
+                owner_col,
+                owner_uid,
+                first.title,
+                chunks,
+                report,
+                clients,
             )
 
     def sync(
@@ -463,7 +574,7 @@ class SyncPipeline:
         *,
         use_llm: bool = True,
     ) -> SyncReport:
-        """Run incremental sync across all projects or scoped to a single target project."""
+        """Sync all projects or a single target project."""
         report = SyncReport()
         enabled_harnesses = (
             (harnesses & self.cfg.harnesses.enabled_harnesses())
@@ -474,7 +585,10 @@ class SyncPipeline:
         chunk_fp = self.cfg.chunker_fingerprint()
 
         versions = self._enrichment_versions() if use_llm else {}
-        with ExitStack() as stack, RegistryStore(self.cfg.store_dir) as registry:
+        with (
+            ExitStack() as stack,
+            RegistryStore(self.cfg.store_dir) as registry,
+        ):
             clients = _SyncChatClients(self.cfg, stack)
             resolver = self._build_resolver(registry)
             target_slug: str | None = None
@@ -525,7 +639,9 @@ class SyncPipeline:
                 self._apply_project_to_session(sess, proj)
                 st = self.redactor.redact_session(sess)
                 report.redactions_applied += st.total_hits
-                pending_sessions.setdefault(proj.project_slug, []).append((sess, proj, source_meta))
+                pending_sessions.setdefault(proj.project_slug, []).append(
+                    (sess, proj, source_meta)
+                )
 
             def stage_artifact(
                 art: ArtifactRecord,
@@ -552,7 +668,9 @@ class SyncPipeline:
                 self._apply_project_to_artifact(art, proj)
                 st = self.redactor.redact_artifact(art)
                 report.redactions_applied += st.total_hits
-                pending_artifacts.setdefault(proj.project_slug, []).append((art, proj, source_meta))
+                pending_artifacts.setdefault(proj.project_slug, []).append(
+                    (art, proj, source_meta)
+                )
 
             if "codex" in enabled_harnesses:
                 self._collect_codex(
@@ -597,11 +715,16 @@ class SyncPipeline:
                     stage_artifact,
                 )
 
-            touched_slugs = set(pending_sessions.keys()) | set(pending_artifacts.keys())
+            touched_slugs = set(pending_sessions.keys()) | set(
+                pending_artifacts.keys()
+            )
             candidates = (
                 (target_slug,)
                 if target_slug
-                else (project["project_slug"] for project in registry.list_projects())
+                else (
+                    project["project_slug"]
+                    for project in registry.list_projects()
+                )
             )
             for slug in candidates:
                 if slug in touched_slugs:
@@ -610,11 +733,16 @@ class SyncPipeline:
                 if rechunk:
                     touched_slugs.add(slug)
                 elif (project_dir / "catalog.sqlite").is_file():
-                    with ProjectCatalog(project_dir, slug, read_only=True) as catalog:
+                    with ProjectCatalog(
+                        project_dir, slug, read_only=True
+                    ) as catalog:
                         if (
                             catalog.get_meta("schema_version") != SCHEMA_VERSION
-                            or catalog.get_meta("chunker_fingerprint") not in (None, chunk_fp)
-                            or catalog.owners_needing_enrichment(versions, enabled_harnesses)
+                            or catalog.get_meta("chunker_fingerprint")
+                            not in (None, chunk_fp)
+                            or catalog.owners_needing_enrichment(
+                                versions, enabled_harnesses
+                            )
                         ):
                             touched_slugs.add(slug)
 
@@ -631,10 +759,15 @@ class SyncPipeline:
                     registry.upsert_project(pinfo)
                     sample_proj = sample_proj or pinfo
 
-                with project_lock(proj_dir), ProjectCatalog(proj_dir, slug) as catalog:
+                with (
+                    project_lock(proj_dir),
+                    ProjectCatalog(proj_dir, slug) as catalog,
+                ):
                     previous_seq = catalog.latest_changelog_seq()
                     prev_fp = catalog.get_meta("chunker_fingerprint")
-                    need_rechunk = rechunk or (prev_fp is not None and prev_fp != chunk_fp)
+                    need_rechunk = rechunk or (
+                        prev_fp is not None and prev_fp != chunk_fp
+                    )
                     now = _utc_now()
 
                     for sess, _pinfo, smeta in proj_sessions:
@@ -691,8 +824,12 @@ class SyncPipeline:
                         )
 
                     if need_rechunk:
-                        upserted_sids = {s.session_uid for s, _, _ in proj_sessions}
-                        upserted_aids = {a.artifact_uid for a, _, _ in proj_artifacts}
+                        upserted_sids = {
+                            s.session_uid for s, _, _ in proj_sessions
+                        }
+                        upserted_aids = {
+                            a.artifact_uid for a, _, _ in proj_artifacts
+                        }
                         for existing_s in catalog.load_all_sessions():
                             if existing_s.session_uid in upserted_sids:
                                 continue
@@ -725,8 +862,15 @@ class SyncPipeline:
                                 counter=self.counter,
                             )
 
-                    owners = catalog.owners_needing_enrichment(versions, enabled_harnesses)
-                    if not (proj_sessions or proj_artifacts or need_rechunk or owners):
+                    owners = catalog.owners_needing_enrichment(
+                        versions, enabled_harnesses
+                    )
+                    if not (
+                        proj_sessions
+                        or proj_artifacts
+                        or need_rechunk
+                        or owners
+                    ):
                         continue
                     self._enrich_catalog(catalog, owners, clients, report)
                     proj_changed = catalog.count_changed_chunks(previous_seq)
@@ -748,7 +892,9 @@ class SyncPipeline:
                         else (reg_proj["project_name"] if reg_proj else slug)
                     )
                     aliases = reg_proj["aliases"] if reg_proj else []
-                    catalog.write_project_manifest(proj_root, proj_name, aliases)
+                    catalog.write_project_manifest(
+                        proj_root, proj_name, aliases
+                    )
                     registry.update_project_stats(
                         project_slug=slug,
                         harnesses=st["harnesses"],
@@ -762,7 +908,9 @@ class SyncPipeline:
                         proj_changed > 0
                         or force_full
                         or need_rechunk
-                        or not (proj_dir / "exports" / "manifest.json").is_file()
+                        or not (
+                            proj_dir / "exports" / "manifest.json"
+                        ).is_file()
                     ):
                         manifest = export_project(
                             catalog,
@@ -773,7 +921,9 @@ class SyncPipeline:
 
                 report.chunks_changed += proj_changed
                 report.projects_touched.append(slug)
-                self._run_post_sync_command(slug, proj_dir, proj_changed, report)
+                self._run_post_sync_command(
+                    slug, proj_dir, proj_changed, report
+                )
                 self._maybe_embed_project(slug, proj_changed, embed, report)
 
         return report
@@ -788,13 +938,22 @@ class SyncPipeline:
     ) -> SyncReport:
         """Fast single-file ingestion path used by harness lifecycle hooks."""
         report = SyncReport()
-        if not transcript_path.is_file() or is_sensitive_filename(transcript_path):
+        if not transcript_path.is_file() or is_sensitive_filename(
+            transcript_path
+        ):
             return report
 
         profile = self._infer_profile(harness, transcript_path)
         mtime_ns, size_bytes = stat_source(transcript_path)
         digest = sha256_file(transcript_path)
-        smeta = (str(transcript_path), harness, profile, mtime_ns, size_bytes, digest)
+        smeta = (
+            str(transcript_path),
+            harness,
+            profile,
+            mtime_ns,
+            size_bytes,
+            digest,
+        )
         chunk_fp = self.cfg.chunker_fingerprint()
 
         sess: SessionRecord | None = None
@@ -806,7 +965,9 @@ class SyncPipeline:
             src = DiscoveredClaudeSource(
                 path=transcript_path,
                 profile=profile,
-                kind="subagent" if "subagents" in transcript_path.parts else "session",
+                kind="subagent"
+                if "subagents" in transcript_path.parts
+                else "session",
                 encoded_project_dir=transcript_path.parent
                 if "subagents" not in transcript_path.parts
                 else transcript_path.parent.parent.parent,
@@ -815,7 +976,9 @@ class SyncPipeline:
                 if "subagents" in transcript_path.parts
                 else None,
             )
-            sess = parse_claude_session(src, self.cfg.content, self.cfg.collection)
+            sess = parse_claude_session(
+                src, self.cfg.content, self.cfg.collection
+            )
         elif harness == "muse":
             is_sub = "subagent" in transcript_path.parts
             parent_id = None
@@ -830,7 +993,10 @@ class SyncPipeline:
                 is_subagent=is_sub,
             )
             sess = parse_muse_session(
-                src_m, self.cfg.content, self.cfg.collection, fallback_workspace=cwd
+                src_m,
+                self.cfg.content,
+                self.cfg.collection,
+                fallback_workspace=cwd,
             )
         elif harness == "antigravity":
             cid = transcript_path.parent.parent.parent.name
@@ -842,7 +1008,12 @@ class SyncPipeline:
                     snap_con.close()
                 meta = summaries.get(cid)
             sess = parse_antigravity_transcript(
-                transcript_path, cid, profile, meta, self.cfg.content, self.cfg.collection
+                transcript_path,
+                cid,
+                profile,
+                meta,
+                self.cfg.content,
+                self.cfg.collection,
             )
 
         if sess is None:
@@ -863,7 +1034,10 @@ class SyncPipeline:
 
             proj_dir = self.cfg.project_dir(proj.project_slug)
             now = _utc_now()
-            with project_lock(proj_dir), ProjectCatalog(proj_dir, proj.project_slug) as catalog:
+            with (
+                project_lock(proj_dir),
+                ProjectCatalog(proj_dir, proj.project_slug) as catalog,
+            ):
                 chunks = chunk_session(
                     sess,
                     self.cfg.chunking,
@@ -882,7 +1056,9 @@ class SyncPipeline:
                 st = catalog.stats()
                 reg_proj = registry.get_project(proj.project_slug)
                 catalog.write_project_manifest(
-                    proj.project_root, proj.project_name, reg_proj["aliases"] if reg_proj else []
+                    proj.project_root,
+                    proj.project_name,
+                    reg_proj["aliases"] if reg_proj else [],
                 )
                 registry.update_project_stats(
                     proj.project_slug,
@@ -905,22 +1081,34 @@ class SyncPipeline:
                 )
                 if export_formats and changed > 0:
                     report.exports[proj.project_slug] = export_project(
-                        catalog, formats=export_formats, chunker_fingerprint=chunk_fp
+                        catalog,
+                        formats=export_formats,
+                        chunker_fingerprint=chunk_fp,
                     )
 
             report.files_scanned = 1
             report.sessions_upserted = 1
             report.chunks_changed = changed
             report.projects_touched.append(proj.project_slug)
-            self._run_post_sync_command(proj.project_slug, proj_dir, changed, report)
+            self._run_post_sync_command(
+                proj.project_slug, proj_dir, changed, report
+            )
             self._maybe_embed_project(proj.project_slug, changed, embed, report)
 
         return report
 
-    def refresh_project_if_stale(self, project_path_or_slug: str) -> SyncReport | None:
-        """Called on MCP read when auto_refresh is enabled; respects cooldown to stay snappy."""
+    def refresh_project_if_stale(
+        self, project_path_or_slug: str
+    ) -> SyncReport | None:
+        """Refresh a project on MCP read when auto-refresh applies.
+
+        Respect the cooldown to keep reads snappy.
+        """
         if not self.cfg.mcp.auto_refresh:
-            logger.debug("Skipping refresh for %s: auto_refresh disabled", project_path_or_slug)
+            logger.debug(
+                "Skipping refresh for %s: auto_refresh disabled",
+                project_path_or_slug,
+            )
             return None
         cooldown = max(0, self.cfg.mcp.refresh_cooldown_seconds)
         with RegistryStore(self.cfg.store_dir) as registry:
@@ -947,7 +1135,8 @@ class SyncPipeline:
                 if age < cooldown:
                     self._last_refresh_monotonic[slug] = now_mono
                     logger.debug(
-                        "Skipping refresh for %s: catalog cooldown (%.1fs < %ds)",
+                        "Skipping refresh for %s: catalog cooldown "
+                        "(%.1fs < %ds)",
                         slug,
                         age,
                         cooldown,
@@ -986,7 +1175,9 @@ class SyncPipeline:
         stage_session: Any,
         stage_artifact: Any,
     ) -> None:
-        sources = discover_codex_sources(self.cfg.harnesses.codex_roots, self.cfg.collection)
+        sources = discover_codex_sources(
+            self.cfg.harnesses.codex_roots, self.cfg.collection
+        )
         for src in sources:
             report.files_scanned += 1
             try:
@@ -1004,7 +1195,10 @@ class SyncPipeline:
 
             if target_slug is not None and src.kind == "session":
                 peek_ws = peek_codex_workspace(src.path)
-                if peek_ws and resolver.resolve(peek_ws).project_slug != target_slug:
+                if (
+                    peek_ws
+                    and resolver.resolve(peek_ws).project_slug != target_slug
+                ):
                     report.files_skipped_other_project += 1
                     continue
 
@@ -1023,7 +1217,14 @@ class SyncPipeline:
                 )
                 continue
 
-            smeta = (str(src.path), "codex", src.profile, mtime_ns, size_bytes, digest)
+            smeta = (
+                str(src.path),
+                "codex",
+                src.profile,
+                mtime_ns,
+                size_bytes,
+                digest,
+            )
             if src.kind == "session":
                 sess = parse_codex_session(
                     src.path, src.profile, self.cfg.content, self.cfg.collection
@@ -1076,24 +1277,42 @@ class SyncPipeline:
                             target_slug is not None
                             and meta
                             and meta.workspace_uri
-                            and resolver.resolve(meta.workspace_uri).project_slug != target_slug
+                            and resolver.resolve(
+                                meta.workspace_uri
+                            ).project_slug
+                            != target_slug
                         ):
                             report.files_skipped_other_project += 1
                             continue
 
-                        tr_path = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
-                        if tr_path.is_file() and not is_sensitive_filename(tr_path):
+                        tr_path = (
+                            conv_dir
+                            / ".system_generated"
+                            / "logs"
+                            / "transcript.jsonl"
+                        )
+                        if tr_path.is_file() and not is_sensitive_filename(
+                            tr_path
+                        ):
                             seen_cids.add(cid)
                             report.files_scanned += 1
                             mtime_ns, size_bytes = stat_source(tr_path)
                             needs, prev = self._source_needs_sync(
-                                registry, str(tr_path), mtime_ns, size_bytes, force_full
+                                registry,
+                                str(tr_path),
+                                mtime_ns,
+                                size_bytes,
+                                force_full,
                             )
                             if not needs:
                                 report.files_skipped_unchanged += 1
                             else:
                                 digest = sha256_file(tr_path)
-                                if not force_full and prev and prev["sha256"] == digest:
+                                if (
+                                    not force_full
+                                    and prev
+                                    and prev["sha256"] == digest
+                                ):
                                     self._record_unchanged_hash(
                                         registry,
                                         str(tr_path),
@@ -1141,18 +1360,29 @@ class SyncPipeline:
 
                         if self.cfg.collection.include_artifacts:
                             for md_path in sorted(conv_dir.glob("*.md")):
-                                if not md_path.is_file() or is_sensitive_filename(md_path):
+                                if (
+                                    not md_path.is_file()
+                                    or is_sensitive_filename(md_path)
+                                ):
                                     continue
                                 report.files_scanned += 1
                                 mtime_ns, size_bytes = stat_source(md_path)
                                 needs, prev = self._source_needs_sync(
-                                    registry, str(md_path), mtime_ns, size_bytes, force_full
+                                    registry,
+                                    str(md_path),
+                                    mtime_ns,
+                                    size_bytes,
+                                    force_full,
                                 )
                                 if not needs:
                                     report.files_skipped_unchanged += 1
                                     continue
                                 digest = sha256_file(md_path)
-                                if not force_full and prev and prev["sha256"] == digest:
+                                if (
+                                    not force_full
+                                    and prev
+                                    and prev["sha256"] == digest
+                                ):
                                     self._record_unchanged_hash(
                                         registry,
                                         str(md_path),
@@ -1165,7 +1395,9 @@ class SyncPipeline:
                                         report,
                                     )
                                     continue
-                                art = parse_antigravity_artifact(md_path, cid, profile, meta)
+                                art = parse_antigravity_artifact(
+                                    md_path, cid, profile, meta
+                                )
                                 if art is not None:
                                     stage_artifact(
                                         art,
@@ -1179,14 +1411,18 @@ class SyncPipeline:
                                         ),
                                     )
 
-                if snap_con is not None and self.cfg.collection.include_antigravity_fts_fallback:
+                if (
+                    snap_con is not None
+                    and self.cfg.collection.include_antigravity_fts_fallback
+                ):
                     db_path = ag_root / "conversation_summaries.db"
                     db_mtime, db_size = stat_source(db_path)
                     try:
                         fts_cids = [
                             str(r[0])
                             for r in snap_con.execute(
-                                "SELECT DISTINCT conversation_id FROM conversations_fts"
+                                "SELECT DISTINCT conversation_id "
+                                "FROM conversations_fts"
                             ).fetchall()
                         ]
                     except Exception:
@@ -1200,7 +1436,10 @@ class SyncPipeline:
                             target_slug is not None
                             and meta
                             and meta.workspace_uri
-                            and resolver.resolve(meta.workspace_uri).project_slug != target_slug
+                            and resolver.resolve(
+                                meta.workspace_uri
+                            ).project_slug
+                            != target_slug
                         ):
                             report.files_skipped_other_project += 1
                             continue
@@ -1213,12 +1452,19 @@ class SyncPipeline:
                             report.files_skipped_unchanged += 1
                             continue
                         sess = parse_antigravity_fts_fallback(
-                            snap_con, db_path, cid, profile, meta, self.cfg.collection
+                            snap_con,
+                            db_path,
+                            cid,
+                            profile,
+                            meta,
+                            self.cfg.collection,
                         )
                         if sess is None:
                             continue
                         v_hash = hashlib.sha256(
-                            "\n".join(t.text for t in sess.turns).encode("utf-8")
+                            "\n".join(t.text for t in sess.turns).encode(
+                                "utf-8"
+                            )
                         ).hexdigest()
                         if not force_full and prev and prev["sha256"] == v_hash:
                             self._record_unchanged_hash(
@@ -1235,7 +1481,14 @@ class SyncPipeline:
                             continue
                         stage_session(
                             sess,
-                            (virtual_src, "antigravity", profile, db_mtime, db_size, v_hash),
+                            (
+                                virtual_src,
+                                "antigravity",
+                                profile,
+                                db_mtime,
+                                db_size,
+                                v_hash,
+                            ),
                         )
             finally:
                 if snap_con is not None:
@@ -1250,7 +1503,9 @@ class SyncPipeline:
         report: SyncReport,
         stage_session: Any,
     ) -> None:
-        sources = discover_muse_sessions(self.cfg.harnesses.muse_roots, self.cfg.collection)
+        sources = discover_muse_sessions(
+            self.cfg.harnesses.muse_roots, self.cfg.collection
+        )
         parent_ws_cache: dict[str, str | None] = {}
 
         ordered = sorted(sources, key=lambda s: (s.is_subagent, str(s.path)))
@@ -1266,17 +1521,27 @@ class SyncPipeline:
                 registry, str(src.path), mtime_ns, size_bytes, force_full
             )
             if not needs:
-                if not src.is_subagent and src.session_id not in parent_ws_cache:
-                    parent_ws_cache[src.session_id] = peek_muse_workspace(src.path)
+                if (
+                    not src.is_subagent
+                    and src.session_id not in parent_ws_cache
+                ):
+                    parent_ws_cache[src.session_id] = peek_muse_workspace(
+                        src.path
+                    )
                 report.files_skipped_unchanged += 1
                 continue
 
             fallback_ws = (
-                parent_ws_cache.get(src.parent_session_id) if src.parent_session_id else None
+                parent_ws_cache.get(src.parent_session_id)
+                if src.parent_session_id
+                else None
             )
             if target_slug is not None:
                 peek_ws = peek_muse_workspace(src.path) or fallback_ws
-                if peek_ws and resolver.resolve(peek_ws).project_slug != target_slug:
+                if (
+                    peek_ws
+                    and resolver.resolve(peek_ws).project_slug != target_slug
+                ):
                     report.files_skipped_other_project += 1
                     continue
 
@@ -1296,7 +1561,10 @@ class SyncPipeline:
                 continue
 
             sess = parse_muse_session(
-                src, self.cfg.content, self.cfg.collection, fallback_workspace=fallback_ws
+                src,
+                self.cfg.content,
+                self.cfg.collection,
+                fallback_workspace=fallback_ws,
             )
             if sess is None:
                 registry.upsert_source_state(
@@ -1313,7 +1581,17 @@ class SyncPipeline:
                 continue
             if not src.is_subagent:
                 parent_ws_cache[src.session_id] = sess.raw_workspace_path
-            stage_session(sess, (str(src.path), "muse", src.profile, mtime_ns, size_bytes, digest))
+            stage_session(
+                sess,
+                (
+                    str(src.path),
+                    "muse",
+                    src.profile,
+                    mtime_ns,
+                    size_bytes,
+                    digest,
+                ),
+            )
 
     def _collect_claude(
         self,
@@ -1325,7 +1603,9 @@ class SyncPipeline:
         stage_session: Any,
         stage_artifact: Any,
     ) -> None:
-        sources = discover_claude_sources(self.cfg.harnesses.claude_roots, self.cfg.collection)
+        sources = discover_claude_sources(
+            self.cfg.harnesses.claude_roots, self.cfg.collection
+        )
         enc_ws_cache: dict[Path, str | None] = {}
 
         for src in sources:
@@ -1344,8 +1624,8 @@ class SyncPipeline:
                 continue
 
             if src.encoded_project_dir not in enc_ws_cache:
-                enc_ws_cache[src.encoded_project_dir] = resolve_encoded_dir_workspace(
-                    src.encoded_project_dir
+                enc_ws_cache[src.encoded_project_dir] = (
+                    resolve_encoded_dir_workspace(src.encoded_project_dir)
                 )
             enc_ws = enc_ws_cache[src.encoded_project_dir]
 
@@ -1355,7 +1635,10 @@ class SyncPipeline:
                     if src.kind in ("session", "subagent")
                     else enc_ws
                 ) or enc_ws
-                if peek_ws and resolver.resolve(peek_ws).project_slug != target_slug:
+                if (
+                    peek_ws
+                    and resolver.resolve(peek_ws).project_slug != target_slug
+                ):
                     report.files_skipped_other_project += 1
                     continue
 
@@ -1374,9 +1657,18 @@ class SyncPipeline:
                 )
                 continue
 
-            smeta = (str(src.path), "claude", src.profile, mtime_ns, size_bytes, digest)
+            smeta = (
+                str(src.path),
+                "claude",
+                src.profile,
+                mtime_ns,
+                size_bytes,
+                digest,
+            )
             if src.kind in ("session", "subagent"):
-                sess = parse_claude_session(src, self.cfg.content, self.cfg.collection)
+                sess = parse_claude_session(
+                    src, self.cfg.content, self.cfg.collection
+                )
                 if sess is None:
                     registry.upsert_source_state(
                         str(src.path),

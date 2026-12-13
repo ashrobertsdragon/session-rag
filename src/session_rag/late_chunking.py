@@ -24,6 +24,8 @@ VALID_CHUNKING_STRATEGIES = (STRATEGY_PER_CHUNK, STRATEGY_LATE_WINDOW)
 
 @dataclass(slots=True)
 class LateChunkItem:
+    """One chunk plus its owner key for late-window batching."""
+
     owner: tuple[str | None, str | None]
     chunk_id: str
     chunk_index: int
@@ -40,7 +42,9 @@ def _fit_context(
     counter: TokenCounter,
 ) -> str:
     if max_input_tokens > 0:
-        budget_tokens = min(budget_tokens, max_input_tokens - counter.count(before + after))
+        budget_tokens = min(
+            budget_tokens, max_input_tokens - counter.count(before + after)
+        )
     while budget_tokens > 0:
         prefix, _ = prepare_text_for_embedding(text, "", budget_tokens, counter)
         prefix = prefix.strip()
@@ -65,9 +69,13 @@ def build_late_window_text(
     max_input_tokens: int = 0,
     document_prefix: str = "",
 ) -> str:
+    """Build a late-window embedding input for one chunk."""
     counter = counter or get_token_counter()
     target = embed_text(chunk_text, context_text or "")
-    if max_input_tokens > 0 and counter.count(document_prefix + target) > max_input_tokens:
+    if (
+        max_input_tokens > 0
+        and counter.count(document_prefix + target) > max_input_tokens
+    ):
         generated_context = _fit_context(
             context_text.strip(),
             document_prefix,
@@ -86,27 +94,36 @@ def build_late_window_text(
     leading = "Document context:\n"
     trailing = f"\n\nTarget chunk:\n{target}"
     prefix = _fit_context(
-        joined, document_prefix + leading, trailing, budget_tokens, max_input_tokens, counter
+        joined,
+        document_prefix + leading,
+        trailing,
+        budget_tokens,
+        max_input_tokens,
+        counter,
     )
     return f"{leading}{prefix}{trailing}" if prefix else target
 
 
 def late_window_inputs(
     items: list[LateChunkItem],
-    siblings_by_owner: dict[tuple[str | None, str | None], list[tuple[str, int, str]]],
+    siblings_by_owner: dict[
+        tuple[str | None, str | None], list[tuple[str, int, str]]
+    ],
     budget_tokens: int,
     counter: TokenCounter | None = None,
     *,
     max_input_tokens: int = 0,
     document_prefix: str = "",
 ) -> list[str]:
+    """Build late-window embedding inputs for a batch of chunks."""
     tok_counter = counter or get_token_counter()
     out: list[str] = []
     for item in items:
         siblings = [
             text
             for cid, _, text in sorted(
-                siblings_by_owner.get(item.owner, []), key=lambda e: (e[1], e[0])
+                siblings_by_owner.get(item.owner, []),
+                key=lambda e: (e[1], e[0]),
             )
             if cid != item.chunk_id
         ]

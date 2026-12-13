@@ -50,7 +50,9 @@ def test_project_hit_compact_drops_text_keeps_provenance() -> None:
     assert "text" not in compact
     assert compact["uri"] == item["uri"]
     assert compact["chunk_id"] == "c0"
-    assert compact["child_chunks"] == [{"chunk_id": "kid", "uri": "session-rag://s/chunks/kid"}]
+    assert compact["child_chunks"] == [
+        {"chunk_id": "kid", "uri": "session-rag://s/chunks/kid"}
+    ]
     assert project_hit(item, "snippet") == item
     assert project_hit(item, "full") == item
     with pytest.raises(ValueError, match="presentation mode"):
@@ -59,14 +61,20 @@ def test_project_hit_compact_drops_text_keeps_provenance() -> None:
 
 def test_apply_budget_packs_prefix_and_stubs_rest() -> None:
     counter = TokenCounter()
-    items = [_hit(0), {**_hit(1), "text": "word " * 400}, {**_hit(2), "text": "short"}]
+    items = [
+        _hit(0),
+        {**_hit(1), "text": "word " * 400},
+        {**_hit(2), "text": "short"},
+    ]
     budget = 235
     shown, report = apply_budget(items, budget, counter)
     assert [s.get("truncated", False) for s in shown] == [False, True]
     assert shown[1]["uri"] == items[1]["uri"]
     assert shown[1]["chunk_id"] == "c1"
     assert "snippet" not in shown[1]
-    assert shown[1]["omitted_tokens_estimate"] == rendered_cost(items[1], counter)
+    assert shown[1]["omitted_tokens_estimate"] == rendered_cost(
+        items[1], counter
+    )
     assert report["returned_full"] == 1
     assert report["returned_stub"] == 1
     assert report["omitted_items"] == 1
@@ -134,36 +142,58 @@ def test_mcp_search_presentation_modes(tmp_path: Path) -> None:
     cfg, slug = _eval_cfg(tmp_path)
     server = create_mcp_server(cfg, auto_refresh=False)
 
-    async def _run():
+    async def _run() -> tuple[
+        dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]
+    ]:
         compact = _payload(
             await server.call_tool(
                 "search_project_history",
-                {"query": "cache", "project_path": slug, "presentation": "compact"},
+                {
+                    "query": "cache",
+                    "project_path": slug,
+                    "presentation": "compact",
+                },
             )
         )
         full = _payload(
             await server.call_tool(
                 "search_project_history",
-                {"query": "cache", "project_path": slug, "presentation": "full"},
+                {
+                    "query": "cache",
+                    "project_path": slug,
+                    "presentation": "full",
+                },
             )
         )
         budgeted = _check_serialized_budget(
             await server.call_tool(
                 "search_project_history",
-                {"query": "cache", "project_path": slug, "limit": 5, "max_tokens": 310},
+                {
+                    "query": "cache",
+                    "project_path": slug,
+                    "limit": 5,
+                    "max_tokens": 310,
+                },
             )
         )
         tiny = _check_serialized_budget(
             await server.call_tool(
                 "search_project_history",
-                {"query": "cache", "project_path": slug, "limit": 5, "max_tokens": 1},
+                {
+                    "query": "cache",
+                    "project_path": slug,
+                    "limit": 5,
+                    "max_tokens": 1,
+                },
             )
         )
         return compact, full, budgeted, tiny
 
     compact, full, budgeted, tiny = asyncio.run(_run())
     assert compact["data"]["hits"]
-    assert all("text" not in h and "snippet" not in h for h in compact["data"]["hits"])
+    assert all(
+        "text" not in h and "snippet" not in h for h in compact["data"]["hits"]
+    )
     assert all(h["uri"] for h in compact["data"]["hits"])
     assert compact["data"]["presentation"]["mode"] == "compact"
     assert all(h["text"] for h in full["data"]["hits"])
@@ -187,7 +217,11 @@ def test_mcp_search_rejects_bad_presentation(tmp_path: Path) -> None:
         with pytest.raises(Exception, match="presentation"):
             await server.call_tool(
                 "search_project_history",
-                {"query": "cache", "project_path": slug, "presentation": "verbose"},
+                {
+                    "query": "cache",
+                    "project_path": slug,
+                    "presentation": "verbose",
+                },
             )
 
     asyncio.run(_run())
@@ -228,7 +262,9 @@ def test_mcp_turns_budget_stubs_with_uris(tmp_path: Path) -> None:
         assert "text" not in stub
 
 
-def test_cli_query_json_budget(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_query_json_budget(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     cfg, slug = _eval_cfg(tmp_path)
     rc = cli_main(
         [
@@ -254,7 +290,9 @@ def test_cli_query_json_budget(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert out["presentation"]["mode"] == "compact"
     assert out["hits"]
     assert any(h.get("truncated") for h in out["hits"])
-    assert out["presentation"]["used_tokens_estimate"] == get_token_counter().count(rendered)
+    assert out["presentation"][
+        "used_tokens_estimate"
+    ] == get_token_counter().count(rendered)
     assert out["presentation"]["used_tokens_estimate"] <= 250
 
 
@@ -286,7 +324,9 @@ def test_cli_query_markdown_presentation_and_budget(
     assert cli_main([*args, "--presentation", "compact", "--full-text"]) == 0
     assert capsys.readouterr().out == full
 
-    assert cli_main([*args, "--presentation", "full", "--max-tokens", "65"]) == 0
+    assert (
+        cli_main([*args, "--presentation", "full", "--max-tokens", "65"]) == 0
+    )
     limited = capsys.readouterr().out
     assert get_token_counter().count(limited) <= 65
     assert "(text omitted)" in limited

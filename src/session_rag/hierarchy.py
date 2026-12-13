@@ -1,4 +1,4 @@
-"""Hierarchical retrieval level 1: deterministic extractive session/artifact summaries.
+"""Hierarchical level 1: deterministic extractive summaries.
 
 Following the RAPTOR pattern adapted to existing structure (rather than
 recursive clustering), each session and artifact gets one summary node that
@@ -57,7 +57,9 @@ def summarize_session(session: SessionRecord) -> SummaryDraft:
         ).strip()
     ]
     if session.started_at or session.ended_at:
-        lines.append(f"Span: {session.started_at or '?'} → {session.ended_at or '?'}")
+        lines.append(
+            f"Span: {session.started_at or '?'} → {session.ended_at or '?'}"
+        )
     if session.agf_summaries:
         lines.append("AGF: " + _excerpt("; ".join(session.agf_summaries), 600))
     tools: list[str] = []
@@ -67,7 +69,9 @@ def summarize_session(session: SessionRecord) -> SummaryDraft:
                 tools.append(call.tool_name)
     if tools:
         lines.append("Tools: " + ", ".join(tools[:24]))
-    user_turns = [t for t in session.turns if t.role == "user" and t.text.strip()]
+    user_turns = [
+        t for t in session.turns if t.role == "user" and t.text.strip()
+    ]
     anchor = user_turns[0] if user_turns else None
     if anchor is None:
         non_empty = [t for t in session.turns if t.text.strip()]
@@ -75,7 +79,9 @@ def summarize_session(session: SessionRecord) -> SummaryDraft:
     if anchor is not None:
         lines.append(f"First request: {_excerpt(anchor.text, _EXCERPT_CHARS)}")
     if session.turns and (not anchor or session.turns[-1] is not anchor):
-        lines.append(f"Latest: {_excerpt(session.turns[-1].text, _EXCERPT_CHARS)}")
+        lines.append(
+            f"Latest: {_excerpt(session.turns[-1].text, _EXCERPT_CHARS)}"
+        )
     text = "\n".join(lines)
     return SummaryDraft(
         summary_id=f"summary:session:{session.session_uid}",
@@ -104,7 +110,9 @@ def summarize_artifact(artifact: ArtifactRecord) -> SummaryDraft:
     if artifact.summary:
         lines.append("Summary: " + _excerpt(artifact.summary, 600))
     if artifact.content.strip():
-        lines.append("Excerpt: " + _excerpt(artifact.content, _ARTIFACT_EXCERPT_CHARS))
+        lines.append(
+            "Excerpt: " + _excerpt(artifact.content, _ARTIFACT_EXCERPT_CHARS)
+        )
     text = "\n".join(lines)
     return SummaryDraft(
         summary_id=f"summary:artifact:{artifact.artifact_uid}",

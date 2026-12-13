@@ -1,4 +1,4 @@
-"""Base embedding provider protocol, error hierarchy, and text/vector helpers."""
+"""Embedding provider protocol, errors, and text/vector helpers."""
 
 from __future__ import annotations
 
@@ -21,23 +21,38 @@ class EmbeddingConfigError(EmbeddingError):
 
 
 class EmbeddingProvider(Protocol):
-    """Unified interface for API-based and local llama.cpp embedding providers."""
+    """Unified interface for API and local embedding providers."""
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embed a batch of documents."""
+        ...
 
-    def embed_query(self, text: str) -> list[float]: ...
+    def embed_query(self, text: str) -> list[float]:
+        """Embed a single query string."""
+        ...
 
-    def health_check(self) -> dict[str, Any]: ...
+    def health_check(self) -> dict[str, Any]:
+        """Report provider health and endpoint status."""
+        ...
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Release the provider's network resources."""
+        ...
 
-    def __enter__(self) -> EmbeddingProvider: ...
+    def __enter__(self) -> EmbeddingProvider:
+        """Return the provider for use as a context manager."""
+        ...
 
-    def __exit__(self, *args: Any) -> None: ...
+    def __exit__(self, *args: Any) -> None:
+        """Close the provider on context manager exit."""
+        ...
 
 
 def l2_normalize(vec: list[float]) -> list[float]:
-    """Return an L2-normalized copy of a vector (returns copy unchanged if norm is 0)."""
+    """Return an L2-normalized copy of a vector.
+
+    Returns the copy unchanged when the norm is 0.
+    """
     norm = math.sqrt(sum(x * x for x in vec))
     if norm == 0.0:
         return list(vec)
@@ -50,7 +65,10 @@ def prepare_text_for_embedding(
     max_input_tokens: int,
     counter: TokenCounter | None = None,
 ) -> tuple[str, bool]:
-    """Prepend optional asymmetric prefix and truncate safely within max_input_tokens."""
+    """Prepend a prefix and truncate to max_input_tokens.
+
+    Returns the prepared text and whether truncation occurred.
+    """
     combined = f"{prefix}{text}" if prefix else text
     if max_input_tokens <= 0:
         return combined, False

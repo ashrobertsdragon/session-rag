@@ -1,4 +1,7 @@
-"""Two-tier project-first SQLite store: global registry + per-project catalog (FTS5 + changelog)."""
+"""Two-tier project-first SQLite store.
+
+Global registry plus per-project catalog (FTS5 + changelog).
+"""
 
 from __future__ import annotations
 
@@ -95,7 +98,13 @@ _CHUNK_FTS_FIELDS = (
     "text",
     "context_text",
 )
-_PASSAGE_METADATA_FIELDS = ("session_uid", "artifact_uid", "project_slug", "harness", "record_kind")
+_PASSAGE_METADATA_FIELDS = (
+    "session_uid",
+    "artifact_uid",
+    "project_slug",
+    "harness",
+    "record_kind",
+)
 
 
 _CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
@@ -111,13 +120,18 @@ _CHUNKS_FTS_COLUMNS_SQL = """chunk_id UNINDEXED,
 
 
 def _table_columns(con: sqlite3.Connection, table: str) -> set[str]:
-    return {str(r[1]) for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+    return {
+        str(r[1]) for r in con.execute(f"PRAGMA table_info({table})").fetchall()
+    }
 
 
 def _ensure_context_columns(con: sqlite3.Connection) -> None:
-    """Migrate pre-v2 catalogs: contextual-key columns on chunks + chunks_fts."""
+    """Add contextual-key columns to pre-v2 catalogs."""
     if "context_text" not in _table_columns(con, "chunks"):
-        con.execute("ALTER TABLE chunks ADD COLUMN context_text TEXT NOT NULL DEFAULT ''")
+        con.execute(
+            "ALTER TABLE chunks ADD COLUMN context_text TEXT NOT NULL"
+            " DEFAULT ''"
+        )
     if "context_version" not in _table_columns(con, "chunks"):
         con.execute("ALTER TABLE chunks ADD COLUMN context_version TEXT")
     if "context" in _table_columns(con, "chunks_fts"):
@@ -128,7 +142,10 @@ def _ensure_context_columns(con: sqlite3.Connection) -> None:
                   git_branch, tool_names_json, text, context_text FROM chunks"""
     ).fetchall()
     con.execute("DROP TABLE chunks_fts")
-    con.execute(f"CREATE VIRTUAL TABLE chunks_fts USING fts5(\n    {_CHUNKS_FTS_COLUMNS_SQL}\n)")
+    con.execute(
+        "CREATE VIRTUAL TABLE chunks_fts USING fts5(\n    "
+        f"{_CHUNKS_FTS_COLUMNS_SQL}\n)"
+    )
     con.executemany(
         """INSERT INTO chunks_fts (
             rowid, chunk_id, harness, record_kind, title, artifact_name,
@@ -168,18 +185,24 @@ def _migrate_catalog(con: sqlite3.Connection) -> None:
     )
     con.execute(
         """UPDATE entities SET mention_count = (
-            SELECT COUNT(*) FROM entity_mentions m WHERE m.entity_id = entities.entity_id
+            SELECT COUNT(*) FROM entity_mentions m
+            WHERE m.entity_id = entities.entity_id
         )"""
     )
     con.execute("DELETE FROM entities WHERE mention_count = 0")
     con.execute(
         """DELETE FROM entities_fts WHERE NOT EXISTS (
-               SELECT 1 FROM entities WHERE entities.entity_id = entities_fts.entity_id
+               SELECT 1 FROM entities
+               WHERE entities.entity_id = entities_fts.entity_id
            )"""
     )
-    for kind, rows_table in (("claims", "claims"), ("entities", "entity_mentions")):
+    for kind, rows_table in (
+        ("claims", "claims"),
+        ("entities", "entity_mentions"),
+    ):
         con.execute(
-            f"""INSERT OR IGNORE INTO extraction_state (chunk_id, kind, content_hash, version)
+            f"""INSERT OR IGNORE INTO extraction_state
+                (chunk_id, kind, content_hash, version)
                 SELECT c.chunk_id, ?, c.content_hash, MIN(r.extractor_version)
                 FROM chunks c JOIN {rows_table} r ON r.chunk_id = c.chunk_id
                 GROUP BY c.chunk_id
@@ -194,7 +217,10 @@ def _utc_now() -> str:
 
 
 def ensure_private_dir(path: Path) -> None:
-    """Create directory (and ensure owner-only 0700 permissions on the target directory)."""
+    """Create a directory with owner-only permissions.
+
+    Ensure the target directory exists and uses mode 0700.
+    """
     path.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(path, 0o700)
@@ -209,7 +235,10 @@ def chmod_private_file(path: Path) -> None:
 
 @contextlib.contextmanager
 def _write_tx(con: sqlite3.Connection) -> Iterator[None]:
-    """Run an explicit BEGIN IMMEDIATE transaction so concurrent writers wait on busy_timeout."""
+    """Run a transaction with an explicit BEGIN IMMEDIATE lock.
+
+    Concurrent writers wait on busy_timeout while it is held.
+    """
     con.execute("BEGIN IMMEDIATE")
     try:
         yield
@@ -220,10 +249,15 @@ def _write_tx(con: sqlite3.Connection) -> Iterator[None]:
         raise
 
 
-def _connect_sqlite(db_path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+def _connect_sqlite(
+    db_path: Path, *, read_only: bool = False
+) -> sqlite3.Connection:
     if read_only:
         con = sqlite3.connect(
-            f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0, isolation_level=None
+            f"{db_path.resolve().as_uri()}?mode=ro",
+            uri=True,
+            timeout=30.0,
+            isolation_level=None,
         )
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys=ON")
@@ -256,7 +290,8 @@ CREATE TABLE IF NOT EXISTS projects (
 
 CREATE TABLE IF NOT EXISTS project_aliases (
     raw_path      TEXT PRIMARY KEY,
-    project_slug  TEXT NOT NULL REFERENCES projects(project_slug) ON DELETE CASCADE,
+    project_slug  TEXT NOT NULL REFERENCES projects(project_slug)
+        ON DELETE CASCADE,
     alias_kind    TEXT NOT NULL DEFAULT 'workspace',
     last_seen_at  TEXT NOT NULL
 );
@@ -275,7 +310,8 @@ CREATE TABLE IF NOT EXISTS source_files (
     last_synced_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_source_files_project ON source_files(project_slug);
+CREATE INDEX IF NOT EXISTS idx_source_files_project
+    ON source_files(project_slug);
 """
 
 
@@ -313,7 +349,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE TABLE IF NOT EXISTS turns (
-    session_uid     TEXT NOT NULL REFERENCES sessions(session_uid) ON DELETE CASCADE,
+    session_uid     TEXT NOT NULL REFERENCES sessions(session_uid)
+        ON DELETE CASCADE,
     turn_index      INTEGER NOT NULL,
     role            TEXT NOT NULL,
     timestamp       TEXT,
@@ -348,7 +385,8 @@ CREATE TABLE IF NOT EXISTS artifacts (
 CREATE TABLE IF NOT EXISTS chunks (
     chunk_id           TEXT PRIMARY KEY,
     session_uid        TEXT REFERENCES sessions(session_uid) ON DELETE CASCADE,
-    artifact_uid       TEXT REFERENCES artifacts(artifact_uid) ON DELETE CASCADE,
+    artifact_uid       TEXT REFERENCES artifacts(artifact_uid)
+        ON DELETE CASCADE,
     project_slug       TEXT NOT NULL,
     project_root       TEXT NOT NULL,
     project_name       TEXT NOT NULL,
@@ -465,7 +503,8 @@ CREATE TABLE IF NOT EXISTS graph_edges (
 
 CREATE TABLE IF NOT EXISTS claims (
     claim_id          TEXT PRIMARY KEY,
-    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id)
+        ON DELETE CASCADE,
     session_uid       TEXT,
     artifact_uid      TEXT,
     project_slug      TEXT NOT NULL,
@@ -487,10 +526,13 @@ CREATE TABLE IF NOT EXISTS claims (
 
 CREATE TABLE IF NOT EXISTS claim_relations (
     relation_id       TEXT PRIMARY KEY,
-    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
-    source_claim_id   TEXT NOT NULL REFERENCES claims(claim_id) ON DELETE CASCADE,
+    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id)
+        ON DELETE CASCADE,
+    source_claim_id   TEXT NOT NULL REFERENCES claims(claim_id)
+        ON DELETE CASCADE,
     relation          TEXT NOT NULL,
-    target_claim_id   TEXT NOT NULL REFERENCES claims(claim_id) ON DELETE CASCADE,
+    target_claim_id   TEXT NOT NULL REFERENCES claims(claim_id)
+        ON DELETE CASCADE,
     confidence        REAL,
     extractor_version TEXT
 );
@@ -517,7 +559,8 @@ CREATE TABLE IF NOT EXISTS topics (
 
 CREATE TABLE IF NOT EXISTS topic_members (
     topic_id    TEXT NOT NULL REFERENCES topics(topic_id) ON DELETE CASCADE,
-    session_uid TEXT NOT NULL REFERENCES sessions(session_uid) ON DELETE CASCADE,
+    session_uid TEXT NOT NULL REFERENCES sessions(session_uid)
+        ON DELETE CASCADE,
     PRIMARY KEY (topic_id, session_uid)
 );
 
@@ -540,8 +583,10 @@ CREATE TABLE IF NOT EXISTS entities (
 );
 
 CREATE TABLE IF NOT EXISTS entity_mentions (
-    entity_id         TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
-    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+    entity_id         TEXT NOT NULL REFERENCES entities(entity_id)
+        ON DELETE CASCADE,
+    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id)
+        ON DELETE CASCADE,
     session_uid       TEXT,
     extractor_version TEXT,
     PRIMARY KEY (entity_id, chunk_id)
@@ -549,10 +594,13 @@ CREATE TABLE IF NOT EXISTS entity_mentions (
 
 CREATE TABLE IF NOT EXISTS entity_relations (
     relation_id       TEXT PRIMARY KEY,
-    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
-    source_entity_id  TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
+    chunk_id          TEXT NOT NULL REFERENCES chunks(chunk_id)
+        ON DELETE CASCADE,
+    source_entity_id  TEXT NOT NULL REFERENCES entities(entity_id)
+        ON DELETE CASCADE,
     relation          TEXT NOT NULL,
-    target_entity_id  TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
+    target_entity_id  TEXT NOT NULL REFERENCES entities(entity_id)
+        ON DELETE CASCADE,
     description       TEXT NOT NULL DEFAULT '',
     strength          REAL,
     extractor_version TEXT
@@ -567,24 +615,34 @@ CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(
 
 CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
-CREATE INDEX IF NOT EXISTS idx_graph_source ON graph_edges(source_type, source_id);
-CREATE INDEX IF NOT EXISTS idx_graph_target ON graph_edges(target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_graph_source
+    ON graph_edges(source_type, source_id);
+CREATE INDEX IF NOT EXISTS idx_graph_target
+    ON graph_edges(target_type, target_id);
 CREATE INDEX IF NOT EXISTS idx_claims_chunk ON claims(chunk_id);
 CREATE INDEX IF NOT EXISTS idx_claims_session ON claims(session_uid);
 CREATE INDEX IF NOT EXISTS idx_claims_type ON claims(claim_type);
-CREATE INDEX IF NOT EXISTS idx_claim_relations_source ON claim_relations(source_claim_id);
-CREATE INDEX IF NOT EXISTS idx_claim_relations_target ON claim_relations(target_claim_id);
+CREATE INDEX IF NOT EXISTS idx_claim_relations_source
+    ON claim_relations(source_claim_id);
+CREATE INDEX IF NOT EXISTS idx_claim_relations_target
+    ON claim_relations(target_claim_id);
 CREATE INDEX IF NOT EXISTS idx_topics_branch ON topics(branch);
-CREATE INDEX IF NOT EXISTS idx_topic_members_session ON topic_members(session_uid);
-CREATE INDEX IF NOT EXISTS idx_entities_normalized ON entities(entity_type, normalized);
-CREATE INDEX IF NOT EXISTS idx_entity_mentions_chunk ON entity_mentions(chunk_id);
-CREATE INDEX IF NOT EXISTS idx_entity_relations_source ON entity_relations(source_entity_id);
-CREATE INDEX IF NOT EXISTS idx_entity_relations_target ON entity_relations(target_entity_id);
+CREATE INDEX IF NOT EXISTS idx_topic_members_session
+    ON topic_members(session_uid);
+CREATE INDEX IF NOT EXISTS idx_entities_normalized
+    ON entities(entity_type, normalized);
+CREATE INDEX IF NOT EXISTS idx_entity_mentions_chunk
+    ON entity_mentions(chunk_id);
+CREATE INDEX IF NOT EXISTS idx_entity_relations_source
+    ON entity_relations(source_entity_id);
+CREATE INDEX IF NOT EXISTS idx_entity_relations_target
+    ON entity_relations(target_entity_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_session ON chunks(session_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_artifact ON chunks(artifact_uid);
 CREATE INDEX IF NOT EXISTS idx_chunks_harness ON chunks(harness);
 CREATE INDEX IF NOT EXISTS idx_changelog_seq ON chunk_changelog(seq);
-CREATE INDEX IF NOT EXISTS idx_changelog_chunk_seq ON chunk_changelog(chunk_id, seq);
+CREATE INDEX IF NOT EXISTS idx_changelog_chunk_seq
+    ON chunk_changelog(chunk_id, seq);
 """
 
 PROJECT_CATALOG_SCHEMA_SQL = _PROJECT_CATALOG_SCHEMA_TEMPLATE.format(
@@ -593,9 +651,13 @@ PROJECT_CATALOG_SCHEMA_SQL = _PROJECT_CATALOG_SCHEMA_TEMPLATE.format(
 
 
 class RegistryStore:
-    """Global index of projects, path aliases, and incremental source file watermarks."""
+    """Global index of projects, aliases, and watermarks.
+
+    Track registered projects, path aliases, and source file states.
+    """
 
     def __init__(self, store_dir: Path, *, read_only: bool = False) -> None:
+        """Initialize the registry, creating its database if needed."""
         self.store_dir = store_dir
         self.db_path = store_dir / "registry.sqlite"
         self.con = _connect_sqlite(self.db_path, read_only=read_only)
@@ -603,45 +665,65 @@ class RegistryStore:
             self.con.executescript(REGISTRY_SCHEMA_SQL)
 
     def close(self) -> None:
+        """Close the registry database connection."""
         self.con.close()
 
     def __enter__(self) -> RegistryStore:
+        """Return this store for use as a context manager."""
         return self
 
     def __exit__(self, *args: Any) -> None:
+        """Close the store when exiting the context manager."""
         self.close()
 
     def existing_slugs_by_root(self) -> dict[str, str]:
+        """Map known project roots to their slugs."""
         rows = self.con.execute(
-            "SELECT project_root, project_slug FROM projects WHERE project_root != ''"
+            "SELECT project_root, project_slug FROM projects "
+            "WHERE project_root != ''"
         ).fetchall()
         return {str(r["project_root"]): str(r["project_slug"]) for r in rows}
 
     def upsert_project(self, project: ProjectInfo) -> None:
+        """Insert or update a project and its workspace alias."""
         now = _utc_now()
         with _write_tx(self.con):
             self.con.execute(
                 """
-                INSERT INTO projects (project_slug, project_root, project_name, created_at)
+                INSERT INTO projects
+                    (project_slug, project_root, project_name, created_at)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(project_slug) DO UPDATE SET
-                    project_root = CASE WHEN excluded.project_root != '' THEN excluded.project_root ELSE projects.project_root END,
+                    project_root = CASE WHEN excluded.project_root != ''
+                        THEN excluded.project_root
+                        ELSE projects.project_root END,
                     project_name = excluded.project_name
                 """,
-                (project.project_slug, project.project_root, project.project_name, now),
+                (
+                    project.project_slug,
+                    project.project_root,
+                    project.project_name,
+                    now,
+                ),
             )
             if project.raw_workspace_path:
                 alias_kind = "worktree" if project.worktree else "workspace"
                 self.con.execute(
                     """
-                    INSERT INTO project_aliases (raw_path, project_slug, alias_kind, last_seen_at)
+                    INSERT INTO project_aliases
+                        (raw_path, project_slug, alias_kind, last_seen_at)
                     VALUES (?, ?, ?, ?)
                     ON CONFLICT(raw_path) DO UPDATE SET
                         project_slug = excluded.project_slug,
                         alias_kind = excluded.alias_kind,
                         last_seen_at = excluded.last_seen_at
                     """,
-                    (project.raw_workspace_path, project.project_slug, alias_kind, now),
+                    (
+                        project.raw_workspace_path,
+                        project.project_slug,
+                        alias_kind,
+                        now,
+                    ),
                 )
 
     def update_project_stats(
@@ -653,6 +735,7 @@ class RegistryStore:
         chunk_count: int,
         last_synced_at: str,
     ) -> None:
+        """Refresh cached sync statistics for a project."""
         with _write_tx(self.con):
             self.con.execute(
                 """
@@ -690,11 +773,13 @@ class RegistryStore:
         }
 
     def list_projects(self) -> list[dict[str, Any]]:
+        """List all registered projects with their aliases."""
         rows = self.con.execute(
             """
             SELECT p.*,
                    (SELECT json_group_array(raw_path)
-                    FROM project_aliases a WHERE a.project_slug = p.project_slug) AS aliases_json
+                    FROM project_aliases a
+                    WHERE a.project_slug = p.project_slug) AS aliases_json
             FROM projects p
             ORDER BY p.chunk_count DESC, p.project_slug ASC
             """
@@ -702,11 +787,13 @@ class RegistryStore:
         return [self._row_to_project_dict(r) for r in rows]
 
     def get_project(self, project_slug: str) -> dict[str, Any] | None:
+        """Return one project by slug, or None when missing."""
         row = self.con.execute(
             """
             SELECT p.*,
                    (SELECT json_group_array(raw_path)
-                    FROM project_aliases a WHERE a.project_slug = p.project_slug) AS aliases_json
+                    FROM project_aliases a
+                    WHERE a.project_slug = p.project_slug) AS aliases_json
             FROM projects p
             WHERE p.project_slug = ?
             """,
@@ -715,6 +802,7 @@ class RegistryStore:
         return self._row_to_project_dict(row) if row else None
 
     def get_source_state(self, source_path: str) -> dict[str, Any] | None:
+        """Return the recorded sync state for a source path."""
         row = self.con.execute(
             "SELECT * FROM source_files WHERE source_path = ?", (source_path,)
         ).fetchone()
@@ -733,12 +821,14 @@ class RegistryStore:
         status: str,
         error_message: str | None = None,
     ) -> None:
+        """Insert or update the sync state of a source file."""
         with _write_tx(self.con):
             self.con.execute(
                 """
                 INSERT INTO source_files (
-                    source_path, harness, profile, record_kind, project_slug,
-                    mtime_ns, size_bytes, sha256, status, error_message, last_synced_at
+                    source_path, harness, profile, record_kind,
+                    project_slug, mtime_ns, size_bytes, sha256, status,
+                    error_message, last_synced_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_path) DO UPDATE SET
                     harness = excluded.harness,
@@ -770,7 +860,10 @@ class RegistryStore:
 
 @contextlib.contextmanager
 def project_lock(project_dir: Path) -> Iterator[None]:
-    """Advisory exclusive flock per project directory so concurrent hooks/syncs never race."""
+    """Hold an exclusive flock for a project directory.
+
+    Serialize concurrent hooks and syncs touching one project.
+    """
     ensure_private_dir(project_dir.parent)
     ensure_private_dir(project_dir)
     lock_path = project_dir / ".sync.lock"
@@ -826,9 +919,15 @@ def _row_to_chunk(row: sqlite3.Row) -> ChunkRecord:
 
 
 class ProjectCatalog:
-    """Self-contained per-project SQLite catalog unifying all harnesses for one project."""
+    """Per-project SQLite catalog for one project.
 
-    def __init__(self, project_dir: Path, project_slug: str, *, read_only: bool = False) -> None:
+    Unify all harnesses and record kinds in a single database.
+    """
+
+    def __init__(
+        self, project_dir: Path, project_slug: str, *, read_only: bool = False
+    ) -> None:
+        """Open the catalog, creating and migrating it if needed."""
         self.project_dir = project_dir
         self.project_slug = project_slug
         self.db_path = project_dir / "catalog.sqlite"
@@ -838,7 +937,8 @@ class ProjectCatalog:
         ensure_private_dir(project_dir.parent)
         self.con = _connect_sqlite(self.db_path)
         has_meta = self.con.execute(
-            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'catalog_meta'"
+            "SELECT 1 FROM sqlite_schema "
+            "WHERE type = 'table' AND name = 'catalog_meta'"
         ).fetchone()
         if (
             has_meta is not None
@@ -855,28 +955,37 @@ class ProjectCatalog:
                 self.set_meta("project_slug", project_slug, commit=False)
 
     def close(self) -> None:
+        """Close the catalog database connection."""
         self.con.close()
 
     def __enter__(self) -> ProjectCatalog:
+        """Return this catalog for use as a context manager."""
         return self
 
     def __exit__(self, *args: Any) -> None:
+        """Close the catalog when exiting the context manager."""
         self.close()
 
     def get_meta(self, key: str) -> str | None:
-        row = self.con.execute("SELECT value FROM catalog_meta WHERE key = ?", (key,)).fetchone()
+        """Return a catalog metadata value by key."""
+        row = self.con.execute(
+            "SELECT value FROM catalog_meta WHERE key = ?", (key,)
+        ).fetchone()
         return str(row["value"]) if row else None
 
     def set_meta(self, key: str, value: str, commit: bool = True) -> None:
+        """Store a catalog metadata key and value."""
         if commit and not self.con.in_transaction:
             with _write_tx(self.con):
                 self.con.execute(
-                    "INSERT INTO catalog_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    "INSERT INTO catalog_meta (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     (key, value),
                 )
         else:
             self.con.execute(
-                "INSERT INTO catalog_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                "INSERT INTO catalog_meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
 
@@ -889,7 +998,10 @@ class ProjectCatalog:
         passage_tokens: int = 200,
         counter: TokenCounter | None = None,
     ) -> int:
-        """Upsert an owner's chunks in place, preserving derived rows for stable content."""
+        """Upsert one owner's chunks while preserving stable rows.
+
+        Preserve derived rows for chunks whose content is unchanged.
+        """
         now = _utc_now()
         tc = counter or get_token_counter()
         passage_recipe = f"1:{tc.name}:{passage_tokens}"
@@ -905,10 +1017,13 @@ class ProjectCatalog:
             chunk_id = row["chunk_id"]
             self._delete_chunk_fts(row["rowid"], chunk_id)
             self._delete_passages(chunk_id)
-            self.con.execute("DELETE FROM chunks WHERE rowid = ?", (row["rowid"],))
+            self.con.execute(
+                "DELETE FROM chunks WHERE rowid = ?", (row["rowid"],)
+            )
             self.con.execute(
                 """INSERT INTO chunk_changelog
-                       (chunk_id, op, content_hash, recorded_at, session_uid, artifact_uid)
+                       (chunk_id, op, content_hash, recorded_at,
+                        session_uid, artifact_uid)
                    VALUES (?, 'delete', NULL, ?, ?, ?)""",
                 (chunk_id, now, row["session_uid"], row["artifact_uid"]),
             )
@@ -923,7 +1038,8 @@ class ProjectCatalog:
                 for column in _CHUNK_COLUMNS
             }
             content_changed = previous is None or (
-                previous["content_hash"] != chunk.content_hash or previous["text"] != chunk.text
+                previous["content_hash"] != chunk.content_hash
+                or previous["text"] != chunk.text
             )
             if previous is not None and not content_changed:
                 if not chunk.context_text and chunk.context_version is None:
@@ -935,13 +1051,20 @@ class ProjectCatalog:
             changed = (
                 set(_CHUNK_COLUMNS)
                 if previous is None
-                else {key for key, value in values.items() if previous[key] != value}
+                else {
+                    key
+                    for key, value in values.items()
+                    if previous[key] != value
+                }
             )
             if changed:
-                rowid = self._upsert_chunk(values, chunk.collected_at, passage_recipe)
+                rowid = self._upsert_chunk(
+                    values, chunk.collected_at, passage_recipe
+                )
                 self.con.execute(
                     """INSERT INTO chunk_changelog
-                           (chunk_id, op, content_hash, recorded_at, session_uid, artifact_uid)
+                           (chunk_id, op, content_hash, recorded_at,
+                            session_uid, artifact_uid)
                        VALUES (?, 'upsert', ?, ?, ?, ?)""",
                     (
                         chunk.chunk_id,
@@ -967,21 +1090,35 @@ class ProjectCatalog:
             ):
                 self._replace_chunk_passages(chunk, passage_tokens, tc)
             elif changed.intersection(_PASSAGE_METADATA_FIELDS):
-                assignments = ", ".join(f"{column} = ?" for column in _PASSAGE_METADATA_FIELDS)
+                assignments = ", ".join(
+                    f"{column} = ?" for column in _PASSAGE_METADATA_FIELDS
+                )
                 self.con.execute(
                     f"UPDATE passages SET {assignments} WHERE chunk_id = ?",
-                    (*[values[column] for column in _PASSAGE_METADATA_FIELDS], chunk.chunk_id),
+                    (
+                        *[
+                            values[column]
+                            for column in _PASSAGE_METADATA_FIELDS
+                        ],
+                        chunk.chunk_id,
+                    ),
                 )
         return changed_count
 
     def _upsert_chunk(
-        self, values: dict[str, str | int | bool | None], collected_at: str, passage_recipe: str
+        self,
+        values: dict[str, str | int | bool | None],
+        collected_at: str,
+        passage_recipe: str,
     ) -> int:
         columns = (*_CHUNK_COLUMNS, "collected_at", "passage_recipe")
         placeholders = ", ".join("?" for _ in columns)
-        updates = ", ".join(f"{column} = excluded.{column}" for column in columns[1:])
+        updates = ", ".join(
+            f"{column} = excluded.{column}" for column in columns[1:]
+        )
         row = self.con.execute(
-            f"""INSERT INTO chunks ({", ".join(columns)}) VALUES ({placeholders})
+            f"""INSERT INTO chunks ({", ".join(columns)})
+                VALUES ({placeholders})
                 ON CONFLICT(chunk_id) DO UPDATE SET {updates}
                 RETURNING rowid""",
             (*values.values(), collected_at, passage_recipe),
@@ -989,11 +1126,17 @@ class ProjectCatalog:
         return int(row[0])
 
     def _delete_chunk_fts(self, rowid: int, chunk_id: str) -> None:
-        deleted = self.con.execute("DELETE FROM chunks_fts WHERE rowid = ?", (rowid,))
+        deleted = self.con.execute(
+            "DELETE FROM chunks_fts WHERE rowid = ?", (rowid,)
+        )
         if deleted.rowcount == 0:
-            self.con.execute("DELETE FROM chunks_fts WHERE chunk_id = ?", (chunk_id,))
+            self.con.execute(
+                "DELETE FROM chunks_fts WHERE chunk_id = ?", (chunk_id,)
+            )
 
-    def _index_chunk(self, rowid: int, chunk: ChunkRecord, context: str) -> None:
+    def _index_chunk(
+        self, rowid: int, chunk: ChunkRecord, context: str
+    ) -> None:
         self._delete_chunk_fts(rowid, chunk.chunk_id)
         self.con.execute(
             """INSERT INTO chunks_fts (
@@ -1027,11 +1170,14 @@ class ProjectCatalog:
         self, chunk: ChunkRecord, passage_tokens: int, counter: TokenCounter
     ) -> None:
         self._delete_passages(chunk.chunk_id)
-        for index, text in enumerate(split_passages(chunk.text, passage_tokens, counter)):
+        for index, text in enumerate(
+            split_passages(chunk.text, passage_tokens, counter)
+        ):
             passage_id = f"{chunk.chunk_id}:p{index}"
             rowid = self.con.execute(
                 """INSERT INTO passages (
-                       passage_id, chunk_id, session_uid, artifact_uid, project_slug,
+                       passage_id, chunk_id, session_uid, artifact_uid,
+                       project_slug,
                        harness, record_kind, passage_index, text, token_count
                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
@@ -1048,7 +1194,8 @@ class ProjectCatalog:
                 ),
             ).lastrowid
             self.con.execute(
-                "INSERT INTO passages_fts (rowid, passage_id, text) VALUES (?, ?, ?)",
+                "INSERT INTO passages_fts (rowid, passage_id, text) "
+                "VALUES (?, ?, ?)",
                 (rowid, passage_id, text),
             )
 
@@ -1064,13 +1211,21 @@ class ProjectCatalog:
         title: str | None,
         collected_at: str,
     ) -> None:
-        """Replace one summary node and its FTS row (call inside the owner upsert tx)."""
+        """Replace one summary node and its FTS row.
+
+        Call this inside the owning upsert transaction.
+        """
         row = self.con.execute(
-            "SELECT rowid FROM summaries_fts WHERE summary_id = ?", (draft.summary_id,)
+            "SELECT rowid FROM summaries_fts WHERE summary_id = ?",
+            (draft.summary_id,),
         ).fetchone()
         if row is not None:
-            self.con.execute("DELETE FROM summaries_fts WHERE rowid = ?", (int(row[0]),))
-        self.con.execute("DELETE FROM summaries WHERE summary_id = ?", (draft.summary_id,))
+            self.con.execute(
+                "DELETE FROM summaries_fts WHERE rowid = ?", (int(row[0]),)
+            )
+        self.con.execute(
+            "DELETE FROM summaries WHERE summary_id = ?", (draft.summary_id,)
+        )
         cur = self.con.execute(
             """
             INSERT INTO summaries (
@@ -1105,18 +1260,24 @@ class ProjectCatalog:
             (cur.lastrowid, draft.summary_id, harness, title or "", draft.text),
         )
 
-    def _resolve_session_uid(self, harness: str, profile: str, session_id: str) -> str | None:
+    def _resolve_session_uid(
+        self, harness: str, profile: str, session_id: str
+    ) -> str | None:
         uid = f"{harness}:{profile}:{session_id}"
-        row = self.con.execute("SELECT 1 FROM sessions WHERE session_uid = ?", (uid,)).fetchone()
+        row = self.con.execute(
+            "SELECT 1 FROM sessions WHERE session_uid = ?", (uid,)
+        ).fetchone()
         return uid if row else None
 
     def _store_edges(self, edges: list[GraphEdge], collected_at: str) -> None:
         self.con.executemany(
             """
             INSERT INTO graph_edges (
-                edge_id, source_type, source_id, relation, target_type, target_id, collected_at
+                edge_id, source_type, source_id, relation,
+                target_type, target_id, collected_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(edge_id) DO UPDATE SET collected_at = excluded.collected_at
+            ON CONFLICT(edge_id) DO UPDATE SET
+                collected_at = excluded.collected_at
             """,
             [
                 (
@@ -1132,13 +1293,16 @@ class ProjectCatalog:
             ],
         )
 
-    def _rebuild_session_edges(self, session: SessionRecord, collected_at: str) -> None:
+    def _rebuild_session_edges(
+        self, session: SessionRecord, collected_at: str
+    ) -> None:
         uid = session.session_uid
         self.con.execute(
             """
             DELETE FROM graph_edges
             WHERE (source_type = 'session' AND source_id = ?)
-               OR (relation IN (?, ?) AND target_type = 'session' AND target_id = ?)
+               OR (relation IN (?, ?) AND target_type = 'session'
+                  AND target_id = ?)
             """,
             (uid, SPAWNED_SUBAGENT, PRODUCED_DURING, uid),
         )
@@ -1146,13 +1310,20 @@ class ProjectCatalog:
         child_rows = self.con.execute(
             """
             SELECT session_uid FROM sessions
-            WHERE harness = ? AND profile = ? AND parent_session_id = ? AND is_subagent != 0
+            WHERE harness = ? AND profile = ?
+              AND parent_session_id = ? AND is_subagent != 0
             """,
             (session.harness, session.profile, session.session_id),
         ).fetchall()
         for row in child_rows:
             edges.append(
-                make_edge("session", uid, SPAWNED_SUBAGENT, "session", str(row["session_uid"]))
+                make_edge(
+                    "session",
+                    uid,
+                    SPAWNED_SUBAGENT,
+                    "session",
+                    str(row["session_uid"]),
+                )
             )
         artifact_rows = self.con.execute(
             """
@@ -1163,16 +1334,28 @@ class ProjectCatalog:
         ).fetchall()
         for row in artifact_rows:
             edges.append(
-                make_edge("artifact", str(row["artifact_uid"]), PRODUCED_DURING, "session", uid)
+                make_edge(
+                    "artifact",
+                    str(row["artifact_uid"]),
+                    PRODUCED_DURING,
+                    "session",
+                    uid,
+                )
             )
         self._store_edges(edges, collected_at)
 
-    def _rebuild_artifact_edges(self, artifact: ArtifactRecord, collected_at: str) -> None:
+    def _rebuild_artifact_edges(
+        self, artifact: ArtifactRecord, collected_at: str
+    ) -> None:
         self.con.execute(
-            "DELETE FROM graph_edges WHERE source_type = 'artifact' AND source_id = ?",
+            "DELETE FROM graph_edges WHERE source_type = 'artifact' "
+            "AND source_id = ?",
             (artifact.artifact_uid,),
         )
-        self._store_edges(build_artifact_edges(artifact, self._resolve_session_uid), collected_at)
+        self._store_edges(
+            build_artifact_edges(artifact, self._resolve_session_uid),
+            collected_at,
+        )
 
     def graph_neighbors(
         self,
@@ -1181,7 +1364,10 @@ class ProjectCatalog:
         relations: list[str] | tuple[str, ...] | None = None,
         direction: str = "both",
     ) -> list[GraphEdge]:
-        return graph_neighbors_query(self.con, node_type, node_id, relations, direction)
+        """Return graph edges adjacent to the given node."""
+        return graph_neighbors_query(
+            self.con, node_type, node_id, relations, direction
+        )
 
     def upsert_session(
         self,
@@ -1191,18 +1377,24 @@ class ProjectCatalog:
         passage_tokens: int = 200,
         counter: TokenCounter | None = None,
     ) -> int:
-        """Transactionally upsert a session, its turns, and its chunks. Returns changed chunk count."""
+        """Upsert a session with its turns and chunks atomically.
+
+        Return the count of changed chunks.
+        """
         now = _utc_now()
         with _write_tx(self.con):
             self.con.execute(
                 """
                 INSERT INTO sessions (
-                    session_uid, harness, profile, session_id, record_kind, source_path,
-                    project_slug, project_root, project_name, raw_workspace_path, worktree,
-                    parent_session_id, is_subagent, agent_role, title, git_branch, model,
-                    interactive, agf_summaries_json, started_at, ended_at, turn_count,
-                    redaction_count, collected_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    session_uid, harness, profile, session_id,
+                    record_kind, source_path, project_slug, project_root,
+                    project_name, raw_workspace_path, worktree,
+                    parent_session_id, is_subagent, agent_role, title,
+                    git_branch, model, interactive, agf_summaries_json,
+                    started_at, ended_at, turn_count, redaction_count,
+                    collected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_uid) DO UPDATE SET
                     record_kind = excluded.record_kind,
                     source_path = excluded.source_path,
@@ -1242,7 +1434,9 @@ class ProjectCatalog:
                     session.title,
                     session.git_branch,
                     session.model,
-                    None if session.interactive is None else int(session.interactive),
+                    None
+                    if session.interactive is None
+                    else int(session.interactive),
                     json.dumps(session.agf_summaries),
                     session.started_at,
                     session.ended_at,
@@ -1251,7 +1445,10 @@ class ProjectCatalog:
                     now,
                 ),
             )
-            self.con.execute("DELETE FROM turns WHERE session_uid = ?", (session.session_uid,))
+            self.con.execute(
+                "DELETE FROM turns WHERE session_uid = ?",
+                (session.session_uid,),
+            )
             for t in session.turns:
                 self.con.execute(
                     """
@@ -1299,15 +1496,20 @@ class ProjectCatalog:
         passage_tokens: int = 200,
         counter: TokenCounter | None = None,
     ) -> int:
-        """Transactionally upsert an artifact/memory and its chunks. Returns changed chunk count."""
+        """Upsert an artifact with its chunks atomically.
+
+        Return the count of changed chunks.
+        """
         now = _utc_now()
         with _write_tx(self.con):
             self.con.execute(
                 """
                 INSERT INTO artifacts (
-                    artifact_uid, harness, profile, record_kind, source_path, artifact_name,
-                    project_slug, project_root, project_name, raw_workspace_path, session_id,
-                    title, summary, updated_at, content, redaction_count, collected_at
+                    artifact_uid, harness, profile, record_kind,
+                    source_path, artifact_name, project_slug, project_root,
+                    project_name, raw_workspace_path, session_id, title,
+                    summary, updated_at, content, redaction_count,
+                    collected_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(artifact_uid) DO UPDATE SET
                     source_path = excluded.source_path,
@@ -1364,7 +1566,7 @@ class ProjectCatalog:
     def load_owner_contexts(
         self, owner_col: str, owner_uid: str
     ) -> dict[str, tuple[str, str, str | None]]:
-        """Return stored (content_hash, context_text, context_version) per chunk_id.
+        """Return stored context tuples per chunk id.
 
         The enrichment pass reuses stored contexts for unchanged chunks so
         repeat syncs do not regenerate context for stable content.
@@ -1372,7 +1574,8 @@ class ProjectCatalog:
         if owner_col not in ("session_uid", "artifact_uid"):
             raise ValueError(f"Invalid owner column {owner_col!r}")
         rows = self.con.execute(
-            f"SELECT chunk_id, content_hash, context_text, context_version FROM chunks WHERE {owner_col} = ?",
+            "SELECT chunk_id, content_hash, context_text, context_version "
+            f"FROM chunks WHERE {owner_col} = ?",
             (owner_uid,),
         ).fetchall()
         return {
@@ -1387,19 +1590,23 @@ class ProjectCatalog:
     def owners_needing_enrichment(
         self, versions: dict[str, str], harnesses: set[str]
     ) -> list[tuple[str | None, str | None]]:
+        """Return owners with stale or missing enrichment data."""
         if not versions or not harnesses:
             return []
         stale: list[str] = []
         params: list[str] = sorted(harnesses)
         if "enrichment" in versions:
-            stale.append("(c.context_version IS NOT ? OR trim(c.context_text) = '')")
+            stale.append(
+                "(c.context_version IS NOT ? OR trim(c.context_text) = '')"
+            )
             params.append(versions["enrichment"])
         for kind in ("claims", "entities"):
             if kind in versions:
                 stale.append(
                     """NOT EXISTS (SELECT 1 FROM extraction_state e
                                    WHERE e.chunk_id = c.chunk_id AND e.kind = ?
-                                     AND e.content_hash = c.content_hash AND e.version = ?)"""
+                                     AND e.content_hash = c.content_hash
+                                     AND e.version = ?)"""
                 )
                 params.extend((kind, versions[kind]))
         placeholders = ",".join("?" for _ in harnesses)
@@ -1412,13 +1619,18 @@ class ProjectCatalog:
         return [(row["session_uid"], row["artifact_uid"]) for row in rows]
 
     def session_turn_roles(self, session_uid: str) -> dict[int, str]:
+        """Map each turn index of a session to its role."""
         rows = self.con.execute(
-            "SELECT turn_index, role FROM turns WHERE session_uid = ?", (session_uid,)
+            "SELECT turn_index, role FROM turns WHERE session_uid = ?",
+            (session_uid,),
         )
         return {int(row["turn_index"]): str(row["role"]) for row in rows}
 
     def update_chunk_contexts(self, chunks: list[ChunkRecord]) -> None:
-        """Publish generated contexts only for chunks that still match the model input."""
+        """Publish generated contexts for unchanged chunks.
+
+        Skip chunks whose content no longer matches the model input.
+        """
         now = _utc_now()
         with _write_tx(self.con):
             for chunk in chunks:
@@ -1445,9 +1657,16 @@ class ProjectCatalog:
                 self._index_chunk(row["rowid"], live, chunk.context_text)
                 self.con.execute(
                     """INSERT INTO chunk_changelog
-                           (chunk_id, op, content_hash, recorded_at, session_uid, artifact_uid)
+                           (chunk_id, op, content_hash, recorded_at,
+                            session_uid, artifact_uid)
                        VALUES (?, 'upsert', ?, ?, ?, ?)""",
-                    (live.chunk_id, live.content_hash, now, live.session_uid, live.artifact_uid),
+                    (
+                        live.chunk_id,
+                        live.content_hash,
+                        now,
+                        live.session_uid,
+                        live.artifact_uid,
+                    ),
                 )
 
     def _load_extraction_states(
@@ -1459,29 +1678,43 @@ class ProjectCatalog:
             f"""SELECT c.chunk_id, c.content_hash, e.version
                 FROM chunks c
                 LEFT JOIN extraction_state e
-                  ON e.chunk_id = c.chunk_id AND e.kind = ? AND e.content_hash = c.content_hash
+                  ON e.chunk_id = c.chunk_id AND e.kind = ?
+                  AND e.content_hash = c.content_hash
                 WHERE c.{owner_col} = ?""",
             (kind, owner_uid),
         )
-        return {str(row["chunk_id"]): (str(row["content_hash"]), row["version"]) for row in rows}
+        return {
+            str(row["chunk_id"]): (str(row["content_hash"]), row["version"])
+            for row in rows
+        }
 
     def load_claim_states(
         self, owner_col: str, owner_uid: str
     ) -> dict[str, tuple[str, str | None]]:
+        """Return per-chunk claim extraction states for an owner."""
         return self._load_extraction_states(owner_col, owner_uid, "claims")
 
     def load_entity_states(
         self, owner_col: str, owner_uid: str
     ) -> dict[str, tuple[str, str | None]]:
+        """Return per-chunk entity extraction states for an owner."""
         return self._load_extraction_states(owner_col, owner_uid, "entities")
 
-    def _record_extraction_state(self, kind: str, versions: dict[str, str]) -> None:
+    def _record_extraction_state(
+        self, kind: str, versions: dict[str, str]
+    ) -> None:
         self.con.executemany(
-            """INSERT INTO extraction_state (chunk_id, kind, content_hash, version)
-               SELECT chunk_id, ?, content_hash, ? FROM chunks WHERE chunk_id = ?
+            """INSERT INTO extraction_state
+                   (chunk_id, kind, content_hash, version)
+               SELECT chunk_id, ?, content_hash, ?
+               FROM chunks WHERE chunk_id = ?
                ON CONFLICT(chunk_id, kind) DO UPDATE SET
-                   content_hash = excluded.content_hash, version = excluded.version""",
-            [(kind, version, chunk_id) for chunk_id, version in versions.items()],
+                   content_hash = excluded.content_hash,
+                   version = excluded.version""",
+            [
+                (kind, version, chunk_id)
+                for chunk_id, version in versions.items()
+            ],
         )
 
     def _delete_extraction_state(self, kind: str, chunk_ids: list[str]) -> None:
@@ -1501,21 +1734,31 @@ class ProjectCatalog:
     def _verify_extracted_content(self, extracted: dict[str, str]) -> None:
         for chunk_id, content_hash in extracted.items():
             row = self.con.execute(
-                "SELECT content_hash FROM chunks WHERE chunk_id = ?", (chunk_id,)
+                "SELECT content_hash FROM chunks WHERE chunk_id = ?",
+                (chunk_id,),
             ).fetchone()
             if row is None or row["content_hash"] != content_hash:
                 raise ValueError(f"Chunk {chunk_id} changed during extraction")
 
     def delete_chunk_claims(self, chunk_ids: list[str]) -> None:
+        """Delete claims and claim state for the given chunks."""
         with _write_tx(self.con):
             self._delete_chunk_claims(chunk_ids)
             self._delete_extraction_state("claims", chunk_ids)
 
-    def insert_claims(self, claims: list[ClaimRecord], relations: list[ClaimRelation]) -> None:
+    def insert_claims(
+        self, claims: list[ClaimRecord], relations: list[ClaimRelation]
+    ) -> None:
+        """Insert claims with relations and record versions."""
         with _write_tx(self.con):
             self._insert_claims(claims, relations)
             self._record_extraction_state(
-                "claims", {c.chunk_id: c.extractor_version for c in claims if c.extractor_version}
+                "claims",
+                {
+                    c.chunk_id: c.extractor_version
+                    for c in claims
+                    if c.extractor_version
+                },
             )
 
     def replace_chunk_claims(
@@ -1525,16 +1768,22 @@ class ProjectCatalog:
         claims: list[ClaimRecord],
         relations: list[ClaimRelation],
     ) -> None:
-        """Publish successful claim results, including empty results, as one transaction."""
+        """Publish claim results as one transaction.
+
+        Record successful extractions, including empty results.
+        """
         if not extracted:
             return
         with _write_tx(self.con):
             self._verify_extracted_content(extracted)
             self._delete_chunk_claims(list(extracted))
             self._insert_claims(claims, relations)
-            self._record_extraction_state("claims", dict.fromkeys(extracted, version))
+            self._record_extraction_state(
+                "claims", dict.fromkeys(extracted, version)
+            )
 
     def delete_chunk_entities(self, chunk_ids: list[str]) -> None:
+        """Delete entities and entity state for given chunks."""
         with _write_tx(self.con):
             self._delete_chunk_entities(chunk_ids)
             self._delete_extraction_state("entities", chunk_ids)
@@ -1545,11 +1794,16 @@ class ProjectCatalog:
         mentions: list[EntityMention],
         relations: list[EntityRelation],
     ) -> None:
+        """Insert entities with mentions and record versions."""
         with _write_tx(self.con):
             self._insert_entities(entities, mentions, relations)
             self._record_extraction_state(
                 "entities",
-                {m.chunk_id: m.extractor_version for m in mentions if m.extractor_version},
+                {
+                    m.chunk_id: m.extractor_version
+                    for m in mentions
+                    if m.extractor_version
+                },
             )
 
     def replace_chunk_entities(
@@ -1560,29 +1814,40 @@ class ProjectCatalog:
         mentions: list[EntityMention],
         relations: list[EntityRelation],
     ) -> None:
-        """Publish successful entity results, including empty results, as one transaction."""
+        """Publish entity results as one transaction.
+
+        Record successful extractions, including empty results.
+        """
         if not extracted:
             return
         with _write_tx(self.con):
             self._verify_extracted_content(extracted)
             self._delete_chunk_entities(list(extracted))
             self._insert_entities(entities, mentions, relations)
-            self._record_extraction_state("entities", dict.fromkeys(extracted, version))
+            self._record_extraction_state(
+                "entities", dict.fromkeys(extracted, version)
+            )
 
     def _delete_chunk_claims(self, chunk_ids: list[str]) -> None:
         if not chunk_ids:
             return
         ph = ",".join("?" for _ in chunk_ids)
-        self.con.execute(f"DELETE FROM claim_relations WHERE chunk_id IN ({ph})", chunk_ids)
+        self.con.execute(
+            f"DELETE FROM claim_relations WHERE chunk_id IN ({ph})", chunk_ids
+        )
         self.con.execute(
             f"""DELETE FROM claims_fts WHERE claim_id IN (
                 SELECT claim_id FROM claims WHERE chunk_id IN ({ph})
             )""",
             chunk_ids,
         )
-        self.con.execute(f"DELETE FROM claims WHERE chunk_id IN ({ph})", chunk_ids)
+        self.con.execute(
+            f"DELETE FROM claims WHERE chunk_id IN ({ph})", chunk_ids
+        )
 
-    def _insert_claims(self, claims: list[ClaimRecord], relations: list[ClaimRelation]) -> None:
+    def _insert_claims(
+        self, claims: list[ClaimRecord], relations: list[ClaimRelation]
+    ) -> None:
         if not claims and not relations:
             return
         if claims:
@@ -1596,7 +1861,8 @@ class ProjectCatalog:
             INSERT INTO claims (
                 claim_id, chunk_id, session_uid, artifact_uid, project_slug,
                 harness, profile, record_kind, claim_type, statement,
-                speaker_role, turn_start, turn_end, recorded_start, recorded_end,
+                speaker_role, turn_start, turn_end, recorded_start,
+                recorded_end,
                 event_at, confidence, extractor_version, collected_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(claim_id) DO UPDATE SET
@@ -1666,18 +1932,24 @@ class ProjectCatalog:
         affected = [
             str(r["entity_id"])
             for r in self.con.execute(
-                f"SELECT DISTINCT entity_id FROM entity_mentions WHERE chunk_id IN ({ph})",
+                "SELECT DISTINCT entity_id FROM entity_mentions "
+                f"WHERE chunk_id IN ({ph})",
                 chunk_ids,
             ).fetchall()
         ]
-        self.con.execute(f"DELETE FROM entity_relations WHERE chunk_id IN ({ph})", chunk_ids)
-        self.con.execute(f"DELETE FROM entity_mentions WHERE chunk_id IN ({ph})", chunk_ids)
+        self.con.execute(
+            f"DELETE FROM entity_relations WHERE chunk_id IN ({ph})", chunk_ids
+        )
+        self.con.execute(
+            f"DELETE FROM entity_mentions WHERE chunk_id IN ({ph})", chunk_ids
+        )
         if affected:
             aph = ",".join("?" for _ in affected)
             orphaned = [
                 str(r["entity_id"])
                 for r in self.con.execute(
-                    f"""SELECT entity_id FROM entities WHERE entity_id IN ({aph})
+                    f"""SELECT entity_id FROM entities
+                        WHERE entity_id IN ({aph})
                         AND NOT EXISTS (
                             SELECT 1 FROM entity_mentions m
                             WHERE m.entity_id = entities.entity_id
@@ -1687,8 +1959,13 @@ class ProjectCatalog:
             ]
             if orphaned:
                 oph = ",".join("?" for _ in orphaned)
-                self.con.execute(f"DELETE FROM entities_fts WHERE entity_id IN ({oph})", orphaned)
-                self.con.execute(f"DELETE FROM entities WHERE entity_id IN ({oph})", orphaned)
+                self.con.execute(
+                    f"DELETE FROM entities_fts WHERE entity_id IN ({oph})",
+                    orphaned,
+                )
+                self.con.execute(
+                    f"DELETE FROM entities WHERE entity_id IN ({oph})", orphaned
+                )
             self.con.execute(
                 f"""UPDATE entities SET mention_count = (
                     SELECT COUNT(*) FROM entity_mentions m
@@ -1714,7 +1991,9 @@ class ProjectCatalog:
             ON CONFLICT(entity_id) DO UPDATE SET
                 name = CASE WHEN length(excluded.name) > length(entities.name)
                     THEN excluded.name ELSE entities.name END,
-                description = CASE WHEN length(excluded.description) > length(entities.description)
+                description = CASE
+                    WHEN length(excluded.description)
+                        > length(entities.description)
                     THEN excluded.description ELSE entities.description END,
                 extractor_version = excluded.extractor_version
             """,
@@ -1734,12 +2013,16 @@ class ProjectCatalog:
         )
         self.con.executemany(
             """
-            INSERT INTO entity_mentions (entity_id, chunk_id, session_uid, extractor_version)
+            INSERT INTO entity_mentions
+                (entity_id, chunk_id, session_uid, extractor_version)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(entity_id, chunk_id) DO UPDATE SET
                 extractor_version = excluded.extractor_version
             """,
-            [(m.entity_id, m.chunk_id, m.session_uid, m.extractor_version) for m in mentions],
+            [
+                (m.entity_id, m.chunk_id, m.session_uid, m.extractor_version)
+                for m in mentions
+            ],
         )
         self.con.executemany(
             """
@@ -1766,14 +2049,19 @@ class ProjectCatalog:
                 for r in relations
             ],
         )
-        affected = sorted({e.entity_id for e in entities} | {m.entity_id for m in mentions})
+        affected = sorted(
+            {e.entity_id for e in entities} | {m.entity_id for m in mentions}
+        )
         if affected:
             aph = ",".join("?" for _ in affected)
-            self.con.execute(f"DELETE FROM entities_fts WHERE entity_id IN ({aph})", affected)
+            self.con.execute(
+                f"DELETE FROM entities_fts WHERE entity_id IN ({aph})", affected
+            )
             self.con.executemany(
                 """
                 INSERT INTO entities_fts (entity_id, name, description)
-                SELECT entity_id, name, description FROM entities WHERE entity_id = ?
+                SELECT entity_id, name, description
+                FROM entities WHERE entity_id = ?
                 """,
                 [(eid,) for eid in affected],
             )
@@ -1786,7 +2074,10 @@ class ProjectCatalog:
             )
 
     def rebuild_topics(self) -> int:
-        """Rebuild branch-cohort topics deterministically; returns topic count."""
+        """Rebuild branch-cohort topics deterministically.
+
+        Return the number of topics built.
+        """
         from session_rag.topics import TOPIC_RECIPE_VERSION, build_topic_drafts
 
         rows = self.con.execute(
@@ -1806,9 +2097,9 @@ class ProjectCatalog:
                 self.con.execute(
                     """
                     INSERT INTO topics (
-                        topic_id, branch, project_slug, title, text, token_count,
-                        timestamp_start, timestamp_end, recipe_version, member_count,
-                        collected_at
+                        topic_id, branch, project_slug, title, text,
+                        token_count, timestamp_start, timestamp_end,
+                        recipe_version, member_count, collected_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
@@ -1826,21 +2117,27 @@ class ProjectCatalog:
                     ),
                 )
                 self.con.executemany(
-                    "INSERT INTO topic_members (topic_id, session_uid) VALUES (?, ?)",
+                    "INSERT INTO topic_members (topic_id, session_uid) "
+                    "VALUES (?, ?)",
                     [(draft.topic_id, uid) for uid in draft.member_uids],
                 )
                 self.con.execute(
-                    "INSERT INTO topics_fts (topic_id, title, text) VALUES (?, ?, ?)",
+                    "INSERT INTO topics_fts (topic_id, title, text) "
+                    "VALUES (?, ?, ?)",
                     (draft.topic_id, draft.title, draft.text),
                 )
         return len(drafts)
 
     def load_all_sessions(self) -> list[SessionRecord]:
-        rows = self.con.execute("SELECT * FROM sessions ORDER BY started_at ASC").fetchall()
+        """Load all sessions with turns in start order."""
+        rows = self.con.execute(
+            "SELECT * FROM sessions ORDER BY started_at ASC"
+        ).fetchall()
         sessions: list[SessionRecord] = []
         for r in rows:
             t_rows = self.con.execute(
-                "SELECT * FROM turns WHERE session_uid = ? ORDER BY turn_index ASC",
+                "SELECT * FROM turns WHERE session_uid = ? "
+                "ORDER BY turn_index ASC",
                 (r["session_uid"],),
             ).fetchall()
             turns = [
@@ -1878,7 +2175,9 @@ class ProjectCatalog:
                     title=r["title"],
                     git_branch=r["git_branch"],
                     model=r["model"],
-                    interactive=None if r["interactive"] is None else bool(r["interactive"]),
+                    interactive=None
+                    if r["interactive"] is None
+                    else bool(r["interactive"]),
                     agf_summaries=json.loads(r["agf_summaries_json"] or "[]"),
                     started_at=r["started_at"],
                     ended_at=r["ended_at"],
@@ -1889,7 +2188,10 @@ class ProjectCatalog:
         return sessions
 
     def load_all_artifacts(self) -> list[ArtifactRecord]:
-        rows = self.con.execute("SELECT * FROM artifacts ORDER BY updated_at ASC").fetchall()
+        """Load all artifacts in update order."""
+        rows = self.con.execute(
+            "SELECT * FROM artifacts ORDER BY updated_at ASC"
+        ).fetchall()
         return [
             ArtifactRecord(
                 artifact_uid=r["artifact_uid"],
@@ -1918,6 +2220,7 @@ class ProjectCatalog:
         record_kinds: list[str] | None = None,
         since: str | None = None,
     ) -> list[ChunkRecord]:
+        """Return chunks matching the given optional filters."""
         clauses: list[str] = []
         params: list[Any] = []
         if harnesses:
@@ -1933,18 +2236,25 @@ class ProjectCatalog:
             params.extend([since, since])
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self.con.execute(
-            f"SELECT * FROM chunks {where} ORDER BY timestamp_start ASC, chunk_id ASC",
+            f"SELECT * FROM chunks {where} "
+            "ORDER BY timestamp_start ASC, chunk_id ASC",
             params,
         ).fetchall()
         return [_row_to_chunk(r) for r in rows]
 
     def latest_changelog_seq(self) -> int:
-        row = self.con.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM chunk_changelog").fetchone()
+        """Return the latest changelog sequence number."""
+        row = self.con.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS m FROM chunk_changelog"
+        ).fetchone()
         return int(row["m"]) if row else 0
 
     def count_changed_chunks(self, since_seq: int) -> int:
+        """Count distinct chunks changed after a sequence."""
         row = self.con.execute(
-            "SELECT COUNT(DISTINCT chunk_id) FROM chunk_changelog WHERE seq > ?", (since_seq,)
+            "SELECT COUNT(DISTINCT chunk_id) FROM chunk_changelog "
+            "WHERE seq > ?",
+            (since_seq,),
         ).fetchone()
         return int(row[0])
 
@@ -1956,21 +2266,37 @@ class ProjectCatalog:
             return []
         owner_col = "session_uid" if session_uid else "artifact_uid"
         return self.con.execute(
-            f"SELECT {fields} FROM chunks WHERE {owner_col} = ? ORDER BY chunk_index, chunk_id",
+            f"SELECT {fields} FROM chunks WHERE {owner_col} = ? "
+            "ORDER BY chunk_index, chunk_id",
             (owner_uid,),
         ).fetchall()
 
     def owner_chunk_texts(
         self, session_uid: str | None, artifact_uid: str | None
     ) -> list[tuple[str, int, str]]:
-        rows = self._owner_chunk_rows("chunk_id, chunk_index, text", session_uid, artifact_uid)
-        return [(str(r["chunk_id"]), int(r["chunk_index"]), str(r["text"])) for r in rows]
+        """Return chunk id, index, and text for an owner."""
+        rows = self._owner_chunk_rows(
+            "chunk_id, chunk_index, text", session_uid, artifact_uid
+        )
+        return [
+            (str(r["chunk_id"]), int(r["chunk_index"]), str(r["text"]))
+            for r in rows
+        ]
 
-    def owner_chunks(self, session_uid: str | None, artifact_uid: str | None) -> list[ChunkRecord]:
-        return [_row_to_chunk(r) for r in self._owner_chunk_rows("*", session_uid, artifact_uid)]
+    def owner_chunks(
+        self, session_uid: str | None, artifact_uid: str | None
+    ) -> list[ChunkRecord]:
+        """Return full chunk records for an owner."""
+        return [
+            _row_to_chunk(r)
+            for r in self._owner_chunk_rows("*", session_uid, artifact_uid)
+        ]
 
     def get_changes(self, since_seq: int = 0) -> list[ChangelogEntry]:
-        """Return compacted per-chunk delta entries after since_seq using a single JOIN query."""
+        """Return compacted per-chunk deltas after a sequence.
+
+        Use a single JOIN query against the changelog table.
+        """
         columns = _table_columns(self.con, "chunk_changelog")
         session_uid = (
             "COALESCE(cl.session_uid, c.session_uid)"
@@ -2026,40 +2352,66 @@ class ProjectCatalog:
         return entries
 
     def stats(self) -> dict[str, Any]:
-        sess_count = int(self.con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
-        turn_count = int(self.con.execute("SELECT COUNT(*) FROM turns").fetchone()[0])
-        art_count = int(self.con.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0])
-        chunk_count = int(self.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
-        edge_count = int(self.con.execute("SELECT COUNT(*) FROM graph_edges").fetchone()[0])
-        claim_count = int(self.con.execute("SELECT COUNT(*) FROM claims").fetchone()[0])
-        claim_rel_count = int(
-            self.con.execute("SELECT COUNT(*) FROM claim_relations").fetchone()[0]
+        """Compute aggregate statistics for this catalog."""
+        sess_count = int(
+            self.con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
         )
-        topic_count = int(self.con.execute("SELECT COUNT(*) FROM topics").fetchone()[0])
-        entity_count = int(self.con.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
+        turn_count = int(
+            self.con.execute("SELECT COUNT(*) FROM turns").fetchone()[0]
+        )
+        art_count = int(
+            self.con.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0]
+        )
+        chunk_count = int(
+            self.con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        )
+        edge_count = int(
+            self.con.execute("SELECT COUNT(*) FROM graph_edges").fetchone()[0]
+        )
+        claim_count = int(
+            self.con.execute("SELECT COUNT(*) FROM claims").fetchone()[0]
+        )
+        claim_rel_count = int(
+            self.con.execute("SELECT COUNT(*) FROM claim_relations").fetchone()[
+                0
+            ]
+        )
+        topic_count = int(
+            self.con.execute("SELECT COUNT(*) FROM topics").fetchone()[0]
+        )
+        entity_count = int(
+            self.con.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+        )
         entity_rel_count = int(
-            self.con.execute("SELECT COUNT(*) FROM entity_relations").fetchone()[0]
+            self.con.execute(
+                "SELECT COUNT(*) FROM entity_relations"
+            ).fetchone()[0]
         )
         tok_row = self.con.execute(
-            "SELECT COALESCE(SUM(token_count), 0), COALESCE(AVG(token_count), 0), COALESCE(MAX(token_count), 0), COALESCE(SUM(redaction_count), 0) FROM chunks"
+            "SELECT COALESCE(SUM(token_count), 0), "
+            "COALESCE(AVG(token_count), 0), COALESCE(MAX(token_count), 0), "
+            "COALESCE(SUM(redaction_count), 0) FROM chunks"
         ).fetchone()
         by_harness = {
             str(r[0]): int(r[1])
             for r in self.con.execute(
-                "SELECT harness, COUNT(*) FROM chunks GROUP BY harness ORDER BY COUNT(*) DESC"
+                "SELECT harness, COUNT(*) FROM chunks GROUP BY harness "
+                "ORDER BY COUNT(*) DESC"
             ).fetchall()
         }
         by_kind = {
             str(r[0]): int(r[1])
             for r in self.con.execute(
-                "SELECT record_kind, COUNT(*) FROM chunks GROUP BY record_kind ORDER BY COUNT(*) DESC"
+                "SELECT record_kind, COUNT(*) FROM chunks "
+                "GROUP BY record_kind ORDER BY COUNT(*) DESC"
             ).fetchall()
         }
         harnesses_present = sorted(
             {
                 str(r[0])
                 for r in self.con.execute(
-                    "SELECT DISTINCT harness FROM sessions UNION SELECT DISTINCT harness FROM artifacts"
+                    "SELECT DISTINCT harness FROM sessions UNION "
+                    "SELECT DISTINCT harness FROM artifacts"
                 ).fetchall()
             }
         )
@@ -2089,6 +2441,7 @@ class ProjectCatalog:
     def write_project_manifest(
         self, project_root: str, project_name: str, aliases: list[str]
     ) -> None:
+        """Write the project.json manifest for this catalog."""
         st = self.stats()
         payload = {
             "schema_version": SCHEMA_VERSION,
@@ -2101,6 +2454,9 @@ class ProjectCatalog:
         }
         manifest_path = self.project_dir / "project.json"
         tmp = manifest_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
         chmod_private_file(tmp)
         os.replace(tmp, manifest_path)
