@@ -28,10 +28,10 @@ def test_e2e_multi_harness_project_unification_and_exports(
     assert "acme-alpha-app" in report.projects_touched
     assert "beta-service" in report.projects_touched
     assert "_global" in report.projects_touched
-    # Redacted the leaked Anthropic key inside Codex prompt
+
     assert report.redactions_applied >= 1
 
-    # Verify per-project directory isolation and multi-harness unification inside acme-alpha-app
+
     alpha_dir = synthetic_env.store_dir / "projects" / "acme-alpha-app"
     assert (alpha_dir / "project.json").is_file()
     assert (alpha_dir / "catalog.sqlite").is_file()
@@ -41,35 +41,35 @@ def test_e2e_multi_harness_project_unification_and_exports(
 
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         st = cat.stats()
-        # ALL FOUR HARNESSES unified inside ONE project!
+
         assert set(st["harnesses"]) == {
             "antigravity",
             "claude",
             "codex",
             "muse",
         }
-        # Codex (main + .zst subagent) + Antigravity (main + FTS fallback) + Muse (main + subagent) + Claude (main + subagent) = 8 sessions
+
         assert st["session_count"] == 8
-        # Antigravity implementation_plan.md + Claude memory/MEMORY.md = 2 artifacts/memories
+
         assert st["artifact_count"] == 2
         assert st["chunk_count"] >= 10
         assert st["latest_changelog_seq"] >= st["chunk_count"]
 
-        # Ensure leaked secret is NOT in catalog or exports
+
         for chunk in cat.iter_chunks():
             assert "sk-ant-api03-secretvalue" not in chunk.text
         assert any(
             "[REDACTED:ANTHROPIC_KEY]" in c.text for c in cat.iter_chunks()
         )
 
-        # Verify agf enrichment populated git_branch on Codex session
+
         codex_row = cat.con.execute(
             "SELECT git_branch, agf_summaries_json FROM sessions WHERE harness='codex' AND is_subagent=0"
         ).fetchone()
         assert codex_row["git_branch"] == "fix/pyrefly-cache"
         assert "pyrefly" in codex_row["agf_summaries_json"]
 
-    # Verify JSONL and Parquet export parity & schema
+
     jsonl_rows = [
         json.loads(line)
         for line in (alpha_dir / "exports" / "chunks.jsonl")
@@ -90,14 +90,14 @@ def test_e2e_multi_harness_project_unification_and_exports(
         for slug in pq_table.column("project_slug").to_pylist()
     )
 
-    # Beta service only has its own isolated Antigravity session (no alpha-app leakage)
+
     beta_dir = synthetic_env.store_dir / "projects" / "beta-service"
     with ProjectCatalog(beta_dir, "beta-service") as bcat:
         bst = bcat.stats()
         assert bst["session_count"] == 1
         assert bst["harnesses"] == ["antigravity"]
 
-    # Incremental second sync skips all unchanged files and creates ZERO new changelog entries
+
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         seq_before = cat.latest_changelog_seq()
     report2 = pipeline.sync(export_formats=("jsonl", "parquet"))
@@ -113,7 +113,7 @@ def test_fts5_hybrid_retrieval_and_official_mcp_server(synthetic_env) -> None:
     pipeline = SyncPipeline(synthetic_env.cfg)
     pipeline.sync(export_formats=("jsonl", "parquet"))
 
-    # Query from inside the Git worktree -> resolves to acme-alpha-app and retrieves across ALL 4 harnesses
+
     reader = ProjectReader(synthetic_env.cfg)
     resolved, hits_pyrefly = reader.search_history(
         str(synthetic_env.alpha_worktree), "pyrefly"
@@ -136,7 +136,7 @@ def test_fts5_hybrid_retrieval_and_official_mcp_server(synthetic_env) -> None:
     )
     assert any(h.harness == "antigravity" for h in hits_jwks)
 
-    # Test pluggable ExternalRetrieverAdapter + RRF fusion
+
     target_chunk_id = hits_redis[0].chunk_id
     fake_vec = synthetic_env.tmp_path / "fake_vec.py"
     fake_vec.write_text(
@@ -155,7 +155,7 @@ print(json.dumps([{{"chunk_id": "{target_chunk_id}", "score": 0.99}}]))
     )
     assert any(h.chunk_id == target_chunk_id for h in fused_hits)
 
-    # Test official `mcp` library MCPServer tools
+
     server = create_mcp_server(synthetic_env.cfg, auto_refresh=False)
     tools = asyncio.run(server.list_tools())
     tool_names = {t.name for t in tools}
@@ -171,7 +171,7 @@ print(json.dumps([{{"chunk_id": "{target_chunk_id}", "score": 0.99}}]))
 
     def _call(name: str, args: dict) -> dict:
         res = asyncio.run(server.call_tool(name, args))
-        # mcp 2.x returns CallToolResult with structuredContent or TextContent list
+
         if hasattr(res, "structuredContent") and res.structuredContent:
             return dict(res.structuredContent)
         content = res.content if hasattr(res, "content") else res
@@ -247,7 +247,7 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         seq_after_initial = cat.latest_changelog_seq()
 
-    # Simulate a brand-new Claude session arriving via SessionEnd hook stdin payload
+
     enc_dir = synthetic_env.claude_profile_root / "projects" / "-acme-alpha-app"
     new_tr = enc_dir / "cc-live-hook-001.jsonl"
     new_tr.write_text(
@@ -302,14 +302,14 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     assert hook_report.projects_touched == ["acme-alpha-app"]
     assert hook_report.chunks_changed >= 1
 
-    # Downstream embedding pipeline consumes ONLY the new delta since seq_after_initial
+
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         deltas = cat.get_changes(since_seq=seq_after_initial)
         assert len(deltas) >= 1
         assert all(d.op == "upsert" and d.chunk is not None for d in deltas)
         assert any("jitter" in d.chunk["text"] for d in deltas if d.chunk)
 
-    # Verify integration snippet rendering
+
     snippets = render_integration_snippets(
         Path("/home/ashlynn/projects/rag"), target="all"
     )
@@ -318,7 +318,7 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     assert "ingest-hook --harness codex" in snippets
     assert "ingest-hook --harness muse" in snippets
 
-    # Smoke-test CLI commands against the isolated synthetic store
+
     rc = cli_main(
         ["--store-dir", str(synthetic_env.store_dir), "projects", "--json"]
     )
@@ -345,7 +345,7 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     ]
     assert len(delta_lines) >= 1
 
-    # Verify registry records all expected projects
+
     with RegistryStore(synthetic_env.store_dir) as reg:
         slugs = {p["project_slug"] for p in reg.list_projects()}
         assert {"acme-alpha-app", "beta-service", "_global"}.issubset(slugs)

@@ -71,7 +71,7 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
     alpha_repo = projects_root / "acme" / "alpha-app"
     _init_git_repo(alpha_repo)
 
-    # Real git worktree + subdirectory inside alpha_repo
+
     alpha_worktree = alpha_repo / ".worktrees" / "feat-auth"
     subprocess.run(
         [
@@ -94,12 +94,12 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
 
     store_dir = tmp_path / "store"
 
-    # --- 1. CODEX ---
+
     codex_root = tmp_path / "codex_home"
     (codex_root / "sessions" / "2026" / "11" / "20").mkdir(parents=True)
     (codex_root / "archived_sessions").mkdir(parents=True)
     (codex_root / "memories" / "rollout_summaries").mkdir(parents=True)
-    # Decoy auth.json that must NEVER be ingested
+
     (codex_root / "auth.json").write_text(
         '{"token": "sk-ant-shouldneverberead1234567890"}', encoding="utf-8"
     )
@@ -213,7 +213,7 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         encoding="utf-8",
     )
 
-    # Codex archived .jsonl.zst (subagent linked to codex_sid!)
+
     codex_sub_sid = "01a17f00-2222-7792-9c93-32ba197240fd"
     codex_arch_path = (
         codex_root / "archived_sessions" / f"rollout-{codex_sub_sid}.jsonl.zst"
@@ -262,20 +262,20 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         ],
     )
 
-    # Codex memory file (global)
+
     (codex_root / "memories" / "MEMORY.md").write_text(
         "# Global Codex Memory\n\nAlways run `uv run pytest` before pushing.\n",
         encoding="utf-8",
     )
 
-    # --- 2. ANTIGRAVITY CLI ---
+
     ag_root = tmp_path / "ag_home"
     ag_root.mkdir(parents=True)
     ag_cid_main = "ag-conv-1111"
     ag_cid_fts = "ag-conv-2222"
     ag_cid_beta = "ag-conv-beta"
 
-    # Build conversation_summaries.db in WAL mode
+
     ag_db = ag_root / "conversation_summaries.db"
     con = sqlite3.connect(str(ag_db))
     con.execute("PRAGMA journal_mode=WAL")
@@ -372,7 +372,7 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
     con.commit()
     con.close()
 
-    # Antigravity transcript.jsonl + brain artifact
+
     ag_log_dir = ag_root / "brain" / ag_cid_main / ".system_generated" / "logs"
     ag_log_dir.mkdir(parents=True)
     ag_tr = ag_log_dir / "transcript.jsonl"
@@ -428,7 +428,7 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         encoding="utf-8",
     )
 
-    # Beta repo Antigravity transcript
+
     ag_beta_dir = ag_root / "brain" / ag_cid_beta / ".system_generated" / "logs"
     ag_beta_dir.mkdir(parents=True)
     (ag_beta_dir / "transcript.jsonl").write_text(
@@ -451,7 +451,7 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         encoding="utf-8",
     )
 
-    # --- 3. MUSE CODE ---
+
     muse_root = tmp_path / "muse_home"
     muse_sid = "muse-sess-001"
     muse_sub_sid = "muse-sub-002"
@@ -603,7 +603,7 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         encoding="utf-8",
     )
 
-    # --- 4. CLAUDE CODE (Profile: meredith) ---
+
     claude_profile_root = tmp_path / "profiles" / "meredith" / ".claude"
     enc_dir = claude_profile_root / "projects" / "-acme-alpha-app"
     cc_sid = "cc-sess-999"
@@ -723,7 +723,7 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         encoding="utf-8",
     )
 
-    # --- 5. FAKE ./agf EXECUTABLE ---
+
     fake_agf = tmp_path / "fake_agf"
     fake_agf.write_text(
         f"""#!/usr/bin/env python3

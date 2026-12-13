@@ -28,7 +28,7 @@ def test_codex_parser_active_zst_subagent_and_memory(synthetic_env) -> None:
     sources = discover_codex_sources(
         synthetic_env.cfg.harnesses.codex_roots, synthetic_env.cfg.collection
     )
-    # auth.json decoy excluded; 2 sessions (active + .zst) + 1 memory
+
     paths = [s.path.name for s in sources]
     assert "auth.json" not in paths
     assert any(n.endswith(".jsonl.zst") for n in paths)
@@ -49,7 +49,7 @@ def test_codex_parser_active_zst_subagent_and_memory(synthetic_env) -> None:
 
     main_s = next(s for s in sessions if not s.is_subagent)
     sub_s = next(s for s in sessions if s.is_subagent)
-    # Boilerplate AGENTS.md user message was stripped
+
     assert len(main_s.turns) == 2
     assert "pyrefly" in main_s.turns[0].text
     assert main_s.turns[1].thinking is not None
@@ -99,7 +99,7 @@ def test_antigravity_parser_snapshot_transcript_fts_and_artifact(
         assert sess.turns[1].thinking and "JWKS" in sess.turns[1].thinking
         assert sess.turns[1].tool_calls[0].status == "exit:0"
 
-        # FTS fallback for conversation without transcript.jsonl
+
         fts_sess = parse_antigravity_fts_fallback(
             snap_con,
             synthetic_env.ag_root / "conversation_summaries.db",
@@ -112,7 +112,7 @@ def test_antigravity_parser_snapshot_transcript_fts_and_artifact(
         assert fts_sess.record_kind == "fts_fallback"
         assert any("WAL" in t.text for t in fts_sess.turns)
 
-        # Artifact with .metadata.json
+
         art_path = (
             synthetic_env.ag_root
             / "brain"
@@ -210,7 +210,7 @@ def test_agf_enricher_and_graceful_fallback(synthetic_env) -> None:
     )
     assert idx.lookup("claude", "meredith", "cc-sess-999") is not None
 
-    # Graceful fallback when agf binary does not exist
+
     missing_idx = collect_agf_index(
         AgfConfig(enabled=True, binary="/nonexistent/agf")
     )

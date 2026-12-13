@@ -37,7 +37,7 @@ class DiscoveredCodexSource:
 
     path: Path
     profile: str
-    kind: str  # session | memory
+    kind: str
 
 
 def discover_codex_sources(
@@ -220,7 +220,7 @@ def parse_codex_session(
             if session_id is None:
                 uuids = _ROLLOUT_ID_RE.findall(path.name)
                 if len(uuids) >= 2:
-                    # Forked rollout filename: rollout-...-<parent>_<fork>.jsonl
+
                     session_id = f"{uuids[0]}_{uuids[1]}"
                 else:
                     raw_id = pl.get("id") or pl.get("session_id")
@@ -440,7 +440,7 @@ def parse_codex_memory(
     title = extract_markdown_title(content, path.stem)
     header = _parse_leading_kv_header(content)
 
-    # Prefer header updated_at over file mtime when it parses.
+
     updated_at = mtime_iso
     raw_updated = header.get("updated_at")
     if raw_updated:
@@ -457,7 +457,7 @@ def parse_codex_memory(
 
     session_id = header.get("thread_id") or None
 
-    # Best-effort workspace path from header or rollout summary top.
+
     raw_workspace: str | None = None
     for key in ("cwd", "workspace", "repo", "project"):
         val = header.get(key)

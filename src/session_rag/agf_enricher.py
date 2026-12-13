@@ -48,7 +48,7 @@ class AgfIndex:
         hit = self.records.get((harness, profile, session_id))
         if hit is not None:
             return hit
-        # Fall back to the default profile for the same session id.
+
         return self.records.get((harness, "default", session_id))
 
     def enrich_session(self, session: SessionRecord) -> bool:
@@ -194,7 +194,7 @@ def collect_agf_index(
     for r in rows:
         index.records[(r.agent, r.profile, r.session_id)] = r
 
-    # Query each non-default Claude profile using CLAUDE_CONFIG_DIR
+
     for profile, root in (claude_roots or {}).items():
         if not root.is_dir():
             continue

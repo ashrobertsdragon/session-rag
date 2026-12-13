@@ -352,13 +352,13 @@ candidate_multiplier = 3
     assert cfg.retriever.rrf_k == 50.0
     assert cfg.retriever.vector_score_threshold == 0.25
 
-    # Fingerprint stability & sensitivity
+
     fp1 = cfg.embeddings.profile_fingerprint()
     cfg.embeddings.model = "text-embedding-3-large"
     fp2 = cfg.embeddings.profile_fingerprint()
     assert fp1 != fp2
 
-    # validate-config must never print raw API keys
+
     rc = cli_main(
         [
             "--config",
@@ -376,7 +376,7 @@ candidate_multiplier = 3
     assert parsed["qdrant"]["url"] == "http://127.0.0.1:6335"
     assert parsed["retriever"]["mode"] == "hybrid"
 
-    # Invalid provider & retriever mode must raise ValueError
+
     bad_prov = tmp_path / "bad_prov.toml"
     bad_prov.write_text(
         '[embeddings]\nprovider = "invalid_backend"\n', encoding="utf-8"
@@ -408,7 +408,7 @@ def test_openai_compatible_embedder_batching_retries_and_truncation(
         payload = json.loads(request.content.decode("utf-8"))
         seen_requests.append(payload)
         assert request.headers["Authorization"] == "Bearer sk-mock-key"
-        # Return vectors in reversed order to verify index-based sorting
+
         items = [
             {"index": i, "embedding": [float(i + 1), 0.0, 0.0, 0.0]}
             for i in reversed(range(len(payload["input"])))
@@ -433,12 +433,12 @@ def test_openai_compatible_embedder_batching_retries_and_truncation(
         long_doc = "alpha " * 100
         vecs = emb.embed_documents(["doc one", "doc two", long_doc])
         assert len(vecs) == 3
-        assert len(seen_requests) == 2  # batch_size=2 across 3 docs
+        assert len(seen_requests) == 2
         assert seen_requests[0]["dimensions"] == 4
         assert seen_requests[0]["input"][0].startswith("search_document: ")
-        # Truncated doc is far shorter than original
+
         assert len(seen_requests[1]["input"][0]) < len(long_doc)
-        # Normalized unit length
+
         assert math.isclose(
             math.sqrt(sum(x * x for x in vecs[0])), 1.0, rel_tol=1e-6
         )
@@ -450,7 +450,7 @@ def test_openai_compatible_embedder_batching_retries_and_truncation(
     finally:
         emb.close()
 
-    # Remote endpoint without API key must fail fast
+
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(EmbeddingConfigError):
         OpenAICompatibleEmbedder(cfg)
@@ -460,7 +460,7 @@ def test_llama_cpp_server_manager_command_and_lifecycle(tmp_path: Path) -> None:
     model_file = tmp_path / "nomic.gguf"
     model_file.write_bytes(b"GGUF")
 
-    # Tiny executable script serving /health and /v1/embeddings on localhost
+
     fake_server = tmp_path / "fake-llama-server"
     fake_server.write_text(
         f"""#!{sys.executable}
@@ -530,7 +530,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
     assert "--pooling" in cmd and "mean" in cmd
     assert "-ngl" in cmd and "32" in cmd
 
-    # keep_alive=False -> spawns on first embed, stops on close()
+
     with LlamaCppEmbedder(cfg) as emb:
         vecs = emb.embed_documents(["hello world"])
         assert len(vecs) == 1 and len(vecs[0]) == 3
@@ -538,7 +538,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     assert mgr.status()["running"] is False
 
-    # keep_alive=True -> stays alive after close(), then explicit stop() terminates it
+
     cfg.embeddings.llama_cpp.keep_alive = True
     emb2 = LlamaCppEmbedder(cfg)
     try:
@@ -610,13 +610,13 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
         assert store.count_points() == 2
         assert store.count_points("proj-a") == 1
 
-        # Tenant isolation by default
+
         hits_a = store.search(
             [1.0, 0.0, 0.0, 0.0], "proj-a", SearchFilters(), limit=5
         )
         assert [h[0] for h in hits_a] == ["1" * 32]
 
-        # include_global=True includes _global
+
         hits_g = store.search(
             [1.0, 0.0, 0.0, 0.0],
             "proj-a",
@@ -625,7 +625,7 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
         )
         assert {h[0] for h in hits_g} == {"1" * 32, "2" * 32}
 
-        # since + harness filter
+
         hits_f = store.search(
             [1.0, 0.0, 0.0, 0.0],
             "proj-a",
@@ -667,12 +667,12 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
             synthetic_env.cfg, embedder=embedder, vector_store=store
         )
 
-        # Dry-run makes zero embedding calls
+
         dry = syncer.embed_all(dry_run=True)
         assert dry.total_upserted >= 10
         assert len(embedder.calls) == 0
 
-        # Initial backfill
+
         rep1 = syncer.embed_all()
         assert rep1.total_upserted >= 10
         assert len(embedder.calls) > 0
@@ -681,14 +681,14 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
             alpha_count = cat.stats()["chunk_count"]
         assert store.count_points("acme-alpha-app") == alpha_count
 
-        # Second embed run is a complete noop
+
         calls_before = len(embedder.calls)
         rep2 = syncer.embed_all()
         assert rep2.total_upserted == 0
         assert rep2.total_deleted == 0
         assert len(embedder.calls) == calls_before
 
-        # Add a brand-new Claude session -> incremental embed embeds ONLY the new chunk
+
         enc_dir = (
             synthetic_env.claude_profile_root / "projects" / "-acme-alpha-app"
         )
@@ -734,7 +734,7 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         assert rep3.mode == "incremental"
         assert rep3.chunks_upserted == 1
 
-        # Update that same session so its previous chunk_id changes -> 1 upsert + 1 delete in Qdrant
+
         new_tr.write_text(
             new_tr.read_text(encoding="utf-8")
             + json.dumps(
@@ -760,7 +760,7 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         assert rep4.chunks_upserted == 1
         assert rep4.chunks_deleted == 1
 
-        # Rebuild wipes and re-embeds live chunks only
+
         rep5 = syncer.embed_project("acme-alpha-app", rebuild=True)
         assert rep5.mode == "rebuild"
         with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
@@ -769,7 +769,7 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
                 == cat.stats()["chunk_count"]
             )
 
-        # HybridRetriever: hybrid RRF, vector-only, fts5-only, and include_global hydration
+
         hybrid = HybridRetriever(
             synthetic_env.cfg, embedder=embedder, vector_store=store
         )
@@ -794,7 +794,7 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         )
         assert fts_hits and all(h.source == "fts5" for h in fts_hits)
 
-        # include_global=True must hydrate _global chunks from _global/catalog.sqlite
+
         global_hits = hybrid.search(
             "acme-alpha-app",
             "global",
@@ -804,7 +804,7 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         )
         assert any(h.project_slug == "_global" for h in global_hits)
 
-        # Graceful FTS5 fallback when embedding backend fails
+
         broken_emb = _DeterministicEmbedder(fail_on_query=True)
         fallback_ret = HybridRetriever(
             synthetic_env.cfg, embedder=broken_emb, vector_store=store
@@ -814,7 +814,7 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         )
         assert fb_hits and all(h.source == "fts5" for h in fb_hits)
 
-        # SyncPipeline with embed=True degrades to warning when Qdrant is unreachable
+
         synthetic_env.cfg.qdrant.url = "http://127.0.0.1:1"
         synthetic_env.cfg.qdrant.timeout_seconds = 0.5
         (enc_dir / "cc-offline-qdrant.jsonl").write_text(
@@ -839,7 +839,7 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         assert not offline_rep.errors
         assert any("embedding sync failed" in w for w in offline_rep.warnings)
 
-        # MCP search_project_history accepts mode="fts5"
+
         server = create_mcp_server(synthetic_env.cfg, auto_refresh=False)
         res = asyncio.run(
             server.call_tool(
@@ -858,7 +858,7 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         )
         assert payload["data"]["hit_count"] >= 1
 
-        # CLI smoke checks: embed --dry-run, embed-status --json, query --mode fts5
+
         assert (
             cli_main(
                 [

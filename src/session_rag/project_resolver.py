@@ -67,8 +67,8 @@ def _resolve_git_main_root(path: Path) -> tuple[Path | None, str | None]:
         if dot_git.is_dir():
             return cur, None
         if dot_git.is_file():
-            # Git worktree: .git file holds a gitdir pointer to
-            # <main>/.git/worktrees/<name>.
+
+
             try:
                 line = dot_git.read_text(
                     encoding="utf-8", errors="replace"
@@ -88,7 +88,7 @@ def _resolve_git_main_root(path: Path) -> tuple[Path | None, str | None]:
                         common_dir = (gitdir / common_rel).resolve()
                         if common_dir.name == ".git":
                             return common_dir.parent, str(cur)
-                    # Fallback: <main>/.git/worktrees/<name>
+
                     if (
                         gitdir.parent.name == "worktrees"
                         and gitdir.parent.parent.name == ".git"
@@ -171,8 +171,8 @@ class ProjectResolver:
         stops = _stop_boundaries()
         parent_str = os.path.normpath(str(p.parent))
 
-        # Prefer parent-child slugs under real org dirs, but keep the
-        # base slug directly under generic container dirs.
+
+
         is_generic_parent = (
             parent_str in stops
             or not p.parent.name
@@ -216,12 +216,12 @@ class ProjectResolver:
                 is_global=True,
             )
 
-        # 1. Explicit config rules always win
+
         explicit = self._match_explicit(norm)
         if explicit is not None:
             return explicit
 
-        # 2. Existing path: resolve symlinks, inspect Git repo/worktree.
+
         path_obj = Path(norm)
         worktree: str | None = None
         canonical_root: str | None = None
@@ -240,8 +240,8 @@ class ProjectResolver:
             else:
                 canonical_root = str(resolved_existing)
         else:
-            # 3. Deleted path: strip /.worktrees/<name> segments or
-            # walk up to an existing Git root.
+
+
             stripped = _WORKTREE_SEGMENT_RE.sub("", norm)
             if stripped != norm:
                 worktree = norm
@@ -270,7 +270,7 @@ class ProjectResolver:
                     cur = cur.parent
 
                 if canonical_root is None:
-                    # Check if norm sits beneath any already-registered root
+
                     for known_root in sorted(
                         self._root_to_slug, key=len, reverse=True
                     ):
@@ -283,8 +283,8 @@ class ProjectResolver:
                 if canonical_root is None:
                     canonical_root = norm
 
-        # Re-check explicit mappings on the canonical root in case a
-        # subdir resolved to a configured root.
+
+
         explicit_canon = self._match_explicit(canonical_root)
         if explicit_canon is not None:
             explicit_canon.raw_workspace_path = norm
@@ -319,11 +319,11 @@ class ProjectResolver:
                 project_name=Path(root).name or target,
                 raw_workspace_path=root,
             )
-        # If target looks like a relative path such as ".", resolve against cwd
+
         if target == "." or "/" in target or target.startswith("~"):
             abs_path = os.path.abspath(os.path.expanduser(target))
             return self.resolve(abs_path)
-        # Otherwise treat existing cwd entries as paths, else as slugs.
+
         cand = Path(target)
         if cand.exists():
             return self.resolve(str(cand.resolve()))

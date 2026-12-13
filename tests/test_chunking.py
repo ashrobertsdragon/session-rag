@@ -20,7 +20,7 @@ def test_session_chunking_packs_turns_within_budget_and_is_deterministic() -> (
     None
 ):
     turns: list[TurnRecord] = []
-    # Build 12 substantive turns (~350 tokens each -> ~4200 tokens -> 3 chunks around ~1500-2000 tokens)
+
     filler = " ".join(f"tokenword{i}" for i in range(180))
     for i in range(12):
         turns.append(
@@ -79,7 +79,7 @@ def test_session_chunking_packs_turns_within_budget_and_is_deterministic() -> (
     for c in chunks_a:
         assert (
             c.token_count <= chunk_cfg.max_tokens + 20
-        )  # small tolerance for overlap prefix
+        )
         assert c.text.startswith("[Project: acme-alpha-app | Harness: codex")
         assert c.turn_start is not None and c.turn_end is not None
         assert c.has_thinking is True

@@ -32,7 +32,7 @@ class DiscoveredClaudeSource:
 
     path: Path
     profile: str
-    kind: str  # session | subagent | memory
+    kind: str
     encoded_project_dir: Path
     session_id: str | None = None
     parent_session_id: str | None = None
@@ -52,7 +52,7 @@ def discover_claude_sources(
             if not enc_dir.is_dir():
                 continue
 
-            # Primary sessions: projects/<enc>/<session_id>.jsonl
+
             for p in sorted(enc_dir.glob("*.jsonl")):
                 if p.is_file() and not is_sensitive_filename(p):
                     sources.append(
@@ -65,7 +65,7 @@ def discover_claude_sources(
                         )
                     )
 
-            # Subagents: projects/<enc>/<session_id>/subagents/agent-*.jsonl
+
             if collection.include_subagents:
                 for p in sorted(enc_dir.glob("*/subagents/*.jsonl")):
                     if p.is_file() and not is_sensitive_filename(p):
@@ -81,7 +81,7 @@ def discover_claude_sources(
                             )
                         )
 
-            # Memory markdowns: projects/<enc>/memory/*.md
+
             if collection.include_memories:
                 mem_dir = enc_dir / "memory"
                 if mem_dir.is_dir():
@@ -115,7 +115,7 @@ def resolve_encoded_dir_workspace(enc_dir: Path) -> str | None:
         cwd = peek_claude_workspace(p)
         if cwd:
             return cwd
-    # Best-effort fallback: only decode leading dash if no sessions exist
+
     name = enc_dir.name
     if name.startswith("-"):
         candidate = "/" + name[1:].replace("-", "/")
@@ -274,7 +274,7 @@ def parse_claude_session(
             if not text and not thinking and not tool_calls:
                 continue
 
-            # Merge adjacent streaming assistant fragments of one message.
+
             if (
                 turns
                 and turns[-1].role == "assistant"
