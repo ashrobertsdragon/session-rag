@@ -17,6 +17,7 @@ session-rag = "session_rag.cli:main"
 
 [dependency-groups]
 dev = [
+  "pyrefly>=1.5.3",
   "pytest>=9",
   "ruff>=0.17",
 ]
@@ -49,3 +50,12 @@ ignore-decorators = ["typing.overload"]
 [tool.ruff.lint.per-file-ignores]
 "**/__init__.py" = ["D104", "E402"]
 "**/{tests,docs}/*" = ["ANN001", "ANN201", "D", "E402", "E501", "I001"]
+
+
+[tool.pyrefly]
+project-includes = ["src/**/*.py"]
+python-version = "3.12.0"
+preset = "legacy"
+
+[tool.pyrefly.errors]
+bad-argument-type = "warn"

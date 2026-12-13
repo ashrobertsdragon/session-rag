@@ -352,12 +352,10 @@ candidate_multiplier = 3
     assert cfg.retriever.rrf_k == 50.0
     assert cfg.retriever.vector_score_threshold == 0.25
 
-
     fp1 = cfg.embeddings.profile_fingerprint()
     cfg.embeddings.model = "text-embedding-3-large"
     fp2 = cfg.embeddings.profile_fingerprint()
     assert fp1 != fp2
-
 
     rc = cli_main(
         [
@@ -375,7 +373,6 @@ candidate_multiplier = 3
     assert parsed["embeddings"]["api_key_present"] is True
     assert parsed["qdrant"]["url"] == "http://127.0.0.1:6335"
     assert parsed["retriever"]["mode"] == "hybrid"
-
 
     bad_prov = tmp_path / "bad_prov.toml"
     bad_prov.write_text(
@@ -450,7 +447,6 @@ def test_openai_compatible_embedder_batching_retries_and_truncation(
     finally:
         emb.close()
 
-
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(EmbeddingConfigError):
         OpenAICompatibleEmbedder(cfg)
@@ -459,7 +455,6 @@ def test_openai_compatible_embedder_batching_retries_and_truncation(
 def test_llama_cpp_server_manager_command_and_lifecycle(tmp_path: Path) -> None:
     model_file = tmp_path / "nomic.gguf"
     model_file.write_bytes(b"GGUF")
-
 
     fake_server = tmp_path / "fake-llama-server"
     fake_server.write_text(
@@ -530,14 +525,12 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
     assert "--pooling" in cmd and "mean" in cmd
     assert "-ngl" in cmd and "32" in cmd
 
-
     with LlamaCppEmbedder(cfg) as emb:
         vecs = emb.embed_documents(["hello world"])
         assert len(vecs) == 1 and len(vecs[0]) == 3
         assert mgr.status()["ready"] is True
 
     assert mgr.status()["running"] is False
-
 
     cfg.embeddings.llama_cpp.keep_alive = True
     emb2 = LlamaCppEmbedder(cfg)
@@ -610,12 +603,10 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
         assert store.count_points() == 2
         assert store.count_points("proj-a") == 1
 
-
         hits_a = store.search(
             [1.0, 0.0, 0.0, 0.0], "proj-a", SearchFilters(), limit=5
         )
         assert [h[0] for h in hits_a] == ["1" * 32]
-
 
         hits_g = store.search(
             [1.0, 0.0, 0.0, 0.0],
@@ -624,7 +615,6 @@ def test_qdrant_vector_store_collection_indexes_and_filters() -> None:
             limit=5,
         )
         assert {h[0] for h in hits_g} == {"1" * 32, "2" * 32}
-
 
         hits_f = store.search(
             [1.0, 0.0, 0.0, 0.0],
@@ -667,11 +657,9 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
             synthetic_env.cfg, embedder=embedder, vector_store=store
         )
 
-
         dry = syncer.embed_all(dry_run=True)
         assert dry.total_upserted >= 10
         assert len(embedder.calls) == 0
-
 
         rep1 = syncer.embed_all()
         assert rep1.total_upserted >= 10
@@ -681,13 +669,11 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
             alpha_count = cat.stats()["chunk_count"]
         assert store.count_points("acme-alpha-app") == alpha_count
 
-
         calls_before = len(embedder.calls)
         rep2 = syncer.embed_all()
         assert rep2.total_upserted == 0
         assert rep2.total_deleted == 0
         assert len(embedder.calls) == calls_before
-
 
         enc_dir = (
             synthetic_env.claude_profile_root / "projects" / "-acme-alpha-app"
@@ -734,7 +720,6 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         assert rep3.mode == "incremental"
         assert rep3.chunks_upserted == 1
 
-
         new_tr.write_text(
             new_tr.read_text(encoding="utf-8")
             + json.dumps(
@@ -760,7 +745,6 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         assert rep4.chunks_upserted == 1
         assert rep4.chunks_deleted == 1
 
-
         rep5 = syncer.embed_project("acme-alpha-app", rebuild=True)
         assert rep5.mode == "rebuild"
         with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
@@ -768,7 +752,6 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
                 store.count_points("acme-alpha-app")
                 == cat.stats()["chunk_count"]
             )
-
 
         hybrid = HybridRetriever(
             synthetic_env.cfg, embedder=embedder, vector_store=store
@@ -794,7 +777,6 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         )
         assert fts_hits and all(h.source == "fts5" for h in fts_hits)
 
-
         global_hits = hybrid.search(
             "acme-alpha-app",
             "global",
@@ -804,7 +786,6 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         )
         assert any(h.project_slug == "_global" for h in global_hits)
 
-
         broken_emb = _DeterministicEmbedder(fail_on_query=True)
         fallback_ret = HybridRetriever(
             synthetic_env.cfg, embedder=broken_emb, vector_store=store
@@ -813,7 +794,6 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
             "acme-alpha-app", "pyrefly", SearchFilters(), limit=3
         )
         assert fb_hits and all(h.source == "fts5" for h in fb_hits)
-
 
         synthetic_env.cfg.qdrant.url = "http://127.0.0.1:1"
         synthetic_env.cfg.qdrant.timeout_seconds = 0.5
@@ -839,7 +819,6 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         assert not offline_rep.errors
         assert any("embedding sync failed" in w for w in offline_rep.warnings)
 
-
         server = create_mcp_server(synthetic_env.cfg, auto_refresh=False)
         res = asyncio.run(
             server.call_tool(
@@ -857,7 +836,6 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
             else json.loads(res.content[0].text)
         )
         assert payload["data"]["hit_count"] >= 1
-
 
         assert (
             cli_main(

@@ -149,6 +149,12 @@ class OpenAIChatClient:
     def complete(self, system: str, user: str) -> str:
         """Send one chat turn with retries and return the reply."""
         url = f"{self.base_url}/chat/completions"
+        if self.max_tokens is not None:
+            reply_tokens = self.max_tokens
+        elif isinstance(self.cfg, EnrichmentConfig):
+            reply_tokens = self.cfg.max_context_tokens
+        else:
+            reply_tokens = self.cfg.max_tokens
         payload = {
             "model": self.cfg.model,
             "messages": [
@@ -156,9 +162,7 @@ class OpenAIChatClient:
                 {"role": "user", "content": user},
             ],
             "temperature": 0,
-            "max_tokens": self.max_tokens
-            if self.max_tokens is not None
-            else self.cfg.max_context_tokens,
+            "max_tokens": reply_tokens,
         }
         attempt = 0
         while True:

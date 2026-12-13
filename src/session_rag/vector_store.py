@@ -6,6 +6,7 @@ Uses one multitenant per-profile collection via httpx.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
@@ -327,7 +328,7 @@ class QdrantVectorStore:
 
     def upsert_chunks(
         self,
-        chunks: list[ChunkRecord | dict[str, Any]],
+        chunks: Sequence[ChunkRecord | dict[str, Any]],
         vectors: list[list[float]],
     ) -> int:
         """Upsert chunks and vectors in batches.

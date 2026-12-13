@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Sequence
 from typing import Annotated, Any, Literal
 
 from mcp.types import ToolAnnotations
@@ -98,7 +99,7 @@ def _serialize_response(payload: dict[str, JsonValue]) -> str:
 
 
 def _validate_choice_list(
-    values: list[str] | None,
+    values: Sequence[str] | None,
     valid: tuple[str, ...],
     param_name: str,
 ) -> list[str] | None:
@@ -402,9 +403,9 @@ def create_mcp_server(
             record_kinds, VALID_RECORD_KINDS, "record_kinds"
         )
         target = _effective_project(project_path)
-        clamped_limit = max(1, min(int(limit), 25))
+        clamped_limit = max(1, min(limit, 25))
         clamped_budget = (
-            None if max_tokens is None else max(1, min(int(max_tokens), 100000))
+            None if max_tokens is None else max(1, min(max_tokens, 100000))
         )
         resolved, hits = reader.search_history(
             project_target=target,
@@ -519,14 +520,14 @@ def create_mcp_server(
             harnesses, VALID_HARNESSES, "harnesses"
         )
         target = _effective_project(project_path)
-        clamped_limit = max(1, min(int(limit), 100))
+        clamped_limit = max(1, min(limit, 100))
         resolved, sessions = reader.list_sessions(
             project_target=target,
             harnesses=checked_harnesses,
             include_subagents=include_subagents,
             include_summaries=include_summaries,
             limit=clamped_limit,
-            offset=max(0, int(offset)),
+            offset=max(0, offset),
             branches=branches,
         )
         return _envelope(
@@ -602,10 +603,10 @@ def create_mcp_server(
         ] = None,
     ) -> dict[str, Any]:
         target = _target_project(project_path)
-        clamped_turns = max(1, min(int(max_turns), 50))
-        clamped_chars = max(1000, min(int(max_chars), 100000))
+        clamped_turns = max(1, min(max_turns, 50))
+        clamped_chars = max(1000, min(max_chars, 100000))
         clamped_budget = (
-            None if max_tokens is None else max(1, min(int(max_tokens), 100000))
+            None if max_tokens is None else max(1, min(max_tokens, 100000))
         )
         result = reader.get_session_turns(
             project_target=target,
@@ -728,13 +729,13 @@ def create_mcp_server(
             kinds, VALID_ARTIFACT_KINDS, "kinds"
         )
         target = _effective_project(project_path)
-        clamped_limit = max(1, min(int(limit), 200))
+        clamped_limit = max(1, min(limit, 200))
         resolved, artifacts = reader.list_artifacts(
             project_target=target,
             kinds=checked_kinds,
             include_full_summary=include_full_summary,
             limit=clamped_limit,
-            offset=max(0, int(offset)),
+            offset=max(0, offset),
         )
         return _envelope(
             {
@@ -776,7 +777,7 @@ def create_mcp_server(
         ] = 12000,
     ) -> dict[str, Any]:
         target = _target_project(project_path)
-        clamped_chars = max(500, min(int(max_chars), 50000))
+        clamped_chars = max(500, min(max_chars, 50000))
         art = reader.get_artifact(
             project_target=target,
             artifact_uid=artifact_uid,
@@ -832,7 +833,7 @@ def create_mcp_server(
             claim_types, VALID_CLAIM_TYPES, "claim_types"
         )
         target = _effective_project(project_path)
-        clamped_limit = max(1, min(int(limit), 25))
+        clamped_limit = max(1, min(limit, 25))
         resolved, claims = reader.search_claims(
             project_target=target,
             query=query,
@@ -883,7 +884,7 @@ def create_mcp_server(
             entity_types, VALID_ENTITY_TYPES, "entity_types"
         )
         target = _effective_project(project_path)
-        clamped_limit = max(1, min(int(limit), 25))
+        clamped_limit = max(1, min(limit, 25))
         resolved, entities = reader.search_entities(
             project_target=target,
             query=query,

@@ -52,7 +52,6 @@ def discover_claude_sources(
             if not enc_dir.is_dir():
                 continue
 
-
             for p in sorted(enc_dir.glob("*.jsonl")):
                 if p.is_file() and not is_sensitive_filename(p):
                     sources.append(
@@ -64,7 +63,6 @@ def discover_claude_sources(
                             session_id=p.stem,
                         )
                     )
-
 
             if collection.include_subagents:
                 for p in sorted(enc_dir.glob("*/subagents/*.jsonl")):
@@ -80,7 +78,6 @@ def discover_claude_sources(
                                 parent_session_id=parent_sid,
                             )
                         )
-
 
             if collection.include_memories:
                 mem_dir = enc_dir / "memory"
@@ -273,7 +270,6 @@ def parse_claude_session(
             )
             if not text and not thinking and not tool_calls:
                 continue
-
 
             if (
                 turns

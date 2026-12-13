@@ -311,7 +311,7 @@ class SyncPipeline:
                 and self.cfg.embeddings.auto_embed_on_sync
             )
             if embed_flag is None
-            else bool(embed_flag)
+            else embed_flag
         )
         if not do_embed or changed_chunks <= 0:
             return

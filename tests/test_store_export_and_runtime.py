@@ -31,7 +31,6 @@ def test_e2e_multi_harness_project_unification_and_exports(
 
     assert report.redactions_applied >= 1
 
-
     alpha_dir = synthetic_env.store_dir / "projects" / "acme-alpha-app"
     assert (alpha_dir / "project.json").is_file()
     assert (alpha_dir / "catalog.sqlite").is_file()
@@ -55,20 +54,17 @@ def test_e2e_multi_harness_project_unification_and_exports(
         assert st["chunk_count"] >= 10
         assert st["latest_changelog_seq"] >= st["chunk_count"]
 
-
         for chunk in cat.iter_chunks():
             assert "sk-ant-api03-secretvalue" not in chunk.text
         assert any(
             "[REDACTED:ANTHROPIC_KEY]" in c.text for c in cat.iter_chunks()
         )
 
-
         codex_row = cat.con.execute(
             "SELECT git_branch, agf_summaries_json FROM sessions WHERE harness='codex' AND is_subagent=0"
         ).fetchone()
         assert codex_row["git_branch"] == "fix/pyrefly-cache"
         assert "pyrefly" in codex_row["agf_summaries_json"]
-
 
     jsonl_rows = [
         json.loads(line)
@@ -90,13 +86,11 @@ def test_e2e_multi_harness_project_unification_and_exports(
         for slug in pq_table.column("project_slug").to_pylist()
     )
 
-
     beta_dir = synthetic_env.store_dir / "projects" / "beta-service"
     with ProjectCatalog(beta_dir, "beta-service") as bcat:
         bst = bcat.stats()
         assert bst["session_count"] == 1
         assert bst["harnesses"] == ["antigravity"]
-
 
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         seq_before = cat.latest_changelog_seq()
@@ -112,7 +106,6 @@ def test_e2e_multi_harness_project_unification_and_exports(
 def test_fts5_hybrid_retrieval_and_official_mcp_server(synthetic_env) -> None:
     pipeline = SyncPipeline(synthetic_env.cfg)
     pipeline.sync(export_formats=("jsonl", "parquet"))
-
 
     reader = ProjectReader(synthetic_env.cfg)
     resolved, hits_pyrefly = reader.search_history(
@@ -136,7 +129,6 @@ def test_fts5_hybrid_retrieval_and_official_mcp_server(synthetic_env) -> None:
     )
     assert any(h.harness == "antigravity" for h in hits_jwks)
 
-
     target_chunk_id = hits_redis[0].chunk_id
     fake_vec = synthetic_env.tmp_path / "fake_vec.py"
     fake_vec.write_text(
@@ -154,7 +146,6 @@ print(json.dumps([{{"chunk_id": "{target_chunk_id}", "score": 0.99}}]))
         "acme-alpha-app", "pyrefly", SearchFilters(), limit=5
     )
     assert any(h.chunk_id == target_chunk_id for h in fused_hits)
-
 
     server = create_mcp_server(synthetic_env.cfg, auto_refresh=False)
     tools = asyncio.run(server.list_tools())
@@ -247,7 +238,6 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         seq_after_initial = cat.latest_changelog_seq()
 
-
     enc_dir = synthetic_env.claude_profile_root / "projects" / "-acme-alpha-app"
     new_tr = enc_dir / "cc-live-hook-001.jsonl"
     new_tr.write_text(
@@ -302,13 +292,11 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     assert hook_report.projects_touched == ["acme-alpha-app"]
     assert hook_report.chunks_changed >= 1
 
-
     with ProjectCatalog(alpha_dir, "acme-alpha-app") as cat:
         deltas = cat.get_changes(since_seq=seq_after_initial)
         assert len(deltas) >= 1
         assert all(d.op == "upsert" and d.chunk is not None for d in deltas)
         assert any("jitter" in d.chunk["text"] for d in deltas if d.chunk)
-
 
     snippets = render_integration_snippets(
         Path("/home/ashlynn/projects/rag"), target="all"
@@ -317,7 +305,6 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     assert "ingest-hook --harness claude" in snippets
     assert "ingest-hook --harness codex" in snippets
     assert "ingest-hook --harness muse" in snippets
-
 
     rc = cli_main(
         ["--store-dir", str(synthetic_env.store_dir), "projects", "--json"]
@@ -344,7 +331,6 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
         if line.strip()
     ]
     assert len(delta_lines) >= 1
-
 
     with RegistryStore(synthetic_env.store_dir) as reg:
         slugs = {p["project_slug"] for p in reg.list_projects()}

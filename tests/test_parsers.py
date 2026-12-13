@@ -99,7 +99,6 @@ def test_antigravity_parser_snapshot_transcript_fts_and_artifact(
         assert sess.turns[1].thinking and "JWKS" in sess.turns[1].thinking
         assert sess.turns[1].tool_calls[0].status == "exit:0"
 
-
         fts_sess = parse_antigravity_fts_fallback(
             snap_con,
             synthetic_env.ag_root / "conversation_summaries.db",
@@ -111,7 +110,6 @@ def test_antigravity_parser_snapshot_transcript_fts_and_artifact(
         assert fts_sess is not None
         assert fts_sess.record_kind == "fts_fallback"
         assert any("WAL" in t.text for t in fts_sess.turns)
-
 
         art_path = (
             synthetic_env.ag_root
@@ -209,7 +207,6 @@ def test_agf_enricher_and_graceful_fallback(synthetic_env) -> None:
         is not None
     )
     assert idx.lookup("claude", "meredith", "cc-sess-999") is not None
-
 
     missing_idx = collect_agf_index(
         AgfConfig(enabled=True, binary="/nonexistent/agf")

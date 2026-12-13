@@ -67,8 +67,6 @@ def _resolve_git_main_root(path: Path) -> tuple[Path | None, str | None]:
         if dot_git.is_dir():
             return cur, None
         if dot_git.is_file():
-
-
             try:
                 line = dot_git.read_text(
                     encoding="utf-8", errors="replace"
@@ -171,8 +169,6 @@ class ProjectResolver:
         stops = _stop_boundaries()
         parent_str = os.path.normpath(str(p.parent))
 
-
-
         is_generic_parent = (
             parent_str in stops
             or not p.parent.name
@@ -216,11 +212,9 @@ class ProjectResolver:
                 is_global=True,
             )
 
-
         explicit = self._match_explicit(norm)
         if explicit is not None:
             return explicit
-
 
         path_obj = Path(norm)
         worktree: str | None = None
@@ -240,8 +234,6 @@ class ProjectResolver:
             else:
                 canonical_root = str(resolved_existing)
         else:
-
-
             stripped = _WORKTREE_SEGMENT_RE.sub("", norm)
             if stripped != norm:
                 worktree = norm
@@ -270,7 +262,6 @@ class ProjectResolver:
                     cur = cur.parent
 
                 if canonical_root is None:
-
                     for known_root in sorted(
                         self._root_to_slug, key=len, reverse=True
                     ):
@@ -282,8 +273,6 @@ class ProjectResolver:
                             break
                 if canonical_root is None:
                     canonical_root = norm
-
-
 
         explicit_canon = self._match_explicit(canonical_root)
         if explicit_canon is not None:

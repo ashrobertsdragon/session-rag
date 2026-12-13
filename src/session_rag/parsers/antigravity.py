@@ -214,9 +214,7 @@ def parse_antigravity_transcript(
             text = str(obj.get("content") or "").strip()
             thinking_raw = obj.get("thinking")
             thinking = (
-                str(thinking_raw).strip()
-                if isinstance(thinking_raw, str)
-                else None
+                thinking_raw.strip() if isinstance(thinking_raw, str) else None
             )
             if thinking == "":
                 thinking = None

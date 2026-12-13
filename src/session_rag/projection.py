@@ -16,7 +16,7 @@ import os
 import shutil
 import stat
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -549,7 +549,7 @@ def _check_destination(root: Path, slug: str) -> None:
 
 
 @contextmanager
-def _projection_lock(root: Path) -> Iterator[None]:
+def _projection_lock(root: Path) -> Generator[None, None, None]:
     digest = hashlib.sha256(root.name.encode()).hexdigest()
     lock_path = root.parent / f".session-rag-projection-{digest}.lock"
     fd = os.open(

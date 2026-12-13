@@ -10,7 +10,7 @@ import fcntl
 import json
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -234,7 +234,7 @@ def chmod_private_file(path: Path) -> None:
 
 
 @contextlib.contextmanager
-def _write_tx(con: sqlite3.Connection) -> Iterator[None]:
+def _write_tx(con: sqlite3.Connection) -> Generator[None, None, None]:
     """Run a transaction with an explicit BEGIN IMMEDIATE lock.
 
     Concurrent writers wait on busy_timeout while it is held.
@@ -859,7 +859,7 @@ class RegistryStore:
 
 
 @contextlib.contextmanager
-def project_lock(project_dir: Path) -> Iterator[None]:
+def project_lock(project_dir: Path) -> Generator[None, None, None]:
     """Hold an exclusive flock for a project directory.
 
     Serialize concurrent hooks and syncs touching one project.
@@ -1077,7 +1077,10 @@ class ProjectCatalog:
                 changed_count += 1
                 if changed.intersection(_CHUNK_FTS_FIELDS):
                     self._index_chunk(rowid, chunk, str(values["context_text"]))
-            elif previous["passage_recipe"] != passage_recipe:
+            elif (
+                previous is not None
+                and previous["passage_recipe"] != passage_recipe
+            ):
                 self.con.execute(
                     "UPDATE chunks SET passage_recipe = ? WHERE rowid = ?",
                     (passage_recipe, previous["rowid"]),

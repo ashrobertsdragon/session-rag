@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,7 +39,7 @@ def _utc_now() -> str:
 
 
 @contextlib.contextmanager
-def embed_lock(project_dir: Path) -> Iterator[None]:
+def embed_lock(project_dir: Path) -> Generator[None, None, None]:
     """Acquire an exclusive per-project embedding lock."""
     ensure_private_dir(project_dir.parent)
     ensure_private_dir(project_dir)

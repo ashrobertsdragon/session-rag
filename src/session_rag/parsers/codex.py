@@ -220,7 +220,6 @@ def parse_codex_session(
             if session_id is None:
                 uuids = _ROLLOUT_ID_RE.findall(path.name)
                 if len(uuids) >= 2:
-
                     session_id = f"{uuids[0]}_{uuids[1]}"
                 else:
                     raw_id = pl.get("id") or pl.get("session_id")
@@ -440,7 +439,6 @@ def parse_codex_memory(
     title = extract_markdown_title(content, path.stem)
     header = _parse_leading_kv_header(content)
 
-
     updated_at = mtime_iso
     raw_updated = header.get("updated_at")
     if raw_updated:
@@ -456,7 +454,6 @@ def parse_codex_memory(
             updated_at = parsed_updated
 
     session_id = header.get("thread_id") or None
-
 
     raw_workspace: str | None = None
     for key in ("cwd", "workspace", "repo", "project"):

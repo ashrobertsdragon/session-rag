@@ -133,7 +133,7 @@ def _run_agf_paginated(
             if not agent or not sid:
                 continue
             summaries = [
-                str(x)
+                x
                 for x in (s.get("summaries") or [])
                 if isinstance(x, str) and x.strip()
             ]
@@ -193,7 +193,6 @@ def collect_agf_index(
         index.warnings.append(err)
     for r in rows:
         index.records[(r.agent, r.profile, r.session_id)] = r
-
 
     for profile, root in (claude_roots or {}).items():
         if not root.is_dir():

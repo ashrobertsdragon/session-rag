@@ -618,7 +618,7 @@ def _parse_roots(
 ) -> dict[str, Path]:
     if not raw:
         return default
-    return {str(k): _expand_path(v) for k, v in raw.items()}
+    return {k: _expand_path(v) for k, v in raw.items()}
 
 
 def load_config(

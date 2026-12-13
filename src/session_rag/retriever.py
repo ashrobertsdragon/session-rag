@@ -12,7 +12,7 @@ import math
 import re
 import shlex
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Protocol
@@ -70,7 +70,7 @@ def _sql_instant(value: str | None) -> str | None:
 @contextmanager
 def _read_catalogs(
     cfg: AppConfig, existing: CatalogLookup | None = None
-) -> Iterator[CatalogLookup]:
+) -> Generator[CatalogLookup, None, None]:
     if existing is not None:
         yield existing
         return

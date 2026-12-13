@@ -13,7 +13,7 @@ import os
 import signal
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -76,7 +76,7 @@ class LlamaCppServerManager:
         return f"{self.base_url}/v1"
 
     @contextlib.contextmanager
-    def _lock(self) -> Iterator[None]:
+    def _lock(self) -> Generator[None, None, None]:
         ensure_private_dir(self.runtime_dir)
         with self.lock_path.open("a+", encoding="utf-8") as lock_f:
             chmod_private_file(self.lock_path)

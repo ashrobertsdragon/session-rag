@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, Self
 from urllib.parse import urlparse
 
 import httpx
@@ -131,7 +131,7 @@ class _BaseHttpReranker:
     def close(self) -> None:
         self._client.close()
 
-    def __enter__(self) -> _BaseHttpReranker:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *args: Any) -> None:

@@ -35,7 +35,7 @@ class SummaryDraft:
 
 
 def _excerpt(text: str, max_chars: int) -> str:
-    collapsed = " ".join(str(text or "").split())
+    collapsed = " ".join((text or "").split())
     if len(collapsed) <= max_chars:
         return collapsed
     return collapsed[:max_chars].rstrip() + " …"

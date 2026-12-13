@@ -71,7 +71,6 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
     alpha_repo = projects_root / "acme" / "alpha-app"
     _init_git_repo(alpha_repo)
 
-
     alpha_worktree = alpha_repo / ".worktrees" / "feat-auth"
     subprocess.run(
         [
@@ -93,7 +92,6 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
     _init_git_repo(beta_repo)
 
     store_dir = tmp_path / "store"
-
 
     codex_root = tmp_path / "codex_home"
     (codex_root / "sessions" / "2026" / "11" / "20").mkdir(parents=True)
@@ -213,7 +211,6 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         encoding="utf-8",
     )
 
-
     codex_sub_sid = "01a17f00-2222-7792-9c93-32ba197240fd"
     codex_arch_path = (
         codex_root / "archived_sessions" / f"rollout-{codex_sub_sid}.jsonl.zst"
@@ -262,19 +259,16 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         ],
     )
 
-
     (codex_root / "memories" / "MEMORY.md").write_text(
         "# Global Codex Memory\n\nAlways run `uv run pytest` before pushing.\n",
         encoding="utf-8",
     )
-
 
     ag_root = tmp_path / "ag_home"
     ag_root.mkdir(parents=True)
     ag_cid_main = "ag-conv-1111"
     ag_cid_fts = "ag-conv-2222"
     ag_cid_beta = "ag-conv-beta"
-
 
     ag_db = ag_root / "conversation_summaries.db"
     con = sqlite3.connect(str(ag_db))
@@ -372,7 +366,6 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
     con.commit()
     con.close()
 
-
     ag_log_dir = ag_root / "brain" / ag_cid_main / ".system_generated" / "logs"
     ag_log_dir.mkdir(parents=True)
     ag_tr = ag_log_dir / "transcript.jsonl"
@@ -428,7 +421,6 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         encoding="utf-8",
     )
 
-
     ag_beta_dir = ag_root / "brain" / ag_cid_beta / ".system_generated" / "logs"
     ag_beta_dir.mkdir(parents=True)
     (ag_beta_dir / "transcript.jsonl").write_text(
@@ -450,7 +442,6 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         + "\n",
         encoding="utf-8",
     )
-
 
     muse_root = tmp_path / "muse_home"
     muse_sid = "muse-sess-001"
@@ -603,7 +594,6 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         encoding="utf-8",
     )
 
-
     claude_profile_root = tmp_path / "profiles" / "meredith" / ".claude"
     enc_dir = claude_profile_root / "projects" / "-acme-alpha-app"
     cc_sid = "cc-sess-999"
@@ -722,7 +712,6 @@ def synthetic_env(tmp_path: Path) -> SyntheticEnv:
         "# Alpha App Memory\n\nAlways use CONCURRENTLY for Postgres index migrations.\n",
         encoding="utf-8",
     )
-
 
     fake_agf = tmp_path / "fake_agf"
     fake_agf.write_text(

@@ -2,7 +2,7 @@
 
 **session-rag** is a project-first AI agent session collector, per-project SQLite/FTS5 catalog, read-only stdio MCP server, and embedding-ready JSONL/Parquet exporter.
 
-It unifies coding-agent history across four harnesses—**Codex**, **Antigravity CLI**, **Muse Code**, and **Claude Code**—into isolated per-project stores so agents and RAG pipelines can search transcripts, subagents, plans, walkthroughs, and memories across tools, subdirectories, and Git worktrees.
+It unifies coding-agent history across multiple harnesses into isolated per-project stores so agents and RAG pipelines can search transcripts, subagents, plans, walkthroughs, and memories across tools, subdirectories, and Git worktrees.
 
 ## Features
 
@@ -11,7 +11,7 @@ It unifies coding-agent history across four harnesses—**Codex**, **Antigravity
   - **Codex** (`~/.codex`): active `sessions/**/*.jsonl`, compressed `archived_sessions/**/*.jsonl.zst`, and `memories/**/*.md`.
   - **Antigravity CLI** (`~/.gemini/antigravity-cli`): `brain/<id>/.system_generated/logs/transcript.jsonl`, `brain/<id>/*.md` artifacts, WAL-safe snapshot of `conversation_summaries.db`, and `conversations_fts` fallback.
   - **Muse Code** (`~/.local/share/muse`): `sessions/**/session.jsonl` and nested `subagent/*/session.jsonl`.
-  - **Claude Code** (`~/.claude` and `~/.profiles/*/.claude`): `projects/<encoded>/*.jsonl`, `*/subagents/*.jsonl`, and `memory/**/*.md`.
+  - **Claude Code** (`~/.claude`): `projects/<encoded>/*.jsonl`, `*/subagents/*.jsonl`, and `memory/**/*.md`.
 - **Incremental & lock-safe**: Skips unchanged files by `(mtime_ns, size_bytes)` and `sha256` in `registry.sqlite`, and serializes per-project catalog writes with exclusive advisory `flock` (`.sync.lock`) and SQLite `BEGIN IMMEDIATE` WAL transactions.
 - **Secret redaction & sensitive-file denylist**: Never opens auth/credential files (`auth.json`, `*oauth*`, `*secret*`, `.env*`, `*.pem`, `*.key`) and redacts 13 built-in credential patterns (API keys, JWTs, PEM blocks, DB URIs, auth headers, env secrets) plus custom regexes before persisting or exporting.
 - **Turn- and heading-aware chunking**: Formats sessions and Markdown artifacts into ~1500–2000-token chunks (`cl100k_base` via `tiktoken`, with overlap and offline fallback) and tracks exact chunk deltas in `chunk_changelog`.
@@ -24,7 +24,7 @@ It unifies coding-agent history across four harnesses—**Codex**, **Antigravity
 
 - Python `>=3.12`
 - [`uv`](https://docs.astral.sh/uv/) (recommended for running and managing the environment)
-- Optional: `./agf` (or `agf` on `PATH`) for branch/worktree/summary metadata enrichment during full syncs
+- Optional: `agf` for branch/worktree/summary metadata enrichment during full syncs
 - Optional (for semantic vector search): Docker (`qdrant/qdrant:latest`) plus either local `llama.cpp` (`llama-server`) or an OpenAI-compatible `/v1/embeddings` API key
 
 ## Quick Start (< 5 Minutes)

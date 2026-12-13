@@ -77,9 +77,7 @@ def test_session_chunking_packs_turns_within_budget_and_is_deterministic() -> (
     assert len(chunks_a) >= 2
     assert [c.chunk_id for c in chunks_a] == [c.chunk_id for c in chunks_b]
     for c in chunks_a:
-        assert (
-            c.token_count <= chunk_cfg.max_tokens + 20
-        )
+        assert c.token_count <= chunk_cfg.max_tokens + 20
         assert c.text.startswith("[Project: acme-alpha-app | Harness: codex")
         assert c.turn_start is not None and c.turn_end is not None
         assert c.has_thinking is True
