@@ -96,7 +96,7 @@ By default, state lives under `$XDG_DATA_HOME/session-rag` (falling back to `~/.
 - [CLI & MCP Reference](docs/cli-and-mcp.md) — Every CLI subcommand/flag and all 9 read-only MCP tools and 6 resource templates with parameters and response structure.
 - [RAG Exports & Retrieval Integration](docs/exports-and-rag.md) — `chunks.jsonl` / `chunks.parquet` schema, incremental `changes` feed, `post_sync_command`, and external vector retriever (RRF) protocol.
 
-See [config.example.toml](config.example.toml) for a commented configuration template, and [harness-forensics.md](harness-forensics.md) for local harness storage observations.
+See [config.example.toml](config.example.toml) for a commented configuration template.
 
 ## Development
 
