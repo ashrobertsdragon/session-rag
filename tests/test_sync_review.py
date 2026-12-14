@@ -200,6 +200,31 @@ def test_serialized_json_secrets_keep_valid_json() -> None:
     assert repeated_stats.total_hits == 0
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "user_token",
+        "session_token",
+        "csrf_token",
+        "sessionToken",
+        "CSRF-TOKEN",
+        "secret",
+        "passwd",
+        "pwd",
+    ],
+)
+def test_serialized_json_redacts_credential_aliases(field: str) -> None:
+    original = json.dumps({field: "fixture-value", "token_count": 12})
+    safe, stats = Redactor().redact_text(original)
+
+    assert safe is not None
+    assert json.loads(safe) == {
+        field: "[REDACTED:JSON_SECRET]",
+        "token_count": 12,
+    }
+    assert stats.hits_by_rule == {"JSON_SECRET": 1}
+
+
 def test_disabled_harness_ignores_transcript_even_with_hook(
     synthetic_env,
 ) -> None:

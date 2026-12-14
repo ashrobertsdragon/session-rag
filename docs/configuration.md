@@ -128,7 +128,9 @@ Controls secret/credential scrubbing prior to persistence and export (`src/sessi
 | `enabled` | bool | `true` | Enable built-in + custom secret redaction. |
 | `extra_patterns` | list of regex strings | `[]` | Additional Python regular expressions replaced with `[REDACTED:CUSTOM]`. |
 
-Built-in rules include `PEM_PRIVATE_KEY`, `ANTHROPIC_KEY`, `OPENAI_KEY`, `GITHUB_TOKEN`, `AWS_ACCESS_KEY`, `GCP_API_KEY`, `SLACK_TOKEN`, `HUGGINGFACE_TOKEN`, `STRIPE_KEY`, `JWT`, `AUTH_HEADER`, `DB_URI_CREDENTIALS` (`[REDACTED:DB_PASSWORD]`), `JSON_SECRET` for recognized credential fields in serialized JSON, and `ENV_SECRET`. Use `sync --full` to apply current redaction rules to previously indexed sources that are still available.
+Built-in rules include `PEM_PRIVATE_KEY`, `ANTHROPIC_KEY`, `OPENAI_KEY`, `GITHUB_TOKEN`, `AWS_ACCESS_KEY`, `GCP_API_KEY`, `SLACK_TOKEN`, `HUGGINGFACE_TOKEN`, `STRIPE_KEY`, `JWT`, `AUTH_HEADER`, `DB_URI_CREDENTIALS` (`[REDACTED:DB_PASSWORD]`), `JSON_SECRET`, and `ENV_SECRET`.
+
+In serialized JSON, `JSON_SECRET` replaces nonempty strings and numbers under recognized credential keys. These include `user_token`, `session_token`, `csrf_token`, `secret`, `passwd`, and `pwd`. Object, array, boolean, and null values fall outside this field-name rule. Use `sync --full` to apply current redaction rules to previously indexed sources that are still available.
 
 ## `[mcp]`
 
