@@ -13,7 +13,7 @@ It unifies coding-agent history across multiple harnesses into isolated per-proj
   - **Muse Code** (`~/.local/share/muse`): `sessions/**/session.jsonl` and nested `subagent/*/session.jsonl`.
   - **Claude Code** (`~/.claude`): `projects/<encoded>/*.jsonl`, `*/subagents/*.jsonl`, and `memory/**/*.md`.
 - **Incremental & lock-safe**: Skips unchanged files by `(mtime_ns, size_bytes)` and `sha256` in `registry.sqlite`, and serializes per-project catalog writes with exclusive advisory `flock` (`.sync.lock`) and SQLite `BEGIN IMMEDIATE` WAL transactions.
-- **Secret redaction & sensitive-file denylist**: Never opens auth/credential files (`auth.json`, `*oauth*`, `*secret*`, `.env*`, `*.pem`, `*.key`) and redacts 13 built-in credential patterns (API keys, JWTs, PEM blocks, DB URIs, auth headers, env secrets) plus custom regexes before persisting or exporting.
+- **Secret redaction & sensitive-file denylist**: Checks source filenames and resolved targets before ingestion. Built-in and custom rules redact credentials, including passwords and tokens in JSON, before persistence and export.
 - **Turn- and heading-aware chunking**: Formats sessions and Markdown artifacts into ~1500–2000-token chunks (`cl100k_base` via `tiktoken`, with overlap and offline fallback) and tracks exact chunk deltas in `chunk_changelog`.
 - **Built-in FTS5 + Qdrant hybrid vector retrieval**: Searches locally via SQLite FTS5 BM25, built-in Qdrant semantic vector search (with local `llama.cpp` or OpenAI-compatible API embeddings), or an optional external semantic retriever via weighted Reciprocal Rank Fusion (RRF), with multi-level retrieval (`chunk`, `session`, `passage`, `topic`), composable view filters, temporal ordering, dedup/MMR diversity, optional cross-encoder reranking, and bounded activity-graph expansion (BFS or experimental PPR).
 - **Managed Qdrant & incremental embedding sync**: Dedicated `qdrant/qdrant:latest` Docker container (`127.0.0.1:6335`), multitenant per-profile collections (`project_slug` tenant index), and watermarked `chunk_changelog` delta syncing via `session-rag embed` (with optional contextual enrichment, experimental `late_window` embedding, and opt-in claims/entity extraction).
@@ -24,7 +24,7 @@ It unifies coding-agent history across multiple harnesses into isolated per-proj
 
 - Python `>=3.12`
 - [`uv`](https://docs.astral.sh/uv/) (recommended for running and managing the environment)
-- Optional: `agf` for branch/worktree/summary metadata enrichment during full syncs
+- Optional: an installed `agf` for branch, worktree, and summary metadata enrichment during sync. Set `agf.binary` explicitly to use a checkout-local executable.
 - Optional (for semantic vector search): Docker (`qdrant/qdrant:latest`) plus either local `llama.cpp` (`llama-server`) or an OpenAI-compatible `/v1/embeddings` API key
 
 ## Quick Start (< 5 Minutes)

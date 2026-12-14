@@ -38,7 +38,6 @@ exclude_empty_sessions = true
 
 [agf]
 enabled = true
-# Defaults to ./agf if present, otherwise `agf` on PATH.
 # binary = "./agf"
 timeout_seconds = 30
 

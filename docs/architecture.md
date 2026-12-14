@@ -27,18 +27,18 @@ flowchart LR
 
 ## Harness Discovery & Parsing
 
-Each harness parser lives in `src/session_rag/parsers/` and skips any filename matching the sensitive-file denylist in `src/session_rag/filters.py` (`auth.json`, `credentials.json`, `token.json`, `oauth.json`, `secrets.json`, `.env`, `.env.*`, `id_rsa`, `id_ed25519`, `*auth*.json`, `*oauth*`, `*credential*`, `*secret*`, `*.pem`, `*.key`).
+Discovery and hook ingestion check both filenames against the denylist in `src/session_rag/filters.py` (`auth.json`, `credentials.json`, `token.json`, `oauth.json`, `secrets.json`, `.env`, `.env.*`, `id_rsa`, `id_ed25519`, `*auth*.json`, `*oauth*`, `*credential*`, `*secret*`, `*.pem`, `*.key`). The resolved file must be within the configured harness root.
 
 | Harness | Discovered Sources | Record Kinds | Notes |
 | --- | --- | --- | --- |
 | **Codex** (`codex.py`) | `sessions/**/*.jsonl`, `archived_sessions/**/*.jsonl` & `.jsonl.zst`, `memories/**/*.md` | `transcript`, `subagent_transcript`, `memory` | Streams `.zst` archives via stdlib `compression.zstd` or `zstandard`. Extracts workspace hints from `session_meta` or memory headers. |
-| **Antigravity CLI** (`antigravity.py`) | `brain/<cid>/.system_generated/logs/transcript.jsonl`, `brain/<cid>/*.md`, `conversation_summaries.db` | `transcript`, `subagent_transcript`, `artifact`, `fts_fallback` | Snapshots `conversation_summaries.db` into `:memory:` via SQLite `backup()` (falling back to copying DB + `-wal`/`-shm` to a temp dir) so live WAL databases are read consistently. Falls back to `conversations_fts` for conversations without `transcript.jsonl`. |
+| **Antigravity CLI** (`antigravity.py`) | `brain/<cid>/.system_generated/logs/transcript.jsonl`, `brain/<cid>/*.md`, `conversation_summaries.db` | `transcript`, `subagent_transcript`, `artifact`, `fts_fallback` | Uses a disk-backed SQLite snapshot that includes committed WAL rows. When a transcript is absent, it fingerprints the indexed text and metadata recovered from the snapshot. |
 | **Muse Code** (`muse.py`) | `sessions/**/session.jsonl` and nested `subagent/*/session.jsonl` | `transcript`, `subagent_transcript` | Processes primary sessions before subagents so subagents inherit parent workspace roots when missing. |
 | **Claude Code** (`claude.py`) | `projects/<enc>/*.jsonl`, `projects/<enc>/<sid>/subagents/*.jsonl`, `projects/<enc>/memory/**/*.md` | `transcript`, `subagent_transcript`, `memory` | Auto-discovers `~/.claude` and `~/.profiles/*/.claude`. Resolves real workspace paths from sibling session `cwd` fields before falling back to path decoding. |
 
 ### Optional `agf` Enrichment
 
-During full `sync` runs (unless `--no-agf` or `agf.enabled = false`), `src/session_rag/agf_enricher.py` invokes `agf search --include-summaries --include-non-interactive` in paginated batches of 200—once for the default environment and once per Claude profile with `CLAUDE_CONFIG_DIR` set. When a matching `(harness, profile, session_id)` (or `(harness, "default", session_id)`) is found, it fills missing `raw_workspace_path`, `git_branch`, `worktree`, `interactive`, `agf_summaries`, and fallback `title` values.
+When AGF enrichment is enabled, `sync` uses `agf.binary` or finds an installed `agf` on an absolute `PATH` entry outside the checkout. The enricher runs `agf search --include-summaries --include-non-interactive` in batches of 200 for the default environment and each enabled Claude profile. It matches records by harness, profile, and session ID to fill missing workspace, branch, worktree, interaction, summary, and title metadata.
 
 On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip `agf` (`use_agf=False`) to stay fast.
 
@@ -55,7 +55,7 @@ On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip
 5. **Slug allocation**:
    - Under generic container directories (`home`, `tmp`, `var`, `projects`, `repos`, `code`, `workspace`, `workspaces`, `src`, `documents`, or stop boundaries), uses `<repo-name>` (e.g., `rag`).
    - Under an organizational directory (e.g., `~/projects/ProsePal/monorepo`), uses `<parent>-<repo-name>` (e.g., `prosepal-monorepo`).
-   - Collisions append a 6-character SHA-256 suffix of `canonical_root` (`<base>-<hash>`).
+   - If the preferred slug is taken, sync tries the available basename, a suffix derived from the canonical root, and numbered suffixes as needed. A registered root reuses its slug.
 
 ## Two-Tier Storage Model
 
@@ -81,7 +81,7 @@ On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip
 - `passages` + `passages_fts`: Focused search passages tiling each chunk (`{chunk_id}:p{n}`, `chunking.passage_tokens`, default 200). Powers passage-level small-to-big retrieval: rank passages, read deduplicated parent chunks; rebuilt transactionally with chunks.
 - `graph_edges`: Deterministic activity-graph triples (`session —spawned_subagent→ session`, `session —on_branch→ branch`, `artifact —produced_during→ session`) with deterministic edge ids. Rebuilt transactionally on every upsert from normalized metadata only; dangling references emit no edge. Queried via `ProjectCatalog.graph_neighbors`; file, commit, symbol, and claim edges stay out until structured extraction supports them.
 - `claims` + `claim_relations` + `claims_fts`: Optional LLM-extracted historical claims index (schema v6, `[claims]` config, off by default). Closed claim-type and relation vocabularies; bi-temporal provenance (recorded vs event time), speaker role, confidence, and extractor recipe version per row. Content-addressed reuse across syncs; failed attempts leave prior results for identical content available and are retried on later syncs. Searched via `ProjectReader.search_claims` / MCP `search_claims`; relations are reported evidence, never computed truth.
-- `topics` + `topic_members` + `topics_fts`: Deterministic cross-session workstream topics (schema v7): one extractive summary per git branch with 2+ sessions (member titles, date span, harness mix), rebuilt on every sync. Searched as the `topic` level with member evidence expansion; no clustering model or LLM calls by design.
+- `topics` + `topic_members`: Store workstreams for Git branches with at least two sessions. Bulk sync rebuilds topics when ingestion or rechunking changes the project, and lifecycle hooks rebuild them after indexing a transcript. Topic search ranks matching member chunks that pass the filters and builds each result summary from the matching sessions.
 - `entities` + `entity_mentions` + `entity_relations` + `entities_fts`: Optional LLM-extracted entity graph (`[entities]` config, off by default). Each entity has a type (file, symbol, tool, concept) and a normalized, case-sensitive name. Extracted relationships within a chunk use `defines`, `uses`, `depends_on`, or `related_to`. Successful results are reused by content and recipe, and failed retries keep prior results for identical content. Mentions contribute to graph expansion and can be searched via `ProjectReader.search_entities` or MCP `search_entities`. Entity details are available via `session-rag://{slug}/entities/{entity_id}`, `ProjectReader.get_entity`, and an MCP resource.
 - Filesystem projection (`src/session_rag/projection.py`, `project-fs` CLI) renders a read-only catalog as a navigable Markdown and JSON tree. A rerun builds a replacement in a sibling directory and publishes it under a lock after verifying the existing snapshot's ownership marker.
 - Graph rankers (`src/session_rag/graph_rank.py`, `graph_ranker` config): reached graph owners are ordered by breadth-first decay scores by default, or experimentally by Personalized PageRank over the bounded seed subgraph (power iteration, teleport on seed hits, dangling mass to personalization). PPR runs on the same activity-graph node set and caps as BFS; entity/chunk union graphs stay future work.
@@ -89,11 +89,13 @@ On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip
 
 ## Redaction & Chunking Pipeline
 
-1. **Redaction (`src/session_rag/redaction.py`)**: Before anything is written to SQLite or exported, `Redactor` scans session titles, `agf_summaries`, turn text, thinking blocks, tool call `target` and `output_preview`, and artifact title/summary/content. Built-in rules redact PEM private keys, Anthropic/OpenAI/Stripe keys, GitHub/Slack/HuggingFace tokens, AWS access keys, GCP API keys, JWTs, `Authorization: Bearer/Basic` headers, database URI passwords, and `KEY=value` secret assignments.
+Bulk sync stages redacted records in private temporary files by project and replays one record at a time under the project lock. It checkpoints each source after its catalog write succeeds.
+
+1. **Redaction (`src/session_rag/redaction.py`)**: Before persistence or export, `Redactor` scans session titles, `agf_summaries`, turn text, thinking blocks, tool call `target` and `output_preview`, and artifact title, summary, and content. Built-in rules cover recognized credential formats, secret assignments, and password and token fields in serialized JSON.
 2. **Chunking (`src/session_rag/chunking.py`)**:
    - **Sessions (`chunk_session`)**: Prepends a structured header (`[Project: ... | Harness: ... | Branch: ... | Kind: ... | Session: ... | Title: ...]`), renders each turn (`### Turn N — Role`, optional `<thinking>`, `Tools:` list, and body text), and packs turns up to `target_tokens` (default `1800`, `max_tokens = 2000`) using `tiktoken` (`cl100k_base`) with a 4-chars/token heuristic fallback. Adjacent chunks carry `overlap_tokens` (default `150`, capped at `target_body // 4`) from the previous chunk tail. Oversized turns split along blank-line paragraphs (preserving fenced code blocks), lines, and finally token slices.
    - **Artifacts & Memories (`chunk_artifact`)**: Splits Markdown along heading boundaries (`#`–`######`, ignoring headings inside code fences) and tracks a `Section: h1 > h2 > ...` breadcrumb in each chunk prefix.
-   - **Chunk IDs & Fingerprinting**: `chunk_id` is `sha256("{owner_uid}:{record_kind}:{chunk_index}:{content_hash}")[:32]`. A `chunker_fingerprint` hashes all `chunking` and `content` settings; if it changes between syncs, existing sessions/artifacts in touched projects are automatically rechunked.
+   - **Chunk IDs & Fingerprinting**: `chunk_id` is `sha256("{owner_uid}:{record_kind}:{chunk_index}:{content_hash}")[:32]`. A `chunker_fingerprint` hashes the `chunking` and `content` settings. If a hook uses changed settings, it marks the project for rechunking. Bulk sync records the new project fingerprint once all of its sessions and artifacts use the new settings.
 
 ## Retrieval & Progressive Disclosure
 

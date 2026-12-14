@@ -15,6 +15,8 @@ Invoke via `uv run session-rag [GLOBAL_OPTIONS] <command> [ARGS]`:
 
 ## CLI Commands
 
+Project targets accept filesystem paths, local `file://` URIs, and registered slugs.
+
 ### `sync` — Incrementally sync sessions and artifacts
 
 ```bash
@@ -78,6 +80,8 @@ uv run session-rag query "QUERY" [OPTIONS]
 | `--max-tokens N` | None | Token budget estimate for the rendered output. Complete hits form a ranked prefix. Later hits become URI stubs when they fit, and the response reports omissions. |
 | `--mode` | config | Override retrieval mode: `hybrid`, `fts5`, or `vector`. |
 | `--format` | `markdown` | Output format: `markdown` or `json`. |
+
+At the `topic` level, a matching chunk must pass the filters to contribute to a result. Topic snippets and summaries come from those matching sessions.
 
 ### `timeline` — List chronological sessions for a project
 
@@ -201,7 +205,7 @@ uv run session-rag qdrant {up,down,status,logs} [--tail N] [--json]
 uv run session-rag embed-server {start,stop,status} [--json]
 ```
 
-Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:latest`, bound to `127.0.0.1:6335`) and the local `llama-server --embeddings` daemon.
+Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:latest`, bound to `127.0.0.1:6335`) and the local `llama-server --embeddings` daemon. Before signaling the server, `embed-server stop` verifies the recorded process start identity. State without a matching identity is treated as stale.
 
 ### `eval` — Run a frozen retrieval eval set
 
@@ -268,6 +272,8 @@ Search unified multi-harness memory and session history (FTS5 BM25 + optional Qd
   - `max_tokens: int | None = None` *(serialized response budget estimate, clamped to `1..100000`; the complete ranked prefix is followed by URI stubs that fit)*
   - `expand_graph: bool | None = None` *(bounded activity-graph traversal from seed hits fused via RRF; default follows `retriever.graph_expansion`; chunk/passage levels only)*
 - **Returns**: `project_slug`, `project_root`, `query`, `hit_count`, `hits`, `presentation` (`mode`, `tokenizer`, `used_tokens_estimate`, plus `max_tokens`, `returned_full`, `returned_stub`, `omitted_items`, and `over_budget` when budgeted). When metadata alone exceeds the budget, the response has zero hits and `over_budget: true`.
+
+Topic search applies the filters to the chunks that match the query. Only their sessions contribute to the result summary.
 
 #### 3. `list_project_sessions`
 List chronological sessions across all harnesses (most recent first).

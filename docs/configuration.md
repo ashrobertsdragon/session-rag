@@ -80,13 +80,13 @@ Controls optional metadata enrichment via the external `agf` binary (`src/sessio
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Enable `agf` enrichment during full `sync` (ignored on MCP auto-refresh and `ingest-hook`). |
+| `enabled` | bool | `true` | Enable `agf` enrichment for `sync`. MCP auto-refresh and `ingest-hook` skip this enrichment. |
 | `binary` | string (path) or unset | Installed `agf` on an absolute `PATH` entry outside the checkout | Set `agf.binary` explicitly to use an executable from the checkout. |
 | `timeout_seconds` | int | `30` | Subprocess timeout per paginated `agf search` call. |
 
 ## `[content]`
 
-Controls how turns, reasoning blocks, and tool calls are formatted before chunking. Changes to `[content]` or `[chunking]` alter `chunker_fingerprint` and trigger automatic rechunking on the next sync of touched projects.
+Controls how turns, reasoning blocks, and tool calls are formatted before chunking. Changes to `[content]` or `[chunking]` trigger rechunking on the next bulk sync that includes the project, even if its sources are unchanged. A lifecycle hook can index one transcript with the new settings before that sync completes the project-wide rechunk.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -128,7 +128,7 @@ Controls secret/credential scrubbing prior to persistence and export (`src/sessi
 | `enabled` | bool | `true` | Enable built-in + custom secret redaction. |
 | `extra_patterns` | list of regex strings | `[]` | Additional Python regular expressions replaced with `[REDACTED:CUSTOM]`. |
 
-Built-in rules redact: `PEM_PRIVATE_KEY`, `ANTHROPIC_KEY`, `OPENAI_KEY`, `GITHUB_TOKEN`, `AWS_ACCESS_KEY`, `GCP_API_KEY`, `SLACK_TOKEN`, `HUGGINGFACE_TOKEN`, `STRIPE_KEY`, `JWT`, `AUTH_HEADER`, `DB_URI_CREDENTIALS` (`[REDACTED:DB_PASSWORD]`), and `ENV_SECRET`.
+Built-in rules include `PEM_PRIVATE_KEY`, `ANTHROPIC_KEY`, `OPENAI_KEY`, `GITHUB_TOKEN`, `AWS_ACCESS_KEY`, `GCP_API_KEY`, `SLACK_TOKEN`, `HUGGINGFACE_TOKEN`, `STRIPE_KEY`, `JWT`, `AUTH_HEADER`, `DB_URI_CREDENTIALS` (`[REDACTED:DB_PASSWORD]`), `JSON_SECRET` for recognized credential fields in serialized JSON, and `ENV_SECRET`. Use `sync --full` to apply current redaction rules to previously indexed sources that are still available.
 
 ## `[mcp]`
 
@@ -229,7 +229,7 @@ Controls built-in FTS5 + Qdrant Reciprocal Rank Fusion and optional external sem
 
 ## `[rerank]`
 
-Optional cross-encoder reranking applied to the candidate shortlist after FTS5/vector fusion, in every retrieval mode. Disabled by default; any rerank failure degrades to the unranked fusion order. Reranked hits carry a `+rerank` source suffix and the cross-encoder score.
+Optional cross-encoder reranking refines relevance-ordered chunk and passage shortlists with at least two candidates. It is disabled by default. A setup or scoring failure preserves the original ranking. Reranked hits carry a `+rerank` source suffix and the cross-encoder score.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |

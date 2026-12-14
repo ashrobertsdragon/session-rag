@@ -30,7 +30,7 @@ By default, exports are written atomically to `<store_dir>/projects/<project_slu
 | `chunks.parquet` | Zstd-compressed PyArrow Parquet table using `PARQUET_SCHEMA` (`src/session_rag/exporters.py`). |
 | `manifest.json` | Export metadata (`schema_version` = `2`, `project_slug`, `exported_at`, `latest_changelog_seq`, `chunker_fingerprint`, `complete`, `chunk_count`, `total_tokens`, `counts_by_harness`, `counts_by_kind`, and `files` with `path`, `sha256`, `size_bytes`). |
 
-The manifest is published after all requested formats are written. It marks an unfiltered snapshot with `complete: true`. When a sync requests exports, it refreshes a missing, filtered, or stale snapshot even if the source files are unchanged.
+The manifest is published after all requested formats are written. It marks an unfiltered snapshot with `complete: true`. When a sync requests exports, it refreshes a missing, filtered, or stale snapshot even if the source files are unchanged. Sync and explicit exports share the project lock and read both the chunks and the changelog sequence from the same catalog snapshot. A lifecycle-hook export can have a null `chunker_fingerprint` while the project awaits bulk rechunking.
 
 Trigger or filter exports directly:
 
