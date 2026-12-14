@@ -59,12 +59,30 @@ def discover_claude_roots() -> dict[str, Path]:
 
 
 def resolve_default_agf_binary() -> str | None:
-    """Prefer ./agf in the current working directory, then agf on PATH."""
-    local_agf = Path.cwd() / "agf"
-    if local_agf.is_file() and os.access(local_agf, os.X_OK):
-        return str(local_agf)
-    on_path = shutil.which("agf")
-    return on_path
+    """Find an installed agf on absolute PATH entries outside the checkout."""
+    cwd = Path.cwd()
+    checkout = next(
+        (p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None
+    )
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        search_dir = directory.resolve()
+        if search_dir == cwd or (
+            checkout is not None and search_dir.is_relative_to(checkout)
+        ):
+            continue
+        executable = shutil.which("agf", path=entry)
+        if executable is None:
+            continue
+        candidate = Path(executable).resolve()
+        if candidate.parent == cwd or (
+            checkout is not None and candidate.is_relative_to(checkout)
+        ):
+            continue
+        return executable
+    return None
 
 
 def resolve_default_llama_server_binary() -> str | None:

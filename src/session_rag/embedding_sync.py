@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 from collections.abc import Generator
 from dataclasses import dataclass, field
@@ -53,14 +54,19 @@ def embed_lock(project_dir: Path) -> Generator[None, None, None]:
             fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
 
-def watermark_seq_key(profile_fp: str) -> str:
-    """Build the changelog-seq watermark key for a profile."""
-    return f"qdrant_sync_seq:{profile_fp}"
+def _destination_fingerprint(cfg: AppConfig) -> str:
+    destination = (cfg.qdrant.url.rstrip("/"), cfg.qdrant_collection_name())
+    return hashlib.sha256(json.dumps(destination).encode()).hexdigest()
 
 
-def watermark_meta_key(profile_fp: str) -> str:
-    """Build the sync-metadata watermark key for a profile."""
-    return f"qdrant_sync_meta:{profile_fp}"
+def watermark_seq_key(profile_fp: str, cfg: AppConfig) -> str:
+    """Build the changelog-seq watermark key for a profile and destination."""
+    return f"qdrant_sync_seq:{profile_fp}:{_destination_fingerprint(cfg)}"
+
+
+def watermark_meta_key(profile_fp: str, cfg: AppConfig) -> str:
+    """Build the sync-metadata watermark key for a profile and destination."""
+    return f"qdrant_sync_meta:{profile_fp}:{_destination_fingerprint(cfg)}"
 
 
 def _chunk_field(chunk: Any, name: str) -> Any:
@@ -105,10 +111,10 @@ def read_project_embedding_status(
 ) -> dict[str, Any]:
     """Read a project's embedding watermark and pending delta count."""
     fp = cfg.embeddings.profile_fingerprint()
-    raw_seq = catalog.get_meta(watermark_seq_key(fp))
+    raw_seq = catalog.get_meta(watermark_seq_key(fp, cfg))
     synced_seq = int(raw_seq) if raw_seq is not None else 0
     latest_seq = catalog.latest_changelog_seq()
-    raw_meta = catalog.get_meta(watermark_meta_key(fp))
+    raw_meta = catalog.get_meta(watermark_meta_key(fp, cfg))
     meta: dict[str, Any] | None = None
     if raw_meta:
         with contextlib.suppress(json.JSONDecodeError):
@@ -296,8 +302,8 @@ class EmbeddingSyncer:
                 collection_ready,
             )
 
-        seq_key = watermark_seq_key(fp)
-        meta_key = watermark_meta_key(fp)
+        seq_key = watermark_seq_key(fp, self.cfg)
+        meta_key = watermark_meta_key(fp, self.cfg)
         batch_size = max(1, self.cfg.embeddings.batch_size)
         late_window = (
             self.cfg.embeddings.chunking_strategy == STRATEGY_LATE_WINDOW
@@ -328,7 +334,10 @@ class EmbeddingSyncer:
                     )
 
                 assert embedder is not None and vector_store is not None
-                if rebuild:
+
+                if rebuild or (
+                    since_seq == 0 and cat.get_meta(f"qdrant_sync_seq:{fp}")
+                ):
                     cat.set_meta(seq_key, "0")
                     vector_store.delete_project(slug)
 

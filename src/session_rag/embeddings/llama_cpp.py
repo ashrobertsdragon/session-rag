@@ -6,12 +6,14 @@ Connects to or spawns `llama-server --embeddings`.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import logging
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Generator
 from datetime import UTC, datetime
@@ -35,16 +37,71 @@ def _utc_now() -> str:
     return datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
 
 
-def _pid_alive(pid: int) -> bool:
+def _process_identity(pid: int) -> str | None:
+    """Read a live process's kernel start identity."""
     if pid <= 0:
-        return False
+        return None
     try:
-        os.kill(pid, 0)
+        if sys.platform == "linux":
+
+
+            proc_stat = Path(f"/proc/{pid}/stat").read_text()
+            fields = proc_stat.rsplit(")", 1)[1].split()
+            if fields[0] in {"Z", "X"}:
+                return None
+            boot_id = (
+                Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            )
+            return f"{boot_id}:{fields[19]}"
+        result = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=2,
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+        )
+        state, start = result.stdout.strip().split(maxsplit=1)
+        return start if not state.startswith("Z") else None
+    except (
+        OSError,
+        IndexError,
+        UnicodeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ):
+        return None
+
+
+def _signal_managed_process(
+    pid: int, identity: str, sig: signal.Signals
+) -> bool:
+    """Send a signal only to the identified process."""
+    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return False
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSYS, errno.ENODEV):
+                raise
+        else:
+            try:
+                if _process_identity(pid) != identity:
+                    return False
+                signal.pidfd_send_signal(fd, sig)
+                return True
+            except ProcessLookupError:
+                return False
+            finally:
+                os.close(fd)
+    try:
+        if _process_identity(pid) != identity:
+            return False
+        os.kill(pid, sig)
         return True
     except ProcessLookupError:
         return False
-    except PermissionError:
-        return True
 
 
 class LlamaCppServerManager:
@@ -202,7 +259,10 @@ class LlamaCppServerManager:
         """Return managed process state combined with live /health check."""
         state = self._read_state()
         pid = int(state["pid"]) if state and state.get("pid") else None
-        managed_alive = bool(pid and _pid_alive(pid))
+        identity = state.get("process_identity") if state else None
+        managed_alive = bool(
+            pid and identity and _process_identity(pid) == identity
+        )
         health = self.health()
         return {
             "base_url": self.base_url,
@@ -241,9 +301,11 @@ class LlamaCppServerManager:
                     close_fds=True,
                 )
 
+            identity = _process_identity(proc.pid)
             self._write_state(
                 {
                     "pid": proc.pid,
+                    "process_identity": identity,
                     "host": self.cfg.host,
                     "port": self.cfg.port,
                     "command": cmd,
@@ -274,7 +336,8 @@ class LlamaCppServerManager:
                 time.sleep(0.25)
 
             tail = self._read_log_tail()
-            self._terminate_pid(proc.pid)
+            if identity is not None:
+                self._terminate_pid(proc.pid, identity)
             self._remove_state()
             raise EmbeddingConnectionError(
                 f"Timed out waiting for llama-server at "
@@ -300,37 +363,37 @@ class LlamaCppServerManager:
         return not bool(res.get("already_running", False))
 
     @staticmethod
-    def _terminate_pid(pid: int, timeout_seconds: float = 10.0) -> None:
-        if not _pid_alive(pid):
-            return
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGTERM)
+    def _terminate_pid(
+        pid: int, identity: str, timeout_seconds: float = 10.0
+    ) -> bool:
+        if not _signal_managed_process(pid, identity, signal.SIGTERM):
+            return False
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
-            if not _pid_alive(pid):
-                return
+            if _process_identity(pid) != identity:
+                return True
             time.sleep(0.1)
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
+        _signal_managed_process(pid, identity, signal.SIGKILL)
+        return True
 
     def stop(self) -> dict[str, Any]:
-        """Stop the managed llama-server process if running."""
+        """Stop the managed llama-server process if its identity matches."""
         with self._lock():
             state = self._read_state()
             pid = int(state["pid"]) if state and state.get("pid") else None
-            if not pid:
-                self._remove_state()
-                return {"stopped": False, "reason": "not_managed"}
-            if not _pid_alive(pid):
-                self._remove_state()
-                return {
-                    "stopped": False,
-                    "pid": pid,
-                    "reason": "already_exited",
-                }
-            self._terminate_pid(pid)
+            identity = state.get("process_identity") if state else None
+            stopped = bool(
+                pid
+                and isinstance(identity, str)
+                and identity
+                and self._terminate_pid(pid, identity)
+            )
             self._remove_state()
-            return {"stopped": True, "pid": pid}
+            if stopped:
+                return {"stopped": True, "pid": pid}
+            if pid:
+                return {"stopped": False, "pid": pid, "reason": "stale_state"}
+            return {"stopped": False, "reason": "not_managed"}
 
 
 class LlamaCppEmbedder:

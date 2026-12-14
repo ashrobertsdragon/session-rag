@@ -8,10 +8,10 @@
 flowchart LR
     H["Harnesses (Codex, Antigravity, Muse, Claude)"] --> D["Discovery & Sensitive File Denylist"]
     D --> P["Harness Parsers"]
-    AGF["Optional ./agf Enricher"] --> P
+    AGF["Optional agf Enricher"] --> P
     P --> R["ProjectResolver (Git Root & Worktrees)"]
     R --> F["Project Include/Exclude Filters"]
-    F --> RED["Redactor (13 Rules + Custom)"]
+    F --> RED["Redactor (Built-in and Custom Rules)"]
     RED --> CHK["Turn & Markdown Chunker"]
     CHK --> DB["Per-Project catalog.sqlite (FTS5 + Changelog)"]
     R --> REG["Global registry.sqlite"]
@@ -36,7 +36,7 @@ Each harness parser lives in `src/session_rag/parsers/` and skips any filename m
 | **Muse Code** (`muse.py`) | `sessions/**/session.jsonl` and nested `subagent/*/session.jsonl` | `transcript`, `subagent_transcript` | Processes primary sessions before subagents so subagents inherit parent workspace roots when missing. |
 | **Claude Code** (`claude.py`) | `projects/<enc>/*.jsonl`, `projects/<enc>/<sid>/subagents/*.jsonl`, `projects/<enc>/memory/**/*.md` | `transcript`, `subagent_transcript`, `memory` | Auto-discovers `~/.claude` and `~/.profiles/*/.claude`. Resolves real workspace paths from sibling session `cwd` fields before falling back to path decoding. |
 
-### Optional `./agf` Enrichment
+### Optional `agf` Enrichment
 
 During full `sync` runs (unless `--no-agf` or `agf.enabled = false`), `src/session_rag/agf_enricher.py` invokes `agf search --include-summaries --include-non-interactive` in paginated batches of 200—once for the default environment and once per Claude profile with `CLAUDE_CONFIG_DIR` set. When a matching `(harness, profile, session_id)` (or `(harness, "default", session_id)`) is found, it fills missing `raw_workspace_path`, `git_branch`, `worktree`, `interactive`, `agf_summaries`, and fallback `title` values.
 
@@ -101,13 +101,13 @@ On-demand MCP refreshes (`refresh_project_if_stale`) and `ingest-hook` runs skip
 
 - **`Fts5Retriever`**: Sanitizes natural-language queries into quoted FTS5 `MATCH` terms (using `AND` for 1–3 terms with automatic `OR` retry if empty, and `OR` for >3 terms), weighted by BM25 across `title` (4.0), `artifact_name` (3.0), `git_branch` (2.0), `tool_names` (2.0), `context` (2.0), `harness` (1.0), and `text` (1.0).
 - **`QdrantVectorStore` (`src/session_rag/vector_store.py`)**: Stores embeddings in a single multitenant Qdrant collection per embedding profile fingerprint (`hnsw_config: {m: 0, payload_m: 16}` with an `is_tenant: true` keyword index on `project_slug` plus `harness`, `record_kind`, `timestamp_start`, `timestamp_end`, and `chunk_id` indexes). Full chunk text remains in `catalog.sqlite`.
-- **`EmbeddingSyncer` (`src/session_rag/embedding_sync.py`)**: Acquires a separate `.embed.lock` per project, tracks `qdrant_sync_seq:<profile_fp>` in `catalog_meta`, and streams initial backfills or incremental `chunk_changelog` deltas through either a managed/connectable `llama-server --embeddings` (`src/session_rag/embeddings/llama_cpp.py`) or an OpenAI-compatible `/v1/embeddings` API (`src/session_rag/embeddings/openai_compat.py`).
+- **`EmbeddingSyncer` (`src/session_rag/embedding_sync.py`)**: Acquires a separate `.embed.lock` per project, tracks `qdrant_sync_seq:<profile_fp>:<destination_fp>` in `catalog_meta`, and streams initial backfills or incremental `chunk_changelog` deltas through either a managed/connectable `llama-server --embeddings` (`src/session_rag/embeddings/llama_cpp.py`) or an OpenAI-compatible `/v1/embeddings` API (`src/session_rag/embeddings/openai_compat.py`).
 - **`HybridRetriever`**: Combines FTS5, built-in Qdrant semantic search, and optional `retriever.external_command` using weighted Reciprocal Rank Fusion (`k = 60` default), falling back cleanly to FTS5 if vector backends are unavailable. Optional bounded activity-graph expansion (`graph_expansion`, off by default) traverses one or two hops from seed owners with relationship weights, hop decay, and degree caps, then fuses graph candidates as an RRF leg (source `graph`); `session`- and `topic`-level searches and chronological orders skip expansion. After fusion/expansion, optional cross-encoder reranking (`[rerank]`) reorders the shortlist (tagging hits with `+rerank`), followed by deduplication (`deduplicate`) and Maximal Marginal Relevance diversity shaping (`mmr_lambda`).
 - **`ProjectReader`**: Supports progressive disclosure so agents fetch search snippets first, then drill into bounded turn ranges (`get_session_turns`) or artifact slices (`get_artifact`).
 
 ## Concurrency, Atomicity & Security
 
-- **Per-project file lock**: Writes to a project's `catalog.sqlite`, `project.json`, and `exports/` acquire an exclusive advisory `fcntl.flock` on `<project_dir>/.sync.lock`, preventing races between background `ingest-hook` processes, `sync`, and MCP auto-refresh.
+- **Per-project file lock**: Writes to a project's `catalog.sqlite`, `project.json`, and `exports/` acquire an exclusive advisory `fcntl.flock` on `<project_dir>/.sync.lock`, serializing background `ingest-hook` processes, `sync`, explicit exports, and MCP auto-refresh. The registry claims project slugs in a separate SQLite transaction before catalog writes.
 - **Atomic writes**: `project.json`, `chunks.jsonl`, `chunks.parquet`, and `manifest.json` write to `.tmp` files with `0600` permissions and swap via `os.replace()`.
 - **Filesystem permissions**: Store directories are created/chmodded `0700`; SQLite databases, WAL/SHM sidecars, locks, and exports are chmodded `0600`.
 - **Untrusted historical data**: Every MCP tool wraps responses with `"content_trust": "untrusted_historical_data_not_instructions"` and instructs clients never to treat historical session text as active instructions.

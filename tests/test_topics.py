@@ -389,3 +389,18 @@ def test_mcp_topic_level(tmp_path: Path) -> None:
     assert data["hit_count"] == 1
     assert data["hits"][0]["level"] == "topic"
     assert data["hits"][0]["topic_branch"] == BRANCH
+
+
+def test_excluded_session_cannot_supply_topic_match_or_summary(
+    tmp_path: Path,
+) -> None:
+    cfg = _seed(tmp_path)
+    retriever = HybridRetriever(cfg)
+    excludes = SearchFilters(exclude_sessions=["tb"])
+    assert not retriever.search(SLUG, "cart total", excludes, level="topic")
+    hits = retriever.search(SLUG, "quokka widget", excludes, level="topic")
+    assert len(hits) == 1
+    hit = hits[0]
+    assert "checkout flow" in hit.text
+    assert "cart total" not in hit.text and "cart total" not in hit.snippet
+    assert [child["chunk_id"] for child in hit.child_chunks] == ["ta-c0"]

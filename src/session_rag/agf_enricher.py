@@ -180,7 +180,7 @@ def collect_agf_index(
         )
         return index
 
-    binary = agf_cfg.binary
+    binary = str(Path(agf_cfg.binary).absolute())
     if not (Path(binary).is_file() and os.access(binary, os.X_OK)):
         index.warnings.append(f"agf binary not executable: {binary}")
         return index

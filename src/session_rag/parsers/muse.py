@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from session_rag.config import CollectionConfig, ContentConfig
-from session_rag.filters import is_sensitive_filename
+from session_rag.filters import source_file_allowed
 from session_rag.models import SessionRecord, ToolCallSummary, TurnRecord
 from session_rag.parsers import (
     build_tool_summary,
@@ -42,7 +42,7 @@ def discover_muse_sessions(
         if not sessions_dir.is_dir():
             continue
         for p in sorted(sessions_dir.rglob("session.jsonl")):
-            if not p.is_file() or is_sensitive_filename(p):
+            if not source_file_allowed(p, root):
                 continue
             parts = p.parts
             if "subagent" in parts:

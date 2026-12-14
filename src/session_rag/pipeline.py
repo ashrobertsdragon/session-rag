@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import pickle
 import shlex
 import subprocess
+import tempfile
 import time
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,8 +33,8 @@ from session_rag.enrichment import (
     OpenAIChatClient,
 )
 from session_rag.entities import EntityExtractor
-from session_rag.exporters import export_project
-from session_rag.filters import is_sensitive_filename, project_allowed
+from session_rag.exporters import export_is_current, export_project
+from session_rag.filters import project_allowed, source_file_allowed
 from session_rag.models import (
     ArtifactRecord,
     ChunkRecord,
@@ -39,9 +43,9 @@ from session_rag.models import (
 )
 from session_rag.parsers import sha256_file, stat_source
 from session_rag.parsers.antigravity import (
+    iter_antigravity_fts_fallback,
     load_antigravity_snapshot,
     parse_antigravity_artifact,
-    parse_antigravity_fts_fallback,
     parse_antigravity_transcript,
 )
 from session_rag.parsers.claude import (
@@ -74,6 +78,26 @@ from session_rag.store import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+type SourceMetadata = tuple[str, str, str, int, int, str]
+type StagedSource = tuple[SessionRecord | ArtifactRecord, SourceMetadata]
+
+
+def _read_staged_sources(path: Path) -> Iterator[StagedSource]:
+    """Replay one project from a spool written by this sync."""
+    with path.open("rb") as spool:
+        while spool.peek(1):
+            source: StagedSource = pickle.load(spool)
+            yield source
+
+
+def _matches_target(project: ProjectInfo, target: ProjectInfo | None) -> bool:
+    if target is None:
+        return True
+    if target.is_global or not target.project_root:
+        return project.project_slug == target.project_slug
+    return not project.is_global and project.project_root == target.project_root
 
 
 def _utc_now() -> str:
@@ -247,24 +271,17 @@ class SyncPipeline:
         )
         report.files_skipped_unchanged += 1
 
-    def _infer_profile(self, harness: str, path: Path) -> str:
-        roots_map = {
+    def _source_profile(self, harness: str, path: Path) -> str | None:
+        roots = {
             "codex": self.cfg.harnesses.codex_roots,
             "antigravity": self.cfg.harnesses.antigravity_roots,
             "muse": self.cfg.harnesses.muse_roots,
             "claude": self.cfg.harnesses.claude_roots,
         }.get(harness, {})
-        try:
-            resolved = path.resolve()
-        except OSError:
-            return "default"
-        for profile, root in roots_map.items():
-            try:
-                resolved.relative_to(root.resolve())
+        for profile, root in roots.items():
+            if source_file_allowed(path, root):
                 return profile
-            except (OSError, ValueError):
-                continue
-        return "default"
+        return None
 
     def _run_post_sync_command(
         self,
@@ -562,6 +579,85 @@ class SyncPipeline:
                 clients,
             )
 
+    @staticmethod
+    def _needs_rechunk(catalog: ProjectCatalog, fingerprint: str) -> bool:
+        return (
+            catalog.get_meta("chunker_fingerprint") != fingerprint
+            or catalog.get_meta("chunking_dirty") == "1"
+        )
+
+    def _write_session(
+        self, catalog: ProjectCatalog, session: SessionRecord, now: str
+    ) -> int:
+        return catalog.upsert_session(
+            session,
+            chunk_session(
+                session,
+                self.cfg.chunking,
+                self.cfg.content,
+                collected_at=now,
+                counter=self.counter,
+            ),
+            passage_tokens=self.cfg.chunking.passage_tokens,
+            counter=self.counter,
+        )
+
+    def _write_artifact(
+        self, catalog: ProjectCatalog, artifact: ArtifactRecord, now: str
+    ) -> None:
+        catalog.upsert_artifact(
+            artifact,
+            chunk_artifact(
+                artifact,
+                self.cfg.chunking,
+                collected_at=now,
+                counter=self.counter,
+            ),
+            passage_tokens=self.cfg.chunking.passage_tokens,
+            counter=self.counter,
+        )
+
+    @staticmethod
+    def _checkpoint_source(
+        registry: RegistryStore,
+        record: SessionRecord | ArtifactRecord,
+        slug: str,
+        source: SourceMetadata,
+    ) -> None:
+        path, harness, profile, mtime, size, digest = source
+        registry.upsert_source_state(
+            path,
+            harness,
+            profile,
+            record.record_kind,
+            slug,
+            mtime,
+            size,
+            digest,
+            status="ok",
+        )
+
+    @staticmethod
+    def _publish_project_stats(
+        registry: RegistryStore, catalog: ProjectCatalog, now: str
+    ) -> None:
+        slug = catalog.project_slug
+        project = registry.get_project(slug)
+        catalog.write_project_manifest(
+            project["project_root"] if project else "",
+            project["project_name"] if project else slug,
+            project["aliases"] if project else [],
+        )
+        stats = catalog.stats()
+        registry.update_project_stats(
+            slug,
+            stats["harnesses"],
+            stats["session_count"],
+            stats["artifact_count"],
+            stats["chunk_count"],
+            now,
+        )
+
     def sync(
         self,
         target_project: str | None = None,
@@ -588,13 +684,17 @@ class SyncPipeline:
         with (
             ExitStack() as stack,
             RegistryStore(self.cfg.store_dir) as registry,
+            tempfile.TemporaryDirectory(
+                prefix="session-rag-stage-"
+            ) as spool_dir,
         ):
             clients = _SyncChatClients(self.cfg, stack)
             resolver = self._build_resolver(registry)
-            target_slug: str | None = None
-            if target_project:
-                target_info = resolver.resolve_slug_or_path(target_project)
-                target_slug = target_info.project_slug
+            target = (
+                resolver.resolve_slug_or_path(target_project)
+                if target_project
+                else None
+            )
 
             agf_index = AgfIndex()
             if run_agf:
@@ -606,99 +706,90 @@ class SyncPipeline:
                 )
                 report.warnings.extend(agf_index.warnings)
 
-            pending_sessions: dict[
-                str, list[tuple[SessionRecord, ProjectInfo, tuple[Any, ...]]]
-            ] = {}
-            pending_artifacts: dict[
-                str, list[tuple[ArtifactRecord, ProjectInfo, tuple[Any, ...]]]
-            ] = {}
+            pending: dict[str, Path] = {}
+            reserved: dict[str | None, ProjectInfo] = {}
+
+            def stage_source(
+                record: SessionRecord | ArtifactRecord,
+                source_meta: SourceMetadata,
+            ) -> None:
+                proj = reserved.get(
+                    record.raw_workspace_path
+                ) or resolver.resolve(record.raw_workspace_path)
+                if not _matches_target(proj, target):
+                    report.files_skipped_other_project += 1
+                    return
+                if not project_allowed(proj, self.cfg.filters):
+                    report.files_filtered_out += 1
+                    registry.upsert_source_state(
+                        source_meta[0],
+                        source_meta[1],
+                        source_meta[2],
+                        record.record_kind,
+                        proj.project_slug,
+                        source_meta[3],
+                        source_meta[4],
+                        source_meta[5],
+                        status="filtered",
+                    )
+                    return
+                if record.raw_workspace_path not in reserved:
+                    proj.project_slug = registry.reserve_project(proj)
+                    reserved[record.raw_workspace_path] = proj
+                    if not _matches_target(proj, target):
+                        report.files_skipped_other_project += 1
+                        return
+                if isinstance(record, SessionRecord):
+                    self._apply_project_to_session(record, proj)
+                    redactions = self.redactor.redact_session(record)
+                else:
+                    self._apply_project_to_artifact(record, proj)
+                    redactions = self.redactor.redact_artifact(record)
+                report.redactions_applied += redactions.total_hits
+
+                spool_path = pending.setdefault(
+                    proj.project_slug, Path(spool_dir) / str(len(pending))
+                )
+                with spool_path.open("ab") as spool:
+                    pickle.dump(
+                        (record, source_meta),
+                        spool,
+                        protocol=pickle.HIGHEST_PROTOCOL,
+                    )
 
             def stage_session(
-                sess: SessionRecord,
-                source_meta: tuple[str, str, str, int, int, str],
+                sess: SessionRecord, meta: SourceMetadata
             ) -> None:
                 agf_index.enrich_session(sess)
-                proj = resolver.resolve(sess.raw_workspace_path)
-                if target_slug is not None and proj.project_slug != target_slug:
-                    report.files_skipped_other_project += 1
-                    return
-                if not project_allowed(proj, self.cfg.filters):
-                    report.files_filtered_out += 1
-                    registry.upsert_source_state(
-                        source_meta[0],
-                        source_meta[1],
-                        source_meta[2],
-                        sess.record_kind,
-                        proj.project_slug,
-                        source_meta[3],
-                        source_meta[4],
-                        source_meta[5],
-                        status="filtered",
-                    )
-                    return
-                self._apply_project_to_session(sess, proj)
-                st = self.redactor.redact_session(sess)
-                report.redactions_applied += st.total_hits
-                pending_sessions.setdefault(proj.project_slug, []).append(
-                    (sess, proj, source_meta)
-                )
-
-            def stage_artifact(
-                art: ArtifactRecord,
-                source_meta: tuple[str, str, str, int, int, str],
-            ) -> None:
-                proj = resolver.resolve(art.raw_workspace_path)
-                if target_slug is not None and proj.project_slug != target_slug:
-                    report.files_skipped_other_project += 1
-                    return
-                if not project_allowed(proj, self.cfg.filters):
-                    report.files_filtered_out += 1
-                    registry.upsert_source_state(
-                        source_meta[0],
-                        source_meta[1],
-                        source_meta[2],
-                        art.record_kind,
-                        proj.project_slug,
-                        source_meta[3],
-                        source_meta[4],
-                        source_meta[5],
-                        status="filtered",
-                    )
-                    return
-                self._apply_project_to_artifact(art, proj)
-                st = self.redactor.redact_artifact(art)
-                report.redactions_applied += st.total_hits
-                pending_artifacts.setdefault(proj.project_slug, []).append(
-                    (art, proj, source_meta)
-                )
+                stage_source(sess, meta)
 
             if "codex" in enabled_harnesses:
                 self._collect_codex(
                     registry,
                     resolver,
-                    target_slug,
+                    target,
                     force_full,
                     report,
                     stage_session,
-                    stage_artifact,
+                    stage_source,
                 )
 
             if "antigravity" in enabled_harnesses:
                 self._collect_antigravity(
                     registry,
                     resolver,
-                    target_slug,
+                    target,
                     force_full,
                     report,
                     stage_session,
-                    stage_artifact,
+                    stage_source,
                 )
 
             if "muse" in enabled_harnesses:
                 self._collect_muse(
                     registry,
                     resolver,
-                    target_slug,
+                    target,
                     force_full,
                     report,
                     stage_session,
@@ -708,216 +799,123 @@ class SyncPipeline:
                 self._collect_claude(
                     registry,
                     resolver,
-                    target_slug,
+                    target,
                     force_full,
                     report,
                     stage_session,
-                    stage_artifact,
+                    stage_source,
                 )
 
-            touched_slugs = set(pending_sessions.keys()) | set(
-                pending_artifacts.keys()
-            )
-            candidates = (
-                (target_slug,)
-                if target_slug
-                else (
+            touched_slugs = set(pending)
+            if target is None:
+                candidates = [
                     project["project_slug"]
                     for project in registry.list_projects()
-                )
-            )
+                ]
+            elif target.project_root and not target.is_global:
+                registered_slug = registry.slug_for_root(target.project_root)
+                candidates = [registered_slug] if registered_slug else []
+            else:
+                candidates = [target.project_slug]
+
             for slug in candidates:
                 if slug in touched_slugs:
                     continue
                 project_dir = self.cfg.project_dir(slug)
-                if rechunk:
-                    touched_slugs.add(slug)
-                elif (project_dir / "catalog.sqlite").is_file():
+                if (project_dir / "catalog.sqlite").is_file():
                     with ProjectCatalog(
                         project_dir, slug, read_only=True
                     ) as catalog:
                         if (
-                            catalog.get_meta("schema_version") != SCHEMA_VERSION
-                            or catalog.get_meta("chunker_fingerprint")
-                            not in (None, chunk_fp)
+                            rechunk
+                            or catalog.get_meta("schema_version")
+                            != SCHEMA_VERSION
+                            or self._needs_rechunk(catalog, chunk_fp)
+                            or catalog.get_meta("topics_current") != "1"
                             or catalog.owners_needing_enrichment(
                                 versions, enabled_harnesses
+                            )
+                            or (
+                                export_formats
+                                and (
+                                    force_full
+                                    or not export_is_current(
+                                        catalog, export_formats
+                                    )
+                                )
                             )
                         ):
                             touched_slugs.add(slug)
 
             for slug in sorted(touched_slugs):
                 proj_dir = self.cfg.project_dir(slug)
-                proj_sessions = pending_sessions.get(slug, [])
-                proj_artifacts = pending_artifacts.get(slug, [])
-
-                sample_proj: ProjectInfo | None = None
-                for _, pinfo, _ in proj_sessions:
-                    registry.upsert_project(pinfo)
-                    sample_proj = pinfo
-                for _, pinfo, _ in proj_artifacts:
-                    registry.upsert_project(pinfo)
-                    sample_proj = sample_proj or pinfo
-
+                spool_path = pending.get(slug)
                 with (
                     project_lock(proj_dir),
                     ProjectCatalog(proj_dir, slug) as catalog,
                 ):
                     previous_seq = catalog.latest_changelog_seq()
-                    prev_fp = catalog.get_meta("chunker_fingerprint")
-                    need_rechunk = rechunk or (
-                        prev_fp is not None and prev_fp != chunk_fp
+                    need_rechunk = rechunk or self._needs_rechunk(
+                        catalog, chunk_fp
                     )
                     now = _utc_now()
+                    session_ids: set[str] = set()
+                    artifact_ids: set[str] = set()
 
-                    for sess, _pinfo, smeta in proj_sessions:
-                        chunks = chunk_session(
-                            sess,
-                            self.cfg.chunking,
-                            self.cfg.content,
-                            collected_at=now,
-                            counter=self.counter,
-                        )
-                        catalog.upsert_session(
-                            sess,
-                            chunks,
-                            passage_tokens=self.cfg.chunking.passage_tokens,
-                            counter=self.counter,
-                        )
-                        report.sessions_upserted += 1
-                        registry.upsert_source_state(
-                            smeta[0],
-                            smeta[1],
-                            smeta[2],
-                            sess.record_kind,
-                            slug,
-                            smeta[3],
-                            smeta[4],
-                            smeta[5],
-                            status="ok",
-                        )
-
-                    for art, _pinfo, smeta in proj_artifacts:
-                        chunks = chunk_artifact(
-                            art,
-                            self.cfg.chunking,
-                            collected_at=now,
-                            counter=self.counter,
-                        )
-                        catalog.upsert_artifact(
-                            art,
-                            chunks,
-                            passage_tokens=self.cfg.chunking.passage_tokens,
-                            counter=self.counter,
-                        )
-                        report.artifacts_upserted += 1
-                        registry.upsert_source_state(
-                            smeta[0],
-                            smeta[1],
-                            smeta[2],
-                            art.record_kind,
-                            slug,
-                            smeta[3],
-                            smeta[4],
-                            smeta[5],
-                            status="ok",
-                        )
+                    if spool_path or need_rechunk:
+                        catalog.set_meta("topics_current", "0")
+                    if need_rechunk:
+                        catalog.set_meta("chunking_dirty", "1")
+                    if spool_path is not None:
+                        for record, smeta in _read_staged_sources(spool_path):
+                            if isinstance(record, SessionRecord):
+                                self._write_session(catalog, record, now)
+                                session_ids.add(record.session_uid)
+                                report.sessions_upserted += 1
+                            else:
+                                self._write_artifact(catalog, record, now)
+                                artifact_ids.add(record.artifact_uid)
+                                report.artifacts_upserted += 1
+                            self._checkpoint_source(
+                                registry, record, slug, smeta
+                            )
 
                     if need_rechunk:
-                        upserted_sids = {
-                            s.session_uid for s, _, _ in proj_sessions
-                        }
-                        upserted_aids = {
-                            a.artifact_uid for a, _, _ in proj_artifacts
-                        }
-                        for existing_s in catalog.load_all_sessions():
-                            if existing_s.session_uid in upserted_sids:
-                                continue
-                            chunks = chunk_session(
-                                existing_s,
-                                self.cfg.chunking,
-                                self.cfg.content,
-                                collected_at=now,
-                                counter=self.counter,
-                            )
-                            catalog.upsert_session(
-                                existing_s,
-                                chunks,
-                                passage_tokens=self.cfg.chunking.passage_tokens,
-                                counter=self.counter,
-                            )
-                        for existing_a in catalog.load_all_artifacts():
-                            if existing_a.artifact_uid in upserted_aids:
-                                continue
-                            chunks = chunk_artifact(
-                                existing_a,
-                                self.cfg.chunking,
-                                collected_at=now,
-                                counter=self.counter,
-                            )
-                            catalog.upsert_artifact(
-                                existing_a,
-                                chunks,
-                                passage_tokens=self.cfg.chunking.passage_tokens,
-                                counter=self.counter,
-                            )
+                        for existing_s in catalog.iter_sessions():
+                            if existing_s.session_uid not in session_ids:
+                                self._write_session(catalog, existing_s, now)
+                        for existing_a in catalog.iter_artifacts():
+                            if existing_a.artifact_uid not in artifact_ids:
+                                self._write_artifact(catalog, existing_a, now)
+                        catalog.set_meta("chunker_fingerprint", chunk_fp)
+                        catalog.set_meta("chunking_dirty", "0")
 
                     owners = catalog.owners_needing_enrichment(
                         versions, enabled_harnesses
                     )
-                    if not (
-                        proj_sessions
-                        or proj_artifacts
-                        or need_rechunk
-                        or owners
+                    if owners:
+                        self._enrich_catalog(catalog, owners, clients, report)
+                    rebuild_topics = catalog.get_meta("topics_current") != "1"
+                    if rebuild_topics:
+                        catalog.rebuild_topics()
+                    if spool_path or need_rechunk or owners or rebuild_topics:
+                        catalog.set_meta("last_refreshed_at", now)
+                        self._publish_project_stats(registry, catalog, now)
+                    if rebuild_topics:
+                        catalog.set_meta("topics_current", "1")
+
+                    proj_changed = catalog.count_changed_chunks(previous_seq)
+                    if export_formats and (
+                        force_full
+                        or not export_is_current(catalog, export_formats)
+                    ):
+                        report.exports[slug] = export_project(
+                            catalog, formats=export_formats
+                        )
+                    elif not (
+                        spool_path or need_rechunk or owners or rebuild_topics
                     ):
                         continue
-                    self._enrich_catalog(catalog, owners, clients, report)
-                    proj_changed = catalog.count_changed_chunks(previous_seq)
-
-                    catalog.set_meta("chunker_fingerprint", chunk_fp)
-                    catalog.set_meta("last_refreshed_at", now)
-                    if proj_sessions or proj_artifacts or need_rechunk:
-                        catalog.rebuild_topics()
-                    st = catalog.stats()
-                    reg_proj = registry.get_project(slug)
-                    proj_root = (
-                        sample_proj.project_root
-                        if sample_proj and sample_proj.project_root
-                        else (reg_proj["project_root"] if reg_proj else "")
-                    )
-                    proj_name = (
-                        sample_proj.project_name
-                        if sample_proj
-                        else (reg_proj["project_name"] if reg_proj else slug)
-                    )
-                    aliases = reg_proj["aliases"] if reg_proj else []
-                    catalog.write_project_manifest(
-                        proj_root, proj_name, aliases
-                    )
-                    registry.update_project_stats(
-                        project_slug=slug,
-                        harnesses=st["harnesses"],
-                        session_count=st["session_count"],
-                        artifact_count=st["artifact_count"],
-                        chunk_count=st["chunk_count"],
-                        last_synced_at=now,
-                    )
-
-                    if export_formats and (
-                        proj_changed > 0
-                        or force_full
-                        or need_rechunk
-                        or not (
-                            proj_dir / "exports" / "manifest.json"
-                        ).is_file()
-                    ):
-                        manifest = export_project(
-                            catalog,
-                            formats=export_formats,
-                            chunker_fingerprint=chunk_fp,
-                        )
-                        report.exports[slug] = manifest
 
                 report.chunks_changed += proj_changed
                 report.projects_touched.append(slug)
@@ -938,12 +936,12 @@ class SyncPipeline:
     ) -> SyncReport:
         """Fast single-file ingestion path used by harness lifecycle hooks."""
         report = SyncReport()
-        if not transcript_path.is_file() or is_sensitive_filename(
-            transcript_path
-        ):
+        if harness not in self.cfg.harnesses.enabled_harnesses():
+            return report
+        profile = self._source_profile(harness, transcript_path)
+        if profile is None:
             return report
 
-        profile = self._infer_profile(harness, transcript_path)
         mtime_ns, size_bytes = stat_source(transcript_path)
         digest = sha256_file(transcript_path)
         smeta = (
@@ -965,6 +963,7 @@ class SyncPipeline:
             src = DiscoveredClaudeSource(
                 path=transcript_path,
                 profile=profile,
+                root=self.cfg.harnesses.claude_roots[profile],
                 kind="subagent"
                 if "subagents" in transcript_path.parts
                 else "session",
@@ -1027,63 +1026,32 @@ class SyncPipeline:
             if not project_allowed(proj, self.cfg.filters):
                 report.files_filtered_out += 1
                 return report
+            proj.project_slug = registry.reserve_project(proj)
             self._apply_project_to_session(sess, proj)
             st_red = self.redactor.redact_session(sess)
             report.redactions_applied += st_red.total_hits
-            registry.upsert_project(proj)
-
             proj_dir = self.cfg.project_dir(proj.project_slug)
             now = _utc_now()
             with (
                 project_lock(proj_dir),
                 ProjectCatalog(proj_dir, proj.project_slug) as catalog,
             ):
-                chunks = chunk_session(
-                    sess,
-                    self.cfg.chunking,
-                    self.cfg.content,
-                    collected_at=now,
-                    counter=self.counter,
-                )
-                changed = catalog.upsert_session(
-                    sess,
-                    chunks,
-                    passage_tokens=self.cfg.chunking.passage_tokens,
-                    counter=self.counter,
-                )
-                catalog.set_meta("chunker_fingerprint", chunk_fp)
+                if catalog.get_meta("chunker_fingerprint") != chunk_fp:
+                    catalog.set_meta("chunking_dirty", "1")
+                catalog.set_meta("topics_current", "0")
+                changed = self._write_session(catalog, sess, now)
+                catalog.rebuild_topics()
                 catalog.set_meta("last_refreshed_at", now)
-                st = catalog.stats()
-                reg_proj = registry.get_project(proj.project_slug)
-                catalog.write_project_manifest(
-                    proj.project_root,
-                    proj.project_name,
-                    reg_proj["aliases"] if reg_proj else [],
+                self._publish_project_stats(registry, catalog, now)
+                catalog.set_meta("topics_current", "1")
+                self._checkpoint_source(
+                    registry, sess, proj.project_slug, smeta
                 )
-                registry.update_project_stats(
-                    proj.project_slug,
-                    st["harnesses"],
-                    st["session_count"],
-                    st["artifact_count"],
-                    st["chunk_count"],
-                    now,
-                )
-                registry.upsert_source_state(
-                    smeta[0],
-                    smeta[1],
-                    smeta[2],
-                    sess.record_kind,
-                    proj.project_slug,
-                    smeta[3],
-                    smeta[4],
-                    smeta[5],
-                    status="ok",
-                )
-                if export_formats and changed > 0:
+                if export_formats and not export_is_current(
+                    catalog, export_formats
+                ):
                     report.exports[proj.project_slug] = export_project(
-                        catalog,
-                        formats=export_formats,
-                        chunker_fingerprint=chunk_fp,
+                        catalog, formats=export_formats
                     )
 
             report.files_scanned = 1
@@ -1114,9 +1082,18 @@ class SyncPipeline:
         with RegistryStore(self.cfg.store_dir) as registry:
             resolver = self._build_resolver(registry)
             proj = resolver.resolve_slug_or_path(project_path_or_slug)
-        slug = proj.project_slug
+            slug = (
+                registry.slug_for_root(proj.project_root)
+                if proj.project_root and not proj.is_global
+                else proj.project_slug
+            )
+        cooldown_key = (
+            proj.project_slug
+            if proj.is_global
+            else proj.project_root or proj.project_slug
+        )
         now_mono = time.monotonic()
-        last_mono = self._last_refresh_monotonic.get(slug)
+        last_mono = self._last_refresh_monotonic.get(cooldown_key)
         if last_mono is not None and (now_mono - last_mono) < cooldown:
             logger.debug(
                 "Skipping refresh for %s: in-memory cooldown (%.1fs < %ds)",
@@ -1126,14 +1103,18 @@ class SyncPipeline:
             )
             return None
 
-        proj_dir = self.cfg.project_dir(slug)
-        if (proj_dir / "catalog.sqlite").is_file():
+        proj_dir = self.cfg.project_dir(slug) if slug is not None else None
+        if (
+            slug is not None
+            and proj_dir is not None
+            and (proj_dir / "catalog.sqlite").is_file()
+        ):
             with ProjectCatalog(proj_dir, slug, read_only=True) as cat:
                 last = _parse_utc(cat.get_meta("last_refreshed_at"))
             if last is not None:
                 age = (datetime.now(tz=UTC) - last).total_seconds()
                 if age < cooldown:
-                    self._last_refresh_monotonic[slug] = now_mono
+                    self._last_refresh_monotonic[cooldown_key] = now_mono
                     logger.debug(
                         "Skipping refresh for %s: catalog cooldown "
                         "(%.1fs < %ds)",
@@ -1152,8 +1133,12 @@ class SyncPipeline:
             use_llm=False,
         )
         elapsed_ms = (time.monotonic() - t0) * 1000.0
-        self._last_refresh_monotonic[slug] = time.monotonic()
-        if (proj_dir / "catalog.sqlite").is_file():
+        self._last_refresh_monotonic[cooldown_key] = time.monotonic()
+        if (
+            slug is not None
+            and proj_dir is not None
+            and (proj_dir / "catalog.sqlite").is_file()
+        ):
             with project_lock(proj_dir), ProjectCatalog(proj_dir, slug) as cat:
                 cat.set_meta("last_refreshed_at", _utc_now())
         logger.debug(
@@ -1169,11 +1154,11 @@ class SyncPipeline:
         self,
         registry: RegistryStore,
         resolver: ProjectResolver,
-        target_slug: str | None,
+        target: ProjectInfo | None,
         force_full: bool,
         report: SyncReport,
-        stage_session: Any,
-        stage_artifact: Any,
+        stage_session: Callable[[SessionRecord, SourceMetadata], None],
+        stage_artifact: Callable[[ArtifactRecord, SourceMetadata], None],
     ) -> None:
         sources = discover_codex_sources(
             self.cfg.harnesses.codex_roots, self.cfg.collection
@@ -1193,11 +1178,10 @@ class SyncPipeline:
                 report.files_skipped_unchanged += 1
                 continue
 
-            if target_slug is not None and src.kind == "session":
+            if target is not None and src.kind == "session":
                 peek_ws = peek_codex_workspace(src.path)
-                if (
-                    peek_ws
-                    and resolver.resolve(peek_ws).project_slug != target_slug
+                if peek_ws and not _matches_target(
+                    resolver.resolve(peek_ws), target
                 ):
                     report.files_skipped_other_project += 1
                     continue
@@ -1254,11 +1238,11 @@ class SyncPipeline:
         self,
         registry: RegistryStore,
         resolver: ProjectResolver,
-        target_slug: str | None,
+        target: ProjectInfo | None,
         force_full: bool,
         report: SyncReport,
-        stage_session: Any,
-        stage_artifact: Any,
+        stage_session: Callable[[SessionRecord, SourceMetadata], None],
+        stage_artifact: Callable[[ArtifactRecord, SourceMetadata], None],
     ) -> None:
         for profile, ag_root in self.cfg.harnesses.antigravity_roots.items():
             if not ag_root.is_dir():
@@ -1274,13 +1258,12 @@ class SyncPipeline:
                         cid = conv_dir.name
                         meta = summaries.get(cid)
                         if (
-                            target_slug is not None
+                            target is not None
                             and meta
                             and meta.workspace_uri
-                            and resolver.resolve(
-                                meta.workspace_uri
-                            ).project_slug
-                            != target_slug
+                            and not _matches_target(
+                                resolver.resolve(meta.workspace_uri), target
+                            )
                         ):
                             report.files_skipped_other_project += 1
                             continue
@@ -1291,9 +1274,7 @@ class SyncPipeline:
                             / "logs"
                             / "transcript.jsonl"
                         )
-                        if tr_path.is_file() and not is_sensitive_filename(
-                            tr_path
-                        ):
+                        if source_file_allowed(tr_path, ag_root):
                             seen_cids.add(cid)
                             report.files_scanned += 1
                             mtime_ns, size_bytes = stat_source(tr_path)
@@ -1360,10 +1341,7 @@ class SyncPipeline:
 
                         if self.cfg.collection.include_artifacts:
                             for md_path in sorted(conv_dir.glob("*.md")):
-                                if (
-                                    not md_path.is_file()
-                                    or is_sensitive_filename(md_path)
-                                ):
+                                if not source_file_allowed(md_path, ag_root):
                                     continue
                                 report.files_scanned += 1
                                 mtime_ns, size_bytes = stat_source(md_path)
@@ -1396,7 +1374,11 @@ class SyncPipeline:
                                     )
                                     continue
                                 art = parse_antigravity_artifact(
-                                    md_path, cid, profile, meta
+                                    md_path,
+                                    cid,
+                                    profile,
+                                    meta,
+                                    source_root=ag_root,
                                 )
                                 if art is not None:
                                     stage_artifact(
@@ -1416,68 +1398,34 @@ class SyncPipeline:
                     and self.cfg.collection.include_antigravity_fts_fallback
                 ):
                     db_path = ag_root / "conversation_summaries.db"
-                    db_mtime, db_size = stat_source(db_path)
-                    try:
-                        fts_cids = [
-                            str(r[0])
-                            for r in snap_con.execute(
-                                "SELECT DISTINCT conversation_id "
-                                "FROM conversations_fts"
-                            ).fetchall()
-                        ]
-                    except Exception:
-                        fts_cids = []
-
-                    for cid in fts_cids:
-                        if cid in seen_cids:
-                            continue
-                        meta = summaries.get(cid)
+                    for sess in iter_antigravity_fts_fallback(
+                        snap_con,
+                        db_path,
+                        profile,
+                        summaries,
+                        self.cfg.collection,
+                        seen_cids,
+                    ):
                         if (
-                            target_slug is not None
-                            and meta
-                            and meta.workspace_uri
-                            and resolver.resolve(
-                                meta.workspace_uri
-                            ).project_slug
-                            != target_slug
+                            target is not None
+                            and sess.raw_workspace_path
+                            and not _matches_target(
+                                resolver.resolve(sess.raw_workspace_path),
+                                target,
+                            )
                         ):
                             report.files_skipped_other_project += 1
                             continue
-                        virtual_src = f"{db_path}#fts:{cid}"
+                        virtual_src = sess.source_path
                         report.files_scanned += 1
-                        needs, prev = self._source_needs_sync(
-                            registry, virtual_src, db_mtime, db_size, force_full
-                        )
-                        if not needs:
-                            report.files_skipped_unchanged += 1
-                            continue
-                        sess = parse_antigravity_fts_fallback(
-                            snap_con,
-                            db_path,
-                            cid,
-                            profile,
-                            meta,
-                            self.cfg.collection,
-                        )
-                        if sess is None:
-                            continue
-                        v_hash = hashlib.sha256(
-                            "\n".join(t.text for t in sess.turns).encode(
-                                "utf-8"
-                            )
-                        ).hexdigest()
+
+                        snapshot_data = json.dumps(
+                            asdict(sess), sort_keys=True
+                        ).encode("utf-8")
+                        v_hash = hashlib.sha256(snapshot_data).hexdigest()
+                        prev = registry.get_source_state(virtual_src)
                         if not force_full and prev and prev["sha256"] == v_hash:
-                            self._record_unchanged_hash(
-                                registry,
-                                virtual_src,
-                                "antigravity",
-                                profile,
-                                prev,
-                                db_mtime,
-                                db_size,
-                                v_hash,
-                                report,
-                            )
+                            report.files_skipped_unchanged += 1
                             continue
                         stage_session(
                             sess,
@@ -1485,8 +1433,8 @@ class SyncPipeline:
                                 virtual_src,
                                 "antigravity",
                                 profile,
-                                db_mtime,
-                                db_size,
+                                0,
+                                len(snapshot_data),
                                 v_hash,
                             ),
                         )
@@ -1498,10 +1446,10 @@ class SyncPipeline:
         self,
         registry: RegistryStore,
         resolver: ProjectResolver,
-        target_slug: str | None,
+        target: ProjectInfo | None,
         force_full: bool,
         report: SyncReport,
-        stage_session: Any,
+        stage_session: Callable[[SessionRecord, SourceMetadata], None],
     ) -> None:
         sources = discover_muse_sessions(
             self.cfg.harnesses.muse_roots, self.cfg.collection
@@ -1536,11 +1484,10 @@ class SyncPipeline:
                 if src.parent_session_id
                 else None
             )
-            if target_slug is not None:
+            if target is not None:
                 peek_ws = peek_muse_workspace(src.path) or fallback_ws
-                if (
-                    peek_ws
-                    and resolver.resolve(peek_ws).project_slug != target_slug
+                if peek_ws and not _matches_target(
+                    resolver.resolve(peek_ws), target
                 ):
                     report.files_skipped_other_project += 1
                     continue
@@ -1597,11 +1544,11 @@ class SyncPipeline:
         self,
         registry: RegistryStore,
         resolver: ProjectResolver,
-        target_slug: str | None,
+        target: ProjectInfo | None,
         force_full: bool,
         report: SyncReport,
-        stage_session: Any,
-        stage_artifact: Any,
+        stage_session: Callable[[SessionRecord, SourceMetadata], None],
+        stage_artifact: Callable[[ArtifactRecord, SourceMetadata], None],
     ) -> None:
         sources = discover_claude_sources(
             self.cfg.harnesses.claude_roots, self.cfg.collection
@@ -1625,19 +1572,20 @@ class SyncPipeline:
 
             if src.encoded_project_dir not in enc_ws_cache:
                 enc_ws_cache[src.encoded_project_dir] = (
-                    resolve_encoded_dir_workspace(src.encoded_project_dir)
+                    resolve_encoded_dir_workspace(
+                        src.encoded_project_dir, src.root
+                    )
                 )
             enc_ws = enc_ws_cache[src.encoded_project_dir]
 
-            if target_slug is not None:
+            if target is not None:
                 peek_ws = (
                     peek_claude_workspace(src.path)
                     if src.kind in ("session", "subagent")
                     else enc_ws
                 ) or enc_ws
-                if (
-                    peek_ws
-                    and resolver.resolve(peek_ws).project_slug != target_slug
+                if peek_ws and not _matches_target(
+                    resolver.resolve(peek_ws), target
                 ):
                     report.files_skipped_other_project += 1
                     continue

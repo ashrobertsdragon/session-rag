@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
+import signal
 import socket
 import sys
 from pathlib import Path
@@ -21,7 +23,10 @@ from session_rag.config import (
     QdrantConfig,
     load_config,
 )
-from session_rag.embedding_sync import EmbeddingSyncer
+from session_rag.embedding_sync import (
+    EmbeddingSyncer,
+    read_project_embedding_status,
+)
 from session_rag.embeddings import (
     EmbeddingConfigError,
     EmbeddingConnectionError,
@@ -891,3 +896,62 @@ def test_e2e_incremental_embed_sync_hybrid_rrf_and_fallback(
         assert q_cli["hits"]
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("changed_setting", ["url", "collection_name"])
+def test_embedding_watermarks_follow_qdrant_destination(
+    synthetic_env, changed_setting: str
+) -> None:
+    cfg = synthetic_env.cfg
+    cfg.embeddings.enabled = True
+    cfg.embeddings.auto_embed_on_sync = False
+    slug = "acme-alpha-app"
+    SyncPipeline(cfg).sync(slug, use_agf=False, export_formats=())
+    embedder = _DeterministicEmbedder()
+    addresses = (
+        "http://127.0.0.1:6335",
+        "http://127.0.0.1:7999",
+    )
+    cfg.qdrant.url = addresses[0]
+    transport = _InMemoryQdrantTransport()
+
+    def embed_destination() -> tuple[int, int]:
+        with QdrantVectorStore(
+            cfg.qdrant, cfg.qdrant_collection_name(), transport=transport
+        ) as store:
+            syncer = EmbeddingSyncer(cfg, embedder=embedder, vector_store=store)
+            report = syncer.embed_project(slug)
+            assert syncer.embed_project(slug).mode == "noop"
+            return report.previous_seq, store.count_points(slug)
+
+    assert (initial := embed_destination())[0] == 0
+    assert initial[1] > 0
+    if changed_setting == "url":
+        cfg.qdrant.url = addresses[1]
+        transport = _InMemoryQdrantTransport()
+    else:
+        cfg.qdrant.collection_name = "different_collection"
+    with ProjectCatalog(cfg.project_dir(slug), slug, read_only=True) as catalog:
+        status = read_project_embedding_status(catalog, cfg)
+        assert status["synced_seq"] == 0
+        assert status["pending_deltas"] == initial[1]
+    assert embed_destination() == initial
+
+
+def test_llama_manager_discards_stale_process_identity(
+    tmp_path: Path, monkeypatch
+) -> None:
+    manager = LlamaCppServerManager(LlamaCppConfig(), tmp_path / "runtime")
+    manager._write_state(
+        {"pid": os.getpid(), "process_identity": "obsolete process identity"}
+    )
+
+    def unexpected_signal(*args: int) -> None:
+        pytest.fail("Attempted to signal a replacement PID")
+
+    monkeypatch.setattr(os, "kill", unexpected_signal)
+    monkeypatch.setattr(
+        signal, "pidfd_send_signal", unexpected_signal, raising=False
+    )
+    assert manager.stop()["reason"] == "stale_state"
+    assert not manager.state_path.exists()

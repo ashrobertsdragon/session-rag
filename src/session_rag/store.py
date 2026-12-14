@@ -10,10 +10,11 @@ import fcntl
 import json
 import os
 import sqlite3
-from collections.abc import Generator
+import time
+from collections.abc import Generator, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from session_rag.chunking import TokenCounter, get_token_counter, split_passages
 from session_rag.graph import (
@@ -47,6 +48,7 @@ from session_rag.models import (
     ToolCallSummary,
     TurnRecord,
 )
+from session_rag.project_resolver import GLOBAL_SLUG, slug_candidates
 
 SCHEMA_VERSION = "9"
 
@@ -265,10 +267,24 @@ def _connect_sqlite(
     ensure_private_dir(db_path.parent)
     con = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA busy_timeout=30000")
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA synchronous=NORMAL")
-    con.execute("PRAGMA foreign_keys=ON")
+    try:
+        deadline = time.monotonic() + 30.0
+        while True:
+            try:
+                con.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                if (
+                    exc.sqlite_errorcode != sqlite3.SQLITE_BUSY
+                    or time.monotonic() >= deadline
+                ):
+                    raise
+                time.sleep(0.05)
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA foreign_keys=ON")
+    except BaseException:
+        con.close()
+        raise
     chmod_private_file(db_path)
     for suffix in ("-wal", "-shm"):
         chmod_private_file(Path(f"{db_path}{suffix}"))
@@ -287,6 +303,7 @@ CREATE TABLE IF NOT EXISTS projects (
     last_synced_at TEXT,
     created_at     TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_projects_root ON projects(project_root);
 
 CREATE TABLE IF NOT EXISTS project_aliases (
     raw_path      TEXT PRIMARY KEY,
@@ -680,51 +697,101 @@ class RegistryStore:
         """Map known project roots to their slugs."""
         rows = self.con.execute(
             "SELECT project_root, project_slug FROM projects "
-            "WHERE project_root != ''"
+            "WHERE project_root != '' ORDER BY created_at, project_slug"
         ).fetchall()
-        return {str(r["project_root"]): str(r["project_slug"]) for r in rows}
+        slugs: dict[str, str] = {}
+        for row in rows:
+            slugs.setdefault(str(row["project_root"]), str(row["project_slug"]))
+        return slugs
+
+    def reserve_project(self, project: ProjectInfo) -> str:
+        """Atomically claim a slug and return the registered identity."""
+        with _write_tx(self.con):
+            slug = project.project_slug
+            if not project.is_global:
+                registered = self.slug_for_root(project.project_root)
+                if registered:
+                    slug = registered
+                elif self._slug_owned_by_other(slug, project.project_root):
+                    slug = next(
+                        candidate
+                        for candidate in slug_candidates(project.project_root)
+                        if not self._slug_owned_by_other(
+                            candidate, project.project_root
+                        )
+                    )
+            self._upsert_project(project, slug)
+        return slug
+
+    def slug_for_root(self, root: str) -> str | None:
+        """Look up the existing catalog slug for a canonical root."""
+        if not root:
+            return None
+        row = self.con.execute(
+            "SELECT project_slug FROM projects WHERE project_root = ? "
+            "ORDER BY created_at, project_slug LIMIT 1",
+            (root,),
+        ).fetchone()
+        return str(row["project_slug"]) if row else None
+
+    def _slug_owned_by_other(self, slug: str, root: str) -> bool:
+        if slug == GLOBAL_SLUG:
+            return True
+        row = self.con.execute(
+            "SELECT project_root FROM projects WHERE project_slug = ?", (slug,)
+        ).fetchone()
+        return row is not None and row["project_root"] != root
 
     def upsert_project(self, project: ProjectInfo) -> None:
-        """Insert or update a project and its workspace alias."""
-        now = _utc_now()
+        """Insert or update a project and alias without reassigning its slug."""
         with _write_tx(self.con):
+            if not project.is_global and self._slug_owned_by_other(
+                project.project_slug, project.project_root
+            ):
+                raise ValueError(
+                    f"Project slug already reserved: {project.project_slug}"
+                )
+            self._upsert_project(project, project.project_slug)
+
+    def _upsert_project(self, project: ProjectInfo, slug: str) -> None:
+        now = _utc_now()
+        self.con.execute(
+            """
+            INSERT INTO projects
+                (project_slug, project_root, project_name, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(project_slug) DO UPDATE SET
+                project_root = CASE WHEN excluded.project_root != ''
+                    THEN excluded.project_root
+                    ELSE projects.project_root END,
+                project_name = excluded.project_name
+            """,
+            (
+                slug,
+                project.project_root,
+                project.project_name,
+                now,
+            ),
+        )
+        if project.raw_workspace_path:
+            alias_kind = "worktree" if project.worktree else "workspace"
             self.con.execute(
                 """
-                INSERT INTO projects
-                    (project_slug, project_root, project_name, created_at)
+                INSERT INTO project_aliases
+                    (raw_path, project_slug, alias_kind, last_seen_at)
                 VALUES (?, ?, ?, ?)
-                ON CONFLICT(project_slug) DO UPDATE SET
-                    project_root = CASE WHEN excluded.project_root != ''
-                        THEN excluded.project_root
-                        ELSE projects.project_root END,
-                    project_name = excluded.project_name
+                ON CONFLICT(raw_path) DO UPDATE SET
+                    project_slug = excluded.project_slug,
+                    alias_kind = excluded.alias_kind,
+                    last_seen_at = excluded.last_seen_at
                 """,
                 (
-                    project.project_slug,
-                    project.project_root,
-                    project.project_name,
+                    project.raw_workspace_path,
+                    slug,
+                    alias_kind,
                     now,
                 ),
             )
-            if project.raw_workspace_path:
-                alias_kind = "worktree" if project.worktree else "workspace"
-                self.con.execute(
-                    """
-                    INSERT INTO project_aliases
-                        (raw_path, project_slug, alias_kind, last_seen_at)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(raw_path) DO UPDATE SET
-                        project_slug = excluded.project_slug,
-                        alias_kind = excluded.alias_kind,
-                        last_seen_at = excluded.last_seen_at
-                    """,
-                    (
-                        project.raw_workspace_path,
-                        project.project_slug,
-                        alias_kind,
-                        now,
-                    ),
-                )
 
     def update_project_stats(
         self,
@@ -2131,13 +2198,26 @@ class ProjectCatalog:
                 )
         return len(drafts)
 
-    def load_all_sessions(self) -> list[SessionRecord]:
-        """Load all sessions with turns in start order."""
-        rows = self.con.execute(
-            "SELECT * FROM sessions ORDER BY started_at ASC"
-        ).fetchall()
-        sessions: list[SessionRecord] = []
-        for r in rows:
+    def _iter_owner_rows(
+        self, table: Literal["sessions", "artifacts"]
+    ) -> Iterator[sqlite3.Row]:
+
+        last_rowid = 0
+        while rowids := self.con.execute(
+            f"SELECT rowid FROM {table} WHERE rowid > ? "
+            "ORDER BY rowid LIMIT 256",
+            (last_rowid,),
+        ).fetchall():
+            for (last_rowid,) in rowids:
+                row = self.con.execute(
+                    f"SELECT * FROM {table} WHERE rowid = ?", (last_rowid,)
+                ).fetchone()
+                if row is not None:
+                    yield row
+
+    def iter_sessions(self) -> Iterator[SessionRecord]:
+        """Load one session and its turns at a time for rechunking."""
+        for r in self._iter_owner_rows("sessions"):
             t_rows = self.con.execute(
                 "SELECT * FROM turns WHERE session_uid = ? "
                 "ORDER BY turn_index ASC",
@@ -2159,44 +2239,38 @@ class ProjectCatalog:
                 )
                 for tr in t_rows
             ]
-            sessions.append(
-                SessionRecord(
-                    session_uid=r["session_uid"],
-                    harness=r["harness"],
-                    profile=r["profile"],
-                    session_id=r["session_id"],
-                    record_kind=r["record_kind"],
-                    source_path=r["source_path"],
-                    project_slug=r["project_slug"],
-                    project_root=r["project_root"],
-                    project_name=r["project_name"],
-                    raw_workspace_path=r["raw_workspace_path"],
-                    worktree=r["worktree"],
-                    parent_session_id=r["parent_session_id"],
-                    is_subagent=bool(r["is_subagent"]),
-                    agent_role=r["agent_role"],
-                    title=r["title"],
-                    git_branch=r["git_branch"],
-                    model=r["model"],
-                    interactive=None
-                    if r["interactive"] is None
-                    else bool(r["interactive"]),
-                    agf_summaries=json.loads(r["agf_summaries_json"] or "[]"),
-                    started_at=r["started_at"],
-                    ended_at=r["ended_at"],
-                    redaction_count=int(r["redaction_count"]),
-                    turns=turns,
-                )
+            yield SessionRecord(
+                session_uid=r["session_uid"],
+                harness=r["harness"],
+                profile=r["profile"],
+                session_id=r["session_id"],
+                record_kind=r["record_kind"],
+                source_path=r["source_path"],
+                project_slug=r["project_slug"],
+                project_root=r["project_root"],
+                project_name=r["project_name"],
+                raw_workspace_path=r["raw_workspace_path"],
+                worktree=r["worktree"],
+                parent_session_id=r["parent_session_id"],
+                is_subagent=bool(r["is_subagent"]),
+                agent_role=r["agent_role"],
+                title=r["title"],
+                git_branch=r["git_branch"],
+                model=r["model"],
+                interactive=None
+                if r["interactive"] is None
+                else bool(r["interactive"]),
+                agf_summaries=json.loads(r["agf_summaries_json"] or "[]"),
+                started_at=r["started_at"],
+                ended_at=r["ended_at"],
+                redaction_count=int(r["redaction_count"]),
+                turns=turns,
             )
-        return sessions
 
-    def load_all_artifacts(self) -> list[ArtifactRecord]:
-        """Load all artifacts in update order."""
-        rows = self.con.execute(
-            "SELECT * FROM artifacts ORDER BY updated_at ASC"
-        ).fetchall()
-        return [
-            ArtifactRecord(
+    def iter_artifacts(self) -> Iterator[ArtifactRecord]:
+        """Load one artifact at a time for rechunking."""
+        for r in self._iter_owner_rows("artifacts"):
+            yield ArtifactRecord(
                 artifact_uid=r["artifact_uid"],
                 harness=r["harness"],
                 profile=r["profile"],
@@ -2214,8 +2288,6 @@ class ProjectCatalog:
                 content=r["content"],
                 redaction_count=int(r["redaction_count"]),
             )
-            for r in rows
-        ]
 
     def iter_chunks(
         self,

@@ -6,6 +6,8 @@ import fnmatch
 import hashlib
 import os
 import re
+from collections.abc import Iterator
+from itertools import count
 from pathlib import Path
 
 from session_rag.config import ProjectMappingConfig
@@ -102,6 +104,33 @@ def _resolve_git_main_root(path: Path) -> tuple[Path | None, str | None]:
         cur = parent
 
 
+def slug_candidates(canonical_root: str) -> Iterator[str]:
+    """Yield preferred slugs followed by unique fallback candidates."""
+    p = Path(canonical_root)
+    base = _slugify(p.name)
+    stops = _stop_boundaries()
+    parent_str = os.path.normpath(str(p.parent))
+
+    is_generic_parent = (
+        parent_str in stops
+        or not p.parent.name
+        or p.parent.name.lower() in _GENERIC_PARENT_NAMES
+    )
+    short_hash = hashlib.sha256(canonical_root.encode()).hexdigest()[:6]
+    if is_generic_parent:
+        candidates = [base, f"{base}-{short_hash}"]
+    else:
+        candidates = [
+            _slugify(f"{p.parent.name}-{p.name}"),
+            base,
+            f"{base}-{short_hash}",
+        ]
+
+    yield from candidates
+    for suffix in count(2):
+        yield f"{base}-{short_hash}-{suffix}"
+
+
 class ProjectResolver:
     """Canonical ProjectInfo resolution for raw harness paths."""
 
@@ -120,18 +149,24 @@ class ProjectResolver:
         }
         for m in self._explicit:
             norm_root = normalize_workspace_path(m.root) or m.root
-            self._root_to_slug[norm_root] = m.slug
-            self._slug_to_root[m.slug] = norm_root
+            if m.slug != GLOBAL_SLUG and norm_root not in self._root_to_slug:
+                self._slug_to_root.setdefault(m.slug, norm_root)
 
     def _match_explicit(self, norm_path: str) -> ProjectInfo | None:
         for m in self._explicit:
             m_root = normalize_workspace_path(m.root) or m.root
+            slug = self._root_to_slug.get(m_root, m.slug)
+            if slug == GLOBAL_SLUG or self._slug_to_root.get(slug) not in (
+                None,
+                m_root,
+            ):
+                slug = self._allocate_slug(m_root)
             if norm_path == m_root or norm_path.startswith(
                 m_root.rstrip("/") + "/"
             ):
                 wt = norm_path if "/.worktrees/" in norm_path else None
                 return ProjectInfo(
-                    project_slug=m.slug,
+                    project_slug=slug,
                     project_root=m_root,
                     project_name=m.name or Path(m_root).name or m.slug,
                     raw_workspace_path=norm_path,
@@ -143,7 +178,7 @@ class ProjectResolver:
                     a_norm.rstrip("/") + "/"
                 ):
                     return ProjectInfo(
-                        project_slug=m.slug,
+                        project_slug=slug,
                         project_root=m_root,
                         project_name=m.name or Path(m_root).name or m.slug,
                         raw_workspace_path=norm_path,
@@ -152,7 +187,7 @@ class ProjectResolver:
             for pat in m.globs:
                 if fnmatch.fnmatch(norm_path, os.path.expanduser(pat)):
                     return ProjectInfo(
-                        project_slug=m.slug,
+                        project_slug=slug,
                         project_root=m_root,
                         project_name=m.name or Path(m_root).name or m.slug,
                         raw_workspace_path=norm_path,
@@ -164,39 +199,14 @@ class ProjectResolver:
         if canonical_root in self._root_to_slug:
             return self._root_to_slug[canonical_root]
 
-        p = Path(canonical_root)
-        base = _slugify(p.name)
-        stops = _stop_boundaries()
-        parent_str = os.path.normpath(str(p.parent))
-
-        is_generic_parent = (
-            parent_str in stops
-            or not p.parent.name
-            or p.parent.name.lower() in _GENERIC_PARENT_NAMES
+        slug = next(
+            cand
+            for cand in slug_candidates(canonical_root)
+            if self._slug_to_root.get(cand) in (None, canonical_root)
         )
-        short_hash = hashlib.sha256(canonical_root.encode()).hexdigest()[:6]
-        if is_generic_parent:
-            candidates = [base, f"{base}-{short_hash}"]
-        else:
-            candidates = [
-                _slugify(f"{p.parent.name}-{p.name}"),
-                base,
-                f"{base}-{short_hash}",
-            ]
-
-        for cand in candidates:
-            if cand == GLOBAL_SLUG:
-                continue
-            existing_root = self._slug_to_root.get(cand)
-            if existing_root is None or existing_root == canonical_root:
-                self._root_to_slug[canonical_root] = cand
-                self._slug_to_root[cand] = canonical_root
-                return cand
-
-        fallback = f"{base}-{short_hash}"
-        self._root_to_slug[canonical_root] = fallback
-        self._slug_to_root[fallback] = canonical_root
-        return fallback
+        self._root_to_slug[canonical_root] = slug
+        self._slug_to_root[slug] = canonical_root
+        return slug
 
     def resolve(self, raw_path: str | None) -> ProjectInfo:
         """Resolve any workspace path, URI, subdir, or worktree."""
@@ -308,6 +318,9 @@ class ProjectResolver:
                 project_name=Path(root).name or target,
                 raw_workspace_path=root,
             )
+
+        if target.strip().startswith("file://"):
+            return self.resolve(target)
 
         if target == "." or "/" in target or target.startswith("~"):
             abs_path = os.path.abspath(os.path.expanduser(target))

@@ -176,7 +176,7 @@ def create_mcp_server(
         ] = None,
     ) -> dict[str, Any]:
         target = _target_project(path)
-        return _envelope(reader.resolve_project(target))
+        return _envelope(reader.resolve_project(target, include_stats=True))
 
     @server.tool(
         description=(

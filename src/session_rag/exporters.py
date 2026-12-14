@@ -21,6 +21,8 @@ from session_rag.store import (
 
 EXPORT_SCHEMA_VERSION = 2
 
+EXPORT_FILENAMES = {"jsonl": "chunks.jsonl", "parquet": "chunks.parquet"}
+
 PARQUET_SCHEMA = pa.schema(
     [
         ("chunk_id", pa.string()),
@@ -113,20 +115,25 @@ def export_project(
     harnesses: list[str] | None = None,
     record_kinds: list[str] | None = None,
     since: str | None = None,
-    chunker_fingerprint: str | None = None,
 ) -> dict[str, Any]:
-    """Export one project's chunks to JSONL/Parquet plus manifest."""
+    """Export one snapshot while the caller holds the project lock."""
     export_dir = output_dir or (catalog.project_dir / "exports")
     ensure_private_dir(export_dir)
 
-    chunks: list[ChunkRecord] = catalog.iter_chunks(
-        harnesses=harnesses, record_kinds=record_kinds, since=since
-    )
+    with catalog.con:
+        catalog.con.execute("BEGIN")
+        chunks: list[ChunkRecord] = catalog.iter_chunks(
+            harnesses=harnesses, record_kinds=record_kinds, since=since
+        )
+        latest_seq = catalog.latest_changelog_seq()
+        fingerprint = _export_chunker_fingerprint(catalog)
     rows = [c.to_export_dict() for c in chunks]
 
+    manifest_path = export_dir / "manifest.json"
+    manifest_path.unlink(missing_ok=True)
     files_meta: dict[str, dict[str, Any]] = {}
     if "jsonl" in formats:
-        jsonl_path = export_dir / "chunks.jsonl"
+        jsonl_path = export_dir / EXPORT_FILENAMES["jsonl"]
         digest = _write_jsonl_atomic(rows, jsonl_path)
         files_meta["jsonl"] = {
             "path": str(jsonl_path),
@@ -134,7 +141,7 @@ def export_project(
             "size_bytes": jsonl_path.stat().st_size,
         }
     if "parquet" in formats:
-        parquet_path = export_dir / "chunks.parquet"
+        parquet_path = export_dir / EXPORT_FILENAMES["parquet"]
         digest = _write_parquet_atomic(rows, parquet_path)
         files_meta["parquet"] = {
             "path": str(parquet_path),
@@ -154,16 +161,15 @@ def export_project(
         "schema_version": EXPORT_SCHEMA_VERSION,
         "project_slug": catalog.project_slug,
         "exported_at": datetime.now(tz=UTC).isoformat().replace("+00:00", "Z"),
-        "latest_changelog_seq": catalog.latest_changelog_seq(),
-        "chunker_fingerprint": chunker_fingerprint
-        or catalog.get_meta("chunker_fingerprint"),
+        "latest_changelog_seq": latest_seq,
+        "chunker_fingerprint": fingerprint,
+        "complete": not (harnesses or record_kinds or since),
         "chunk_count": len(chunks),
         "total_tokens": total_tokens,
         "counts_by_harness": counts_by_harness,
         "counts_by_kind": counts_by_kind,
         "files": files_meta,
     }
-    manifest_path = export_dir / "manifest.json"
     tmp_manifest = manifest_path.with_suffix(".json.tmp")
     tmp_manifest.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -171,6 +177,40 @@ def export_project(
     chmod_private_file(tmp_manifest)
     os.replace(tmp_manifest, manifest_path)
     return manifest
+
+
+def _export_chunker_fingerprint(catalog: ProjectCatalog) -> str | None:
+    if catalog.get_meta("chunking_dirty") == "1":
+        return None
+    return catalog.get_meta("chunker_fingerprint")
+
+
+def export_is_current(
+    catalog: ProjectCatalog, formats: tuple[str, ...]
+) -> bool:
+    """Check the published snapshot and requested output files."""
+    export_dir = catalog.project_dir / "exports"
+    try:
+        manifest = json.loads(
+            (export_dir / "manifest.json").read_text(encoding="utf-8")
+        )
+        if (
+            manifest["schema_version"] != EXPORT_SCHEMA_VERSION
+            or manifest["project_slug"] != catalog.project_slug
+            or manifest["complete"] is not True
+            or manifest["latest_changelog_seq"]
+            != catalog.latest_changelog_seq()
+            or manifest["chunker_fingerprint"]
+            != _export_chunker_fingerprint(catalog)
+        ):
+            return False
+        return all(
+            (export_dir / EXPORT_FILENAMES[fmt]).stat().st_size
+            == manifest["files"][fmt]["size_bytes"]
+            for fmt in formats
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def serialize_changelog_entries(entries: list[ChangelogEntry]) -> list[str]:

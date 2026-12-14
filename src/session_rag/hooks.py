@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -149,9 +150,10 @@ def render_integration_snippets(
     """Render setup snippets for plugging session-rag into harnesses."""
     repo = str(project_repo_dir.resolve())
     uv_mcp_cmd = ["uv", "--directory", repo, "run", "session-rag", "mcp"]
-    uv_hook_prefix = (
-        f"uv --directory {repo} run session-rag ingest-hook --harness"
-    )
+    hook_argv = [*uv_mcp_cmd[:-1], "ingest-hook", "--harness"]
+    claude_hook = json.dumps(shlex.join([*hook_argv, "claude"]))
+    codex_hook = json.dumps(shlex.join([*hook_argv, "codex"]))
+    muse_hook = shlex.join([*hook_argv, "muse"])
 
     sections: dict[str, str] = {
         "claude": (
@@ -164,7 +166,7 @@ def render_integration_snippets(
   "mcpServers": {{
     "session-rag": {{
       "command": "uv",
-      "args": ["--directory", "{repo}", "run", "session-rag", "mcp"]
+      "args": {json.dumps(uv_mcp_cmd[1:])}
     }}
   }}
 }}
@@ -179,7 +181,7 @@ def render_integration_snippets(
         "hooks": [
           {{
             "type": "command",
-            "command": "{uv_hook_prefix} claude"
+            "command": {claude_hook}
           }}
         ]
       }}
@@ -189,7 +191,7 @@ def render_integration_snippets(
         "hooks": [
           {{
             "type": "command",
-            "command": "{uv_hook_prefix} claude"
+            "command": {claude_hook}
           }}
         ]
       }}
@@ -214,7 +216,7 @@ args = {json.dumps(uv_mcp_cmd[1:])}
     "Stop": [
       {{
         "type": "command",
-        "command": "{uv_hook_prefix} codex"
+        "command": {codex_hook}
       }}
     ]
   }}
@@ -229,7 +231,7 @@ args = {json.dumps(uv_mcp_cmd[1:])}
   "mcpServers": {{
     "session-rag": {{
       "command": "uv",
-      "args": ["--directory", "{repo}", "run", "session-rag", "mcp"]
+      "args": {json.dumps(uv_mcp_cmd[1:])}
     }}
   }}
 }}
@@ -250,7 +252,7 @@ args = {json.dumps(uv_mcp_cmd[1:])}
   "mcpServers": {{
     "session-rag": {{
       "command": "uv",
-      "args": ["--directory", "{repo}", "run", "session-rag", "mcp"]
+      "args": {json.dumps(uv_mcp_cmd[1:])}
     }}
   }}
 }}
@@ -259,7 +261,7 @@ args = {json.dumps(uv_mcp_cmd[1:])}
 ### 2. Wire Session Stop Hook
 Invoke on stop / session-end event:
 ```bash
-{uv_hook_prefix} muse
+{muse_hook}
 ```""",
         "agents-md": (
             "## Agent Instructions Snippet (`AGENTS.md` / `CLAUDE.md`)\n"

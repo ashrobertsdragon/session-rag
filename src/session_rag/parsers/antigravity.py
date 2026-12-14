@@ -11,12 +11,15 @@ import logging
 import shutil
 import sqlite3
 import tempfile
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import closing
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 from session_rag.config import CollectionConfig, ContentConfig
-from session_rag.filters import is_sensitive_filename
+from session_rag.filters import source_file_allowed
 from session_rag.models import (
     ArtifactRecord,
     SessionRecord,
@@ -61,29 +64,23 @@ class AntigravitySummaryMeta:
 
 
 def _snapshot_sqlite_readonly(db_path: Path) -> sqlite3.Connection | None:
-    """Create a consistent in-memory SQLite snapshot.
-
-    Handles a potentially live WAL database.
-    """
-    if not db_path.is_file():
-        return None
-    mem_con = sqlite3.connect(":memory:")
+    """Create a disk-backed SQLite snapshot, including committed WAL rows."""
+    snapshot = sqlite3.connect("")
+    snapshot.execute("PRAGMA temp_store=FILE")
     try:
-        src_con = sqlite3.connect(
-            f"file:{db_path}?mode=ro", uri=True, timeout=5.0
-        )
-        try:
-            src_con.backup(mem_con)
-            return mem_con
-        finally:
-            src_con.close()
+        with closing(
+            sqlite3.connect(
+                f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5.0
+            )
+        ) as live:
+            live.backup(snapshot)
+        return snapshot
     except sqlite3.Error as exc:
         logger.debug(
             "Direct read-only backup failed for %s (%s); trying temp copy",
             db_path,
             exc,
         )
-        mem_con.close()
 
     try:
         with tempfile.TemporaryDirectory(prefix="ag-db-snap-") as tmpdir:
@@ -93,14 +90,11 @@ def _snapshot_sqlite_readonly(db_path: Path) -> sqlite3.Connection | None:
                 sidecar = Path(f"{db_path}{suffix}")
                 if sidecar.is_file():
                     shutil.copy2(sidecar, Path(f"{tmp_db}{suffix}"))
-            mem_con = sqlite3.connect(":memory:")
-            src_con = sqlite3.connect(str(tmp_db), timeout=5.0)
-            try:
-                src_con.backup(mem_con)
-                return mem_con
-            finally:
-                src_con.close()
+            with closing(sqlite3.connect(str(tmp_db), timeout=5.0)) as copied:
+                copied.backup(snapshot)
+        return snapshot
     except (OSError, sqlite3.Error) as exc:
+        snapshot.close()
         logger.warning("Failed to snapshot Antigravity DB %s: %s", db_path, exc)
         return None
 
@@ -128,10 +122,19 @@ def load_antigravity_snapshot(
 ) -> tuple[dict[str, AntigravitySummaryMeta], sqlite3.Connection | None]:
     """Load conversation metadata from the summaries database.
 
-    Keeps the in-memory snapshot for FTS fallback queries.
+    Returns the snapshot for FTS fallback queries.
     """
     db_path = ag_root / "conversation_summaries.db"
-    con = _snapshot_sqlite_readonly(db_path)
+    if not source_file_allowed(db_path, ag_root):
+        return {}, None
+    resolved_db = db_path.resolve()
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(f"{resolved_db}{suffix}")
+        if (
+            sidecar.exists() or sidecar.is_symlink()
+        ) and not source_file_allowed(sidecar, ag_root):
+            return {}, None
+    con = _snapshot_sqlite_readonly(resolved_db)
     if con is None:
         return {}, None
 
@@ -328,31 +331,82 @@ def parse_antigravity_fts_fallback(
 
     Used when transcript.jsonl is absent.
     """
+    try:
+        rows = con.execute(
+            """
+            SELECT conversation_id, user_body, agent_body, last_modified_time,
+                workspace
+            FROM conversations_fts
+            WHERE conversation_id = ?
+            ORDER BY CAST(chunk_index AS INTEGER), rowid
+            """,
+            (conversation_id,),
+        )
+        return _parse_fts_rows(
+            rows, db_path, conversation_id, profile, meta, collection_cfg
+        )
+    except sqlite3.Error:
+        return None
+
+
+def iter_antigravity_fts_fallback(
+    con: sqlite3.Connection,
+    db_path: Path,
+    profile: str,
+    summaries: dict[str, AntigravitySummaryMeta],
+    collection_cfg: CollectionConfig,
+    seen_cids: set[str],
+) -> Iterator[SessionRecord]:
+    """Read fallback conversations in one scan of the snapshot."""
+    try:
+        rows = con.execute(
+            """
+            SELECT conversation_id, user_body, agent_body, last_modified_time,
+                workspace
+            FROM conversations_fts
+            ORDER BY conversation_id, CAST(chunk_index AS INTEGER), rowid
+            """
+        )
+        for cid, conversation_rows in groupby(
+            rows, key=lambda row: str(row[0])
+        ):
+            if cid in seen_cids:
+                continue
+            session = _parse_fts_rows(
+                conversation_rows,
+                db_path,
+                cid,
+                profile,
+                summaries.get(cid),
+                collection_cfg,
+            )
+            if session is not None:
+                yield session
+    except sqlite3.Error as exc:
+        logger.debug(
+            "Could not read fallback conversations in %s: %s", db_path, exc
+        )
+
+
+def _parse_fts_rows(
+    rows: Iterable[Sequence[str | int | float | bytes | None]],
+    db_path: Path,
+    conversation_id: str,
+    profile: str,
+    meta: AntigravitySummaryMeta | None,
+    collection_cfg: CollectionConfig,
+) -> SessionRecord | None:
     is_subagent = bool(
         meta and (meta.parent_conversation_id or meta.nesting_depth > 0)
     )
     if is_subagent and not collection_cfg.include_subagents:
         return None
 
-    try:
-        rows = con.execute(
-            """
-            SELECT chunk_index, user_body, agent_body, last_modified_time,
-                workspace
-            FROM conversations_fts
-            WHERE conversation_id = ?
-            ORDER BY CAST(chunk_index AS INTEGER) ASC
-            """,
-            (conversation_id,),
-        ).fetchall()
-    except sqlite3.Error:
-        return None
-
     turns: list[TurnRecord] = []
     workspace: str | None = meta.workspace_uri if meta else None
     last_ts: str | None = meta.last_modified_time if meta else None
 
-    for _chunk_idx, user_body, agent_body, lm_time, ws in rows:
+    for _cid, user_body, agent_body, lm_time, ws in rows:
         if not workspace and isinstance(ws, str) and ws.strip():
             workspace = ws.strip()
         ts = parse_timestamp(lm_time) or last_ts
@@ -403,12 +457,15 @@ def parse_antigravity_artifact(
     conversation_id: str,
     profile: str,
     meta: AntigravitySummaryMeta | None,
+    *,
+    source_root: Path | None = None,
 ) -> ArtifactRecord | None:
     """Parse a brain/<conversation_id>/*.md artifact.
 
     Also reads the optional sidecar .metadata.json file.
     """
-    if is_sensitive_filename(md_path):
+    root = source_root or md_path.parent
+    if not source_file_allowed(md_path, root):
         return None
     try:
         content = md_path.read_text(encoding="utf-8", errors="replace").strip()
@@ -423,7 +480,7 @@ def parse_antigravity_artifact(
     summary: str | None = None
     updated_at: str | None = parse_timestamp(md_path.stat().st_mtime)
     meta_file = Path(f"{md_path}.metadata.json")
-    if meta_file.is_file():
+    if source_file_allowed(meta_file, root):
         try:
             mdata: dict[str, Any] = json.loads(
                 meta_file.read_text(encoding="utf-8")

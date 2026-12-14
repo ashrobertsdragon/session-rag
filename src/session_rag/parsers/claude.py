@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from session_rag.config import CollectionConfig, ContentConfig
-from session_rag.filters import is_sensitive_filename
+from session_rag.filters import source_file_allowed
 from session_rag.models import (
     ArtifactRecord,
     SessionRecord,
@@ -36,6 +36,7 @@ class DiscoveredClaudeSource:
     encoded_project_dir: Path
     session_id: str | None = None
     parent_session_id: str | None = None
+    root: Path | None = None
 
 
 def discover_claude_sources(
@@ -53,20 +54,21 @@ def discover_claude_sources(
                 continue
 
             for p in sorted(enc_dir.glob("*.jsonl")):
-                if p.is_file() and not is_sensitive_filename(p):
+                if source_file_allowed(p, root):
                     sources.append(
                         DiscoveredClaudeSource(
                             path=p,
                             profile=profile,
                             kind="session",
                             encoded_project_dir=enc_dir,
+                            root=root,
                             session_id=p.stem,
                         )
                     )
 
             if collection.include_subagents:
                 for p in sorted(enc_dir.glob("*/subagents/*.jsonl")):
-                    if p.is_file() and not is_sensitive_filename(p):
+                    if source_file_allowed(p, root):
                         parent_sid = p.parent.parent.name
                         sources.append(
                             DiscoveredClaudeSource(
@@ -74,6 +76,7 @@ def discover_claude_sources(
                                 profile=profile,
                                 kind="subagent",
                                 encoded_project_dir=enc_dir,
+                                root=root,
                                 session_id=p.stem,
                                 parent_session_id=parent_sid,
                             )
@@ -83,13 +86,14 @@ def discover_claude_sources(
                 mem_dir = enc_dir / "memory"
                 if mem_dir.is_dir():
                     for p in sorted(mem_dir.rglob("*.md")):
-                        if p.is_file() and not is_sensitive_filename(p):
+                        if source_file_allowed(p, root):
                             sources.append(
                                 DiscoveredClaudeSource(
                                     path=p,
                                     profile=profile,
                                     kind="memory",
                                     encoded_project_dir=enc_dir,
+                                    root=root,
                                 )
                             )
     return sources
@@ -106,9 +110,13 @@ def peek_claude_workspace(path: Path) -> str | None:
     return None
 
 
-def resolve_encoded_dir_workspace(enc_dir: Path) -> str | None:
+def resolve_encoded_dir_workspace(
+    enc_dir: Path, root: Path | None = None
+) -> str | None:
     """Resolve a Claude encoded project dir from sibling session cwds."""
     for p in sorted(enc_dir.glob("*.jsonl")):
+        if not source_file_allowed(p, root or enc_dir):
+            continue
         cwd = peek_claude_workspace(p)
         if cwd:
             return cwd
@@ -303,7 +311,7 @@ def parse_claude_session(
 
     if not raw_workspace:
         raw_workspace = resolve_encoded_dir_workspace(
-            source.encoded_project_dir
+            source.encoded_project_dir, source.root
         )
 
     if not title:

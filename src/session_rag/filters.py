@@ -88,6 +88,21 @@ def is_sensitive_filename(path: str | Path) -> bool:
     return any(fnmatch.fnmatch(name, pat) for pat in SENSITIVE_GLOBS)
 
 
+def source_file_allowed(path: Path, root: Path) -> bool:
+    """Check both source names and keep targets inside the harness root."""
+    if is_sensitive_filename(path):
+        return False
+    try:
+        resolved = path.resolve(strict=True)
+        return (
+            resolved.is_relative_to(root.resolve(strict=True))
+            and not is_sensitive_filename(resolved)
+            and resolved.is_file()
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
 def normalize_workspace_path(raw: str | None) -> str | None:
     """Normalize a file URI or path into a canonical POSIX string."""
     if not raw:

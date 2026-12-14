@@ -27,7 +27,7 @@ uv run session-rag sync [OPTIONS]
 | `--harness LIST` | None | Comma-separated harnesses (`codex,antigravity,muse,claude`). |
 | `--include-project PAT` | `[]` | Repeatable glob, path prefix, or slug to include. |
 | `--exclude-project PAT` | `[]` | Repeatable glob, path prefix, or slug to exclude. |
-| `--no-agf` | `false` | Disable `./agf` metadata enrichment. |
+| `--no-agf` | `false` | Disable `agf` metadata enrichment. |
 | `--full` | `false` | Ignore `mtime_ns`/`sha256` watermarks and re-parse all sources. |
 | `--rechunk` | `false` | Regenerate chunks from already-stored normalized sessions/artifacts. |
 | `--export LIST` | `jsonl,parquet` | Comma-separated export formats (`jsonl,parquet`) or empty string to skip exports. |
@@ -36,7 +36,7 @@ uv run session-rag sync [OPTIONS]
 
 ### `ingest-hook` — One-shot harness lifecycle hook
 
-Reads optional JSON payload on `stdin` (`cwd` / `workspace_root` / `project_path` / `workspace`, and `transcript_path` / `session_path` / `rollout_path`). By default, spawns a detached `ingest-hook --foreground` child process and returns immediately so the calling agent never blocks.
+Reads optional JSON payload on `stdin` (`cwd` / `workspace_root` / `project_path` / `workspace`, and `transcript_path` / `session_path` / `rollout_path`). By default, spawns a detached `ingest-hook --foreground` child process and returns immediately so the calling agent never blocks. A supplied transcript must resolve within one of the enabled harness’s configured source roots and pass the sensitive filename check.
 
 ```bash
 uv run session-rag ingest-hook [OPTIONS]
@@ -169,7 +169,7 @@ uv run session-rag projects [--json]
 uv run session-rag stats [--project TARGET] [--json]
 ```
 
-### `validate-config` — Inspect config, XDG paths, harnesses, and `./agf`
+### `validate-config` — Inspect config, XDG paths, harnesses, and `agf`
 
 ```bash
 uv run session-rag validate-config
@@ -192,7 +192,7 @@ uv run session-rag embed [--project TARGET] [--rebuild] [--dry-run] [--provider 
 uv run session-rag embed-status [--project TARGET] [--json]
 ```
 
-Incrementally embeds new/updated chunks and deletes removed chunks in Qdrant using `chunk_changelog` watermarks (`--rebuild` wipes and re-embeds all live chunks for the targeted projects).
+Incrementally embeds new/updated chunks and deletes removed chunks in Qdrant using `chunk_changelog` watermarks. Each embedding profile, Qdrant URL, and collection combination has its own watermark. The first sync with an untracked destination backfills all live chunks. `--rebuild` replaces the targeted projects’ vectors.
 
 ### `qdrant` & `embed-server` — Manage local Qdrant container and `llama-server`
 

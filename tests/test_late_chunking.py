@@ -423,7 +423,7 @@ def test_late_window_delete_reembeds_survivors_and_retries_failed_vector_operati
     store = _StubVectorStore()
     syncer = EmbeddingSyncer(cfg, embedder=embedder, vector_store=store)
     prior = syncer.embed_project(SLUG)
-    seq_key = watermark_seq_key(prior.profile_fingerprint)
+    seq_key = watermark_seq_key(prior.profile_fingerprint, cfg)
     with ProjectCatalog(cfg.project_dir(SLUG), SLUG) as catalog:
         catalog.upsert_session(
             _session("muse:default:la", "la"),

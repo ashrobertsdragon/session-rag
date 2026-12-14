@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from session_rag.config import CollectionConfig, ContentConfig
-from session_rag.filters import is_sensitive_filename
+from session_rag.filters import source_file_allowed
 from session_rag.models import (
     ArtifactRecord,
     SessionRecord,
@@ -53,7 +53,7 @@ def discover_codex_sources(
         sessions_dir = root / "sessions"
         if sessions_dir.is_dir():
             for p in sorted(sessions_dir.rglob("*.jsonl")):
-                if p.is_file() and not is_sensitive_filename(p):
+                if source_file_allowed(p, root):
                     sources.append(
                         DiscoveredCodexSource(
                             path=p, profile=profile, kind="session"
@@ -64,7 +64,7 @@ def discover_codex_sources(
             arch_dir = root / "archived_sessions"
             if arch_dir.is_dir():
                 for p in sorted(arch_dir.rglob("*")):
-                    if not p.is_file() or is_sensitive_filename(p):
+                    if not source_file_allowed(p, root):
                         continue
                     name_low = p.name.lower()
                     if name_low.endswith(".jsonl") or name_low.endswith(
@@ -80,7 +80,7 @@ def discover_codex_sources(
             mem_dir = root / "memories"
             if mem_dir.is_dir():
                 for p in sorted(mem_dir.rglob("*.md")):
-                    if p.is_file() and not is_sensitive_filename(p):
+                    if source_file_allowed(p, root):
                         sources.append(
                             DiscoveredCodexSource(
                                 path=p, profile=profile, kind="memory"

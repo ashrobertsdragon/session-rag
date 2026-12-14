@@ -18,7 +18,7 @@
    uv run session-rag embed
    ```
 
-Each project tracks its own `qdrant_sync_seq:<profile_fp>` watermark inside `catalog_meta` and reads compacted deltas from `chunk_changelog`, storing vectors inside a single multitenant Qdrant collection (`<collection_prefix>_<profile_fp>`) partitioned by `project_slug` (`is_tenant = true`). Full chunk text remains in `catalog.sqlite`.
+Each project tracks a `qdrant_sync_seq:<profile_fp>:<destination_fp>` watermark inside `catalog_meta`. The destination fingerprint covers the Qdrant URL and collection. The syncer reads compacted deltas from `chunk_changelog`, storing vectors inside a single multitenant Qdrant collection (`<collection_prefix>_<profile_fp>`) partitioned by `project_slug` (`is_tenant = true`). Full chunk text remains in `catalog.sqlite`.
 
 ## Export Files
 
@@ -28,7 +28,9 @@ By default, exports are written atomically to `<store_dir>/projects/<project_slu
 | --- | --- |
 | `chunks.jsonl` | Newline-delimited JSON objects matching the chunk export schema. |
 | `chunks.parquet` | Zstd-compressed PyArrow Parquet table using `PARQUET_SCHEMA` (`src/session_rag/exporters.py`). |
-| `manifest.json` | Export metadata (`schema_version` = `2`, `project_slug`, `exported_at`, `latest_changelog_seq`, `chunker_fingerprint`, `chunk_count`, `total_tokens`, `counts_by_harness`, `counts_by_kind`, and `files` with `path`, `sha256`, `size_bytes`). |
+| `manifest.json` | Export metadata (`schema_version` = `2`, `project_slug`, `exported_at`, `latest_changelog_seq`, `chunker_fingerprint`, `complete`, `chunk_count`, `total_tokens`, `counts_by_harness`, `counts_by_kind`, and `files` with `path`, `sha256`, `size_bytes`). |
+
+The manifest is published after all requested formats are written. It marks an unfiltered snapshot with `complete: true`. When a sync requests exports, it refreshes a missing, filtered, or stale snapshot even if the source files are unchanged.
 
 Trigger or filter exports directly:
 

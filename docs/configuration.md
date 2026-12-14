@@ -81,7 +81,7 @@ Controls optional metadata enrichment via the external `agf` binary (`src/sessio
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Enable `agf` enrichment during full `sync` (ignored on MCP auto-refresh and `ingest-hook`). |
-| `binary` | string (path) or unset | `./agf` if executable in CWD, else `agf` on `PATH` | Path to the `agf` executable. |
+| `binary` | string (path) or unset | Installed `agf` on an absolute `PATH` entry outside the checkout | Set `agf.binary` explicitly to use an executable from the checkout. |
 | `timeout_seconds` | int | `30` | Subprocess timeout per paginated `agf search` call. |
 
 ## `[content]`

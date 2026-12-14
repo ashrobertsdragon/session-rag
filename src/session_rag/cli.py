@@ -34,7 +34,7 @@ from session_rag.qdrant_container import (
     qdrant_up,
 )
 from session_rag.retriever import HybridRetriever, ProjectReader
-from session_rag.store import ProjectCatalog, RegistryStore
+from session_rag.store import ProjectCatalog, RegistryStore, project_lock
 from session_rag.vector_store import VectorStoreError
 
 
@@ -141,7 +141,10 @@ def _cmd_export(args: argparse.Namespace, cfg: AppConfig) -> int:
             if args.output_dir
             else None
         )
-        with ProjectCatalog(proj_dir, slug) as cat:
+        with (
+            project_lock(proj_dir),
+            ProjectCatalog(proj_dir, slug, read_only=True) as cat,
+        ):
             manifests[slug] = export_project(
                 cat,
                 formats=formats,
@@ -149,7 +152,6 @@ def _cmd_export(args: argparse.Namespace, cfg: AppConfig) -> int:
                 harnesses=harnesses,
                 record_kinds=record_kinds,
                 since=args.since,
-                chunker_fingerprint=cfg.chunker_fingerprint(),
             )
     if args.json:
         print(json.dumps(manifests, indent=2))
@@ -198,7 +200,7 @@ def _cmd_changes(args: argparse.Namespace, cfg: AppConfig) -> int:
     if not (proj_dir / "catalog.sqlite").is_file():
         print(f"No catalog found for project '{slug}'", file=sys.stderr)
         return 1
-    with ProjectCatalog(proj_dir, slug) as cat:
+    with ProjectCatalog(proj_dir, slug, read_only=True) as cat:
         entries = cat.get_changes(since_seq=args.since_seq)
     for line in serialize_changelog_entries(entries):
         print(line)
@@ -484,7 +486,7 @@ def _cmd_projects(args: argparse.Namespace, cfg: AppConfig) -> int:
 def _cmd_stats(args: argparse.Namespace, cfg: AppConfig) -> int:
     if args.project:
         reader = ProjectReader(cfg)
-        info = reader.resolve_project(args.project)
+        info = reader.resolve_project(args.project, include_stats=True)
         if args.json:
             print(json.dumps(info, indent=2))
         else:
@@ -943,7 +945,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument(
         "--no-agf",
         action="store_true",
-        help="Disable ./agf metadata enrichment",
+        help="Disable agf metadata enrichment",
     )
     p_sync.add_argument(
         "--full",
@@ -1245,7 +1247,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         "validate-config",
-        help="Validate config, XDG store paths, harnesses, and ./agf",
+        help="Validate config, XDG store paths, harnesses, and agf",
     )
 
     p_init = sub.add_parser(

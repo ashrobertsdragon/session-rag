@@ -116,6 +116,17 @@ def _default_rules() -> list[RedactionRule]:
             replacement=r"\1[REDACTED:DB_PASSWORD]\3",
         ),
         RedactionRule(
+            name="JSON_SECRET",
+            pattern=re.compile(
+                r'(?i)("(?:[a-z0-9_-]*'
+                r"(?:api[_-]?key|secret[_-]?key|(?:access|auth|refresh|id)[_-]?token|"
+                r'private[_-]?key|client[_-]?secret|password)|token)"\s*:\s*)'
+                r'(?:"(?!\[REDACTED:[A-Z0-9_]+\]")(?:\\.|[^"\\])+"'
+                r"|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?=[\s,}\]]|$))"
+            ),
+            replacement=r'\1"[REDACTED:JSON_SECRET]"',
+        ),
+        RedactionRule(
             name="ENV_SECRET",
             pattern=re.compile(
                 r"(?i)(\b[A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|PASSWORD)\b\s*[:=]\s*['\"]?)(?!\[REDACTED:)([^\s'\"`]{12,})(['\"]?)"

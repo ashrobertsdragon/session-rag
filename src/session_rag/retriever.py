@@ -39,6 +39,7 @@ from session_rag.models import (
 from session_rag.project_resolver import GLOBAL_SLUG, ProjectResolver
 from session_rag.rerank import Reranker, create_reranker
 from session_rag.store import ProjectCatalog, RegistryStore
+from session_rag.topics import summarize_topic
 from session_rag.uris import (
     artifact_uri,
     chunk_uri,
@@ -631,41 +632,60 @@ class Fts5Retriever:
         limit: int,
         raw_query: str = "",
     ) -> list[SummaryHit]:
-        clauses = ["topics_fts MATCH ?"]
-        params: list[str | int | bool | None] = [fts_expr]
-        member_clauses, member_params = _chunk_filter_clauses(filters, "c")
-        if member_clauses:
-            clauses.append(
-                """EXISTS (
-                    SELECT 1 FROM topic_members m JOIN chunks c"""
-                """ ON c.session_uid = m.session_uid
-                    WHERE m.topic_id = t.topic_id"""
-                f""" AND ({" AND ".join(member_clauses)})
-                )"""
-            )
-            params.extend(member_params)
-
-        where_sql = " AND ".join(clauses)
-        params.append(limit)
-
+        clauses, params = _chunk_filter_clauses(filters, "c")
+        where_sql = " AND ".join(["chunks_fts MATCH ?", *clauses])
         rows = catalog.con.execute(
             f"""
-            SELECT
-                t.*,
-                bm25(topics_fts) AS rank_score,
-                snippet(topics_fts, 2, '[', ']', ' … ', 28) AS match_snippet
-            FROM topics_fts
-            JOIN topics t ON t.topic_id = topics_fts.topic_id
-            WHERE {where_sql}
-            ORDER BY {_search_order_sql(filters, "t")}
+            WITH matches AS MATERIALIZED (
+                SELECT m.topic_id, c.session_uid, c.chunk_id, c.text,
+                    s.started_at, s.ended_at,
+                    bm25(chunks_fts) AS rank_score,
+                    snippet(chunks_fts, 7, '[', ']', ' … ', 28) AS match_snippet
+                FROM chunks_fts
+                JOIN chunks c ON c.chunk_id = chunks_fts.chunk_id
+                JOIN topic_members m ON m.session_uid = c.session_uid
+                JOIN sessions s ON s.session_uid = c.session_uid
+                WHERE {where_sql}
+            ),
+            best_matches AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY topic_id ORDER BY rank_score, chunk_id
+                ) AS match_number
+                FROM matches
+            ),
+            members AS (
+                SELECT topic_id, json_group_array(DISTINCT session_uid) AS uids,
+                    MIN(utc_instant(started_at)) AS timestamp_start,
+                    MAX(utc_instant(ended_at)) AS timestamp_end
+                FROM matches
+                GROUP BY topic_id
+            )
+            SELECT t.branch, b.rank_score, b.match_snippet, b.text, m.uids
+            FROM members m
+            JOIN topics t USING (topic_id)
+            JOIN best_matches b USING (topic_id)
+            WHERE b.match_number = 1
+            ORDER BY {_search_order_sql(filters, "m")}, m.topic_id
             LIMIT ?
             """,
-            params,
+            [fts_expr, *params, limit],
         ).fetchall()
 
         hits: list[SummaryHit] = []
-        for r in rows:
-            raw_rank = float(r["rank_score"])
+        for row in rows:
+            member_rows = catalog.con.execute(
+                """
+                SELECT session_uid, harness, title, started_at, ended_at
+                FROM sessions
+                WHERE session_uid IN (SELECT value FROM json_each(?))
+                ORDER BY session_uid
+                """,
+                (row["uids"],),
+            ).fetchall()
+            draft = summarize_topic(
+                str(row["branch"]), [dict(r) for r in member_rows]
+            )
+            raw_rank = float(row["rank_score"])
             score = (
                 -raw_rank / (1.0 - raw_rank)
                 if raw_rank < 0
@@ -673,7 +693,7 @@ class Fts5Retriever:
             )
             hits.append(
                 SummaryHit(
-                    summary_id=str(r["topic_id"]),
+                    summary_id=draft.topic_id,
                     level="topic",
                     score=score,
                     source="topics_fts",
@@ -682,15 +702,17 @@ class Fts5Retriever:
                     record_kind="",
                     session_uid=None,
                     artifact_uid=None,
-                    title=str(r["title"]),
-                    timestamp_start=r["timestamp_start"],
-                    timestamp_end=r["timestamp_end"],
+                    title=draft.title,
+                    timestamp_start=draft.timestamp_start,
+                    timestamp_end=draft.timestamp_end,
                     snippet=str(
-                        r["match_snippet"]
-                        or extract_body_snippet(str(r["text"]), query=raw_query)
+                        row["match_snippet"]
+                        or extract_body_snippet(
+                            str(row["text"]), query=raw_query
+                        )
                     ),
-                    text=str(r["text"]),
-                    topic_branch=str(r["branch"]),
+                    text=draft.text,
+                    topic_branch=draft.branch,
                 )
             )
         return hits
@@ -1242,14 +1264,16 @@ class HybridRetriever:
         Reranking refines an existing ranking; any failure degrades to the
         input order so search never loses results to a refinement stage.
         """
+        pool_size = min(self.cfg.rerank.max_candidates, len(hits))
+        if pool_size <= 1:
+            return hits[:limit]
         reranker = self._injected_reranker
         owns_reranker = reranker is None
         try:
             if reranker is None:
                 reranker = create_reranker(self.cfg)
-            if reranker is None or len(hits) <= 1:
+            if reranker is None:
                 return hits[:limit]
-            pool_size = max(1, min(self.cfg.rerank.max_candidates, len(hits)))
             pool = hits[:pool_size]
             documents = [
                 prepare_text_for_embedding(
@@ -1259,13 +1283,7 @@ class HybridRetriever:
                 )[0]
                 for h in pool
             ]
-            try:
-                scored = reranker.rerank(query, documents)
-            except Exception as exc:
-                logger.warning(
-                    "Reranking failed; keeping fusion order: %s", exc
-                )
-                return hits[:limit]
+            scored = reranker.rerank(query, documents)
             by_index = {
                 h.index: h.score
                 for h in scored
@@ -1283,9 +1301,15 @@ class HybridRetriever:
             ordered.extend(h for i, h in enumerate(pool) if i not in seen)
             ordered.extend(hits[pool_size:])
             return ordered[:limit]
+        except Exception as exc:
+            logger.warning("Reranking failed; keeping fusion order: %s", exc)
+            return hits[:limit]
         finally:
             if owns_reranker and reranker is not None:
-                reranker.close()
+                try:
+                    reranker.close()
+                except Exception as exc:
+                    logger.warning("Could not close reranker: %s", exc)
 
     def search(
         self,
@@ -1577,13 +1601,21 @@ class ProjectReader:
         self.cfg = cfg
         self.retriever = HybridRetriever(cfg)
 
-    def resolve_project(self, target: str) -> dict[str, Any]:
-        """Resolve a target to project metadata and stats."""
+    def resolve_project(
+        self, target: str, *, include_stats: bool = False
+    ) -> dict[str, Any]:
+        """Resolve a target to project metadata, optionally including stats."""
         with _read_catalogs(self.cfg) as lookup:
-            return self._resolve_project(target, lookup)
+            return self._resolve_project(
+                target, lookup, include_stats=include_stats
+            )
 
     def _resolve_project(
-        self, target: str, catalog_for: CatalogLookup
+        self,
+        target: str,
+        catalog_for: CatalogLookup,
+        *,
+        include_stats: bool = False,
     ) -> dict[str, Any]:
         registry_context = (
             RegistryStore(self.cfg.store_dir, read_only=True)
@@ -1612,7 +1644,7 @@ class ProjectReader:
             "project_dir": str(proj_dir),
             "exports_dir": str(proj_dir / "exports"),
             "aliases": reg_entry["aliases"] if reg_entry else [],
-            "stats": catalog.stats() if catalog else None,
+            "stats": catalog.stats() if catalog and include_stats else None,
         }
 
     def search_history(
@@ -2419,7 +2451,7 @@ class ProjectReader:
 
     def get_export_status(self, project_target: str) -> dict[str, Any]:
         """Report export, manifest, and embedding status."""
-        resolved = self.resolve_project(project_target)
+        resolved = self.resolve_project(project_target, include_stats=True)
         proj_dir = self.cfg.project_dir(resolved["project_slug"])
         export_dir = proj_dir / "exports"
         manifest_path = export_dir / "manifest.json"
