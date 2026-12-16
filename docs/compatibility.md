@@ -6,10 +6,10 @@ What session-rag runs on, what it reads, and what is optional.
 
 | Platform | Status | Notes |
 |---|---|---|
-| Linux | Supported (primary) | CI-tested on Ubuntu; fast `/proc`-based process identity for `llama-server` management |
-| macOS | Supported | CI-tested; process identity falls back to `/bin/ps`; `flock`-based locking works as on Linux |
+| Linux | Supported | CI-tested on Ubuntu; fast `/proc`-based process identity for `llama-server` management |
+| macOS | Not tested or guaranteed | The implementation may work, but macOS compatibility is not part of the supported platform contract |
 | Windows | Not supported | The store and embed locks use POSIX `fcntl.flock`, imported unconditionally; no Windows port exists |
-| Python | `>= 3.12` required | CI runs 3.12 (Linux + macOS) and 3.13 (Linux) |
+| Python | `>= 3.12` required | CI tests released Python versions 3.12 through 3.15 on Linux |
 
 Install methods: run from a checkout with `uv run session-rag …` (development),
 or install the wheel with `uv tool install session-rag`, `pipx install
