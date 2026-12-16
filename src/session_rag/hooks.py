@@ -37,6 +37,19 @@ def extract_hook_context(
     transcript_override: str | None = None,
 ) -> tuple[str | None, Path | None]:
     """Extract cwd and transcript path from a hook payload."""
+    raw_workspace_paths = payload.get("workspacePaths")
+    first_workspace_path = (
+        next(
+            (
+                item.strip()
+                for item in raw_workspace_paths
+                if isinstance(item, str) and item.strip()
+            ),
+            None,
+        )
+        if isinstance(raw_workspace_paths, list)
+        else None
+    )
     cwd = (
         cwd_override
         or payload.get("cwd")
@@ -47,10 +60,12 @@ def extract_hook_context(
             if isinstance(payload.get("workspace"), str)
             else None
         )
+        or first_workspace_path
     )
     raw_tr = (
         transcript_override
         or payload.get("transcript_path")
+        or payload.get("transcriptPath")
         or payload.get("session_path")
         or payload.get("rollout_path")
     )
@@ -153,6 +168,7 @@ def render_integration_snippets(
     hook_argv = [*uv_mcp_cmd[:-1], "ingest-hook", "--harness"]
     claude_hook = json.dumps(shlex.join([*hook_argv, "claude"]))
     codex_hook = json.dumps(shlex.join([*hook_argv, "codex"]))
+    antigravity_hook = json.dumps(shlex.join([*hook_argv, "antigravity"]))
     muse_hook = shlex.join([*hook_argv, "muse"])
 
     sections: dict[str, str] = {
@@ -223,7 +239,8 @@ args = {json.dumps(uv_mcp_cmd[1:])}
 }}
 ```""",
         "antigravity": (
-            "## Antigravity CLI (`~/.gemini/antigravity-cli/config/`)\n"
+            "## Antigravity CLI (`~/.gemini/config/mcp_config.json` & "
+            "`~/.gemini/config/hooks.json`)\n"
             f"""
 ### 1. Register Read-Only MCP Server
 ```json
@@ -233,6 +250,21 @@ args = {json.dumps(uv_mcp_cmd[1:])}
       "command": "uv",
       "args": {json.dumps(uv_mcp_cmd[1:])}
     }}
+  }}
+}}
+```
+
+### 2. Wire Lifecycle Hook in `~/.gemini/config/hooks.json`
+```json
+{{
+  "session-rag": {{
+    "Stop": [
+      {{
+        "type": "command",
+        "command": {antigravity_hook},
+        "timeout": 30
+      }}
+    ]
   }}
 }}
 ```

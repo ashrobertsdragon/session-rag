@@ -50,7 +50,7 @@ from session_rag.models import (
 )
 from session_rag.project_resolver import GLOBAL_SLUG, slug_candidates
 
-SCHEMA_VERSION = "9"
+SCHEMA_VERSION = "10"
 
 _CHUNK_COLUMNS = (
     "chunk_id",
@@ -183,6 +183,21 @@ def _migrate_catalog(con: sqlite3.Connection) -> None:
     con.execute(
         """DELETE FROM claims_fts WHERE NOT EXISTS (
                SELECT 1 FROM claims WHERE claims.claim_id = claims_fts.claim_id
+           )"""
+    )
+    con.execute(
+        """DELETE FROM passages_fts WHERE NOT EXISTS (
+               SELECT 1 FROM passages
+               WHERE passages.rowid = passages_fts.rowid
+                 AND passages.passage_id = passages_fts.passage_id
+           )"""
+    )
+    con.execute(
+        """INSERT INTO passages_fts (rowid, passage_id, text)
+           SELECT rowid, passage_id, text FROM passages
+           WHERE NOT EXISTS (
+               SELECT 1 FROM passages_fts
+               WHERE passages_fts.rowid = passages.rowid
            )"""
     )
     con.execute(
@@ -1263,6 +1278,10 @@ class ProjectCatalog:
                     counter.count(text),
                 ),
             ).lastrowid
+            self.con.execute(
+                "DELETE FROM passages_fts WHERE rowid = ? OR passage_id = ?",
+                (rowid, passage_id),
+            )
             self.con.execute(
                 "INSERT INTO passages_fts (rowid, passage_id, text) "
                 "VALUES (?, ?, ?)",

@@ -43,8 +43,6 @@ def _process_identity(pid: int) -> str | None:
         return None
     try:
         if sys.platform == "linux":
-
-
             proc_stat = Path(f"/proc/{pid}/stat").read_text()
             fields = proc_stat.rsplit(")", 1)[1].split()
             if fields[0] in {"Z", "X"}:

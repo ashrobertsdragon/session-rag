@@ -24,7 +24,12 @@ from session_rag.models import ChunkRecord, ProjectInfo
 from session_rag.pipeline import SyncPipeline
 from session_rag.redaction import Redactor
 from session_rag.retriever import ProjectReader
-from session_rag.store import ProjectCatalog, RegistryStore, project_lock
+from session_rag.store import (
+    SCHEMA_VERSION,
+    ProjectCatalog,
+    RegistryStore,
+    project_lock,
+)
 
 ALPHA = "acme-alpha-app"
 
@@ -506,10 +511,17 @@ def test_normal_search_and_changes_skip_statistics(
 
 def test_generated_hook_commands_round_trip_shell_and_json(tmp_path) -> None:
     checkout = tmp_path / 'path with spaces and "quotes"'
-    for harness in ("codex", "claude", "muse"):
+    for harness in ("codex", "claude", "muse", "antigravity"):
         snippets = render_integration_snippets(checkout, target=harness)
         if harness == "muse":
             commands = re.findall(r"```bash\n(.*?)\n```", snippets)
+        elif harness == "antigravity":
+            hooks_json = re.findall(r"```json\n(.*?)\n```", snippets, re.S)[-1]
+            stop_entries = json.loads(hooks_json)["session-rag"]["Stop"]
+            assert isinstance(stop_entries, list) and len(stop_entries) == 1
+            assert "hooks" not in stop_entries[0]
+            assert "command" in stop_entries[0]
+            commands = [stop_entries[0]["command"]]
         else:
             hooks_json = re.findall(r"```json\n(.*?)\n```", snippets, re.S)[-1]
             hooks = json.loads(hooks_json)["hooks"]
@@ -529,6 +541,70 @@ def test_generated_hook_commands_round_trip_shell_and_json(tmp_path) -> None:
                 harness,
             ]
         ]
+
+
+def test_antigravity_camel_case_hook_payload_ingests_single_transcript(
+    synthetic_env,
+) -> None:
+    env = synthetic_env
+    cid = "ag-camel-hook-001"
+    transcript = (
+        env.ag_root
+        / "brain"
+        / cid
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "USER_INPUT",
+                        "created_at": "2026-12-14T10:00:00Z",
+                        "content": "Investigate antigravity hook camelCase payload",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-14T10:00:05Z",
+                        "model": "gemini-4",
+                        "content": "Fixed transcriptPath and workspacePaths extraction.",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    payload = json.dumps(
+        {
+            "conversationId": cid,
+            "workspacePaths": [str(env.alpha_repo)],
+            "transcriptPath": str(transcript),
+        }
+    )
+    report = run_ingest_hook(
+        cfg=env.cfg,
+        harness="antigravity",
+        raw_stdin=payload,
+        foreground=True,
+    )
+    assert report is not None
+    assert report.files_scanned == 1
+    assert report.sessions_upserted == 1
+    assert report.projects_touched == [ALPHA]
+
+    with ProjectCatalog(
+        env.cfg.project_dir(ALPHA), ALPHA, read_only=True
+    ) as cat:
+        sessions = {s.session_id: s for s in cat.iter_sessions()}
+    assert cid in sessions
+    assert sessions[cid].project_slug == ALPHA
 
 
 def test_reranker_setup_failure_preserves_fts_results(
@@ -562,3 +638,62 @@ def test_reranker_setup_failure_preserves_fts_results(
     )
     _, empty = reader.search_history(ALPHA, "noresultfixture", mode="fts5")
     assert empty == []
+
+
+def test_catalog_migration_and_upsert_recover_from_orphaned_passages_fts(
+    synthetic_env,
+) -> None:
+    env = synthetic_env
+    SyncPipeline(env.cfg).sync(ALPHA, use_agf=False, export_formats=())
+    db_path = env.cfg.project_dir(ALPHA) / "catalog.sqlite"
+
+    with closing(sqlite3.connect(db_path)) as con:
+        max_rowid = con.execute(
+            "SELECT COALESCE(MAX(rowid), 0) FROM passages"
+        ).fetchone()[0]
+        next_rowid = int(max_rowid) + 1
+        con.execute(
+            "INSERT INTO passages_fts (rowid, passage_id, text) VALUES (?, ?, ?)",
+            (next_rowid, "orphan-passage-1", "stale orphaned passage text"),
+        )
+        con.execute(
+            "UPDATE catalog_meta SET value = '9' WHERE key = 'schema_version'"
+        )
+        con.commit()
+
+    with ProjectCatalog(env.cfg.project_dir(ALPHA), ALPHA) as cat:
+        assert cat.get_meta("schema_version") == SCHEMA_VERSION
+        orphaned = cat.con.execute(
+            "SELECT count(*) FROM passages_fts "
+            "WHERE rowid NOT IN (SELECT rowid FROM passages)"
+        ).fetchone()[0]
+        assert orphaned == 0
+
+    with closing(sqlite3.connect(db_path)) as con:
+        max_rowid = con.execute(
+            "SELECT COALESCE(MAX(rowid), 0) FROM passages"
+        ).fetchone()[0]
+        next_rowid = int(max_rowid) + 1
+        con.execute(
+            "INSERT INTO passages_fts (rowid, passage_id, text) VALUES (?, ?, ?)",
+            (next_rowid, "orphan-passage-2", "colliding orphaned passage text"),
+        )
+        con.commit()
+
+    _claude_transcript(
+        env.claude_profile_root,
+        env.alpha_repo,
+        "orphan-recovery",
+        "Fresh transcript content after orphaned passages_fts cleanup",
+    )
+    report = SyncPipeline(env.cfg).sync(ALPHA, use_agf=False, export_formats=())
+    assert report.sessions_upserted >= 1
+
+    with ProjectCatalog(
+        env.cfg.project_dir(ALPHA), ALPHA, read_only=True
+    ) as cat:
+        p_cnt = cat.con.execute("SELECT count(*) FROM passages").fetchone()[0]
+        fts_cnt = cat.con.execute(
+            "SELECT count(*) FROM passages_fts"
+        ).fetchone()[0]
+        assert p_cnt == fts_cnt

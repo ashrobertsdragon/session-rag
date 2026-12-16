@@ -38,7 +38,7 @@ uv run session-rag sync [OPTIONS]
 
 ### `ingest-hook` — One-shot harness lifecycle hook
 
-Reads optional JSON payload on `stdin` (`cwd` / `workspace_root` / `project_path` / `workspace`, and `transcript_path` / `session_path` / `rollout_path`). By default, spawns a detached `ingest-hook --foreground` child process and returns immediately so the calling agent never blocks. A supplied transcript must resolve within one of the enabled harness’s configured source roots and pass the sensitive filename check.
+Reads optional JSON payload on `stdin` (`cwd` / `workspace_root` / `project_path` / `workspace` / `workspacePaths`, and `transcript_path` / `transcriptPath` / `session_path` / `rollout_path`). By default, spawns a detached `ingest-hook --foreground` child process and returns immediately so the calling agent never blocks. A supplied transcript must resolve within one of the enabled harness’s configured source roots and pass the sensitive filename check.
 
 ```bash
 uv run session-rag ingest-hook [OPTIONS]
