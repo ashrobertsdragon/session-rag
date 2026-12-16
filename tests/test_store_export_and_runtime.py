@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import stat
+import tomllib
 from pathlib import Path
 
 import pyarrow.parquet as pq
 
+from session_rag import __version__
 from session_rag.cli import main as cli_main
 from session_rag.hooks import render_integration_snippets, run_ingest_hook
 from session_rag.mcp_server import create_mcp_server
@@ -335,3 +337,10 @@ def test_ingest_hook_changelog_deltas_and_cli(synthetic_env, capsys) -> None:
     with RegistryStore(synthetic_env.store_dir) as reg:
         slugs = {p["project_slug"] for p in reg.list_projects()}
         assert {"acme-alpha-app", "beta-service", "_global"}.issubset(slugs)
+
+
+def test_package_version_matches_pyproject() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    with (repo_root / "pyproject.toml").open("rb") as f:
+        expected = tomllib.load(f)["project"]["version"]
+    assert __version__ == expected

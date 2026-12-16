@@ -233,6 +233,35 @@ def _utc_now() -> str:
     return datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
 
 
+def _ensure_supported_schema(con: sqlite3.Connection) -> None:
+    """Refuse catalogs written by a newer session-rag release.
+
+    Running an old migrate path over a newer schema would silently
+    mislabel it with the older version, so fail loudly instead.
+    """
+    has_meta = con.execute(
+        "SELECT 1 FROM sqlite_schema "
+        "WHERE type = 'table' AND name = 'catalog_meta'"
+    ).fetchone()
+    if has_meta is None:
+        return
+    row = con.execute(
+        "SELECT value FROM catalog_meta WHERE key = 'schema_version'"
+    ).fetchone()
+    if row is None:
+        return
+    try:
+        newer = int(str(row["value"])) > int(SCHEMA_VERSION)
+    except ValueError:
+        return
+    if newer:
+        raise RuntimeError(
+            f"Catalog schema v{row['value']} is newer than this "
+            f"session-rag supports (v{SCHEMA_VERSION}); upgrade "
+            "session-rag instead of opening it."
+        )
+
+
 def ensure_private_dir(path: Path) -> None:
     """Create a directory with owner-only permissions.
 
@@ -883,6 +912,30 @@ class RegistryStore:
         ).fetchone()
         return self._row_to_project_dict(row) if row else None
 
+    def delete_project(self, project_slug: str) -> dict[str, int]:
+        """Delete a project's registry rows, aliases, and source states.
+
+        Return per-table removed row counts.
+        """
+        with _write_tx(self.con):
+            aliases = self.con.execute(
+                "DELETE FROM project_aliases WHERE project_slug = ?",
+                (project_slug,),
+            ).rowcount
+            sources = self.con.execute(
+                "DELETE FROM source_files WHERE project_slug = ?",
+                (project_slug,),
+            ).rowcount
+            projects = self.con.execute(
+                "DELETE FROM projects WHERE project_slug = ?",
+                (project_slug,),
+            ).rowcount
+        return {
+            "projects": max(0, projects),
+            "project_aliases": max(0, aliases),
+            "source_files": max(0, sources),
+        }
+
     def get_source_state(self, source_path: str) -> dict[str, Any] | None:
         """Return the recorded sync state for a source path."""
         row = self.con.execute(
@@ -1015,9 +1068,11 @@ class ProjectCatalog:
         self.db_path = project_dir / "catalog.sqlite"
         if read_only:
             self.con = _connect_sqlite(self.db_path, read_only=True)
+            _ensure_supported_schema(self.con)
             return
         ensure_private_dir(project_dir.parent)
         self.con = _connect_sqlite(self.db_path)
+        _ensure_supported_schema(self.con)
         has_meta = self.con.execute(
             "SELECT 1 FROM sqlite_schema "
             "WHERE type = 'table' AND name = 'catalog_meta'"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import subprocess
 import time
@@ -21,6 +22,40 @@ def _parse_host_port(url: str) -> tuple[str, int]:
         host = "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 6335)
     return host, port
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True when a hostname is provably loopback.
+
+    Unknown hostnames fail closed (non-loopback) so a DNS name that
+    later resolves to a LAN address is never treated as safe.
+    """
+    if host.strip().lower().rstrip(".") == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def require_private_qdrant_binding(cfg: AppConfig, host: str) -> None:
+    """Refuse to publish Qdrant on a non-loopback interface without auth.
+
+    The managed container runs without authentication by default, so a
+    non-loopback bind would silently expose every project's vectors.
+    """
+    if is_loopback_host(host):
+        return
+    if cfg.qdrant.resolve_api_key():
+        return
+    raise RuntimeError(
+        f"Refusing to publish Qdrant on non-loopback host '{host}' "
+        "without an API key: the managed container has no "
+        "authentication by default and would be exposed to the network. "
+        "Set qdrant.url to a loopback address "
+        "(e.g. http://127.0.0.1:6335) or configure qdrant.api_key_env "
+        "with a matching QDRANT__SERVICE__API_KEY on the server."
+    )
 
 
 def _wait_for_readyz(url: str, timeout_seconds: float = 30.0) -> bool:
@@ -54,10 +89,11 @@ def _run_docker(
 
 def qdrant_up(cfg: AppConfig, timeout_seconds: float = 30.0) -> dict[str, Any]:
     """Ensure the dedicated Qdrant container is running and passes /readyz."""
+    host, port = _parse_host_port(cfg.qdrant.url)
+    require_private_qdrant_binding(cfg, host)
     storage_dir = cfg.qdrant_storage_dir()
     ensure_private_dir(storage_dir)
     name = cfg.qdrant.container_name
-    host, port = _parse_host_port(cfg.qdrant.url)
 
     inspect = _run_docker(["inspect", "--format", "{{.State.Running}}", name])
     if inspect.returncode == 0:

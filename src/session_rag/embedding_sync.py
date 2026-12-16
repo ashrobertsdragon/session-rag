@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from session_rag.config import AppConfig
+from session_rag.config import AppConfig, default_config_path
 from session_rag.embeddings import (
     EmbeddingProvider,
     LlamaCppServerManager,
@@ -52,6 +52,15 @@ def embed_lock(project_dir: Path) -> Generator[None, None, None]:
             yield
         finally:
             fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+def embed_enabled_hint(cfg: AppConfig) -> str:
+    """Explain how to activate freshly written vectors for hybrid search."""
+    path = cfg.config_path or default_config_path()
+    return (
+        "vectors were written while [embeddings] enabled=false; set "
+        f"enabled=true in {path} so query/MCP hybrid search uses them"
+    )
 
 
 def _destination_fingerprint(cfg: AppConfig) -> str:

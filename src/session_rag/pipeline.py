@@ -25,7 +25,7 @@ from session_rag.chunking import (
 )
 from session_rag.claims import ClaimExtractor, chunk_speaker_role
 from session_rag.config import AppConfig
-from session_rag.embedding_sync import EmbeddingSyncer
+from session_rag.embedding_sync import EmbeddingSyncer, embed_enabled_hint
 from session_rag.enrichment import (
     ChatClient,
     ContextEnricher,
@@ -336,6 +336,12 @@ class SyncPipeline:
             res = EmbeddingSyncer(self.cfg).embed_project(project_slug)
             report.chunks_embedded += res.chunks_upserted
             report.chunks_deleted_from_vectors += res.chunks_deleted
+            if (
+                embed_flag is True
+                and not self.cfg.embeddings.enabled
+                and res.chunks_upserted > 0
+            ):
+                report.warnings.append(embed_enabled_hint(self.cfg))
         except Exception as exc:
             report.warnings.append(
                 f"embedding sync failed for {project_slug}: {exc}"

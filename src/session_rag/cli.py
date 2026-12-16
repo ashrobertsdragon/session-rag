@@ -13,7 +13,7 @@ from typing import Any
 from session_rag import __version__
 from session_rag.chunking import get_token_counter
 from session_rag.config import AppConfig, load_config
-from session_rag.embedding_sync import EmbeddingSyncer
+from session_rag.embedding_sync import EmbeddingSyncer, embed_enabled_hint
 from session_rag.embeddings import EmbeddingError, LlamaCppServerManager
 from session_rag.eval import build_eval_catalog, load_eval_set, run_eval
 from session_rag.exporters import export_project, serialize_changelog_entries
@@ -27,6 +27,7 @@ from session_rag.presentation import (
     present_hits,
 )
 from session_rag.project_resolver import ProjectResolver
+from session_rag.purge import PurgeError, purge_project
 from session_rag.qdrant_container import (
     qdrant_down,
     qdrant_logs,
@@ -92,6 +93,69 @@ def _cmd_sync(args: argparse.Namespace, cfg: AppConfig) -> int:
             print(f"WARNING: {w}", file=sys.stderr)
         for e in report.errors:
             print(f"ERROR: {e}", file=sys.stderr)
+    return 0
+
+
+def _cmd_purge(args: argparse.Namespace, cfg: AppConfig) -> int:
+    if args.all:
+        with RegistryStore(cfg.store_dir) as registry:
+            slugs = [p["project_slug"] for p in registry.list_projects()]
+        if not slugs:
+            print("No projects registered; nothing to purge.")
+            return 0
+    else:
+        slug = ProjectReader(cfg).resolve_project(args.project)["project_slug"]
+        slugs = [slug]
+
+    if not args.yes:
+        scope = (
+            "ALL registered projects" if args.all else f"project {slugs[0]!r}"
+        )
+        extras = (
+            " (including Qdrant vectors)"
+            if args.include_vectors
+            else " (local store and registry rows; vectors kept)"
+        )
+        rebuild = (
+            "session-rag sync [--project <slug>] and "
+            "session-rag embed --project <slug> --rebuild"
+            if args.include_vectors
+            else "session-rag sync [--project <slug>]"
+        )
+        print(
+            f"This will permanently delete {scope}{extras}. "
+            f"Rebuild afterwards with: {rebuild}. "
+            "Type 'yes' to continue: ",
+            end="",
+            flush=True,
+        )
+        try:
+            answer = sys.stdin.readline()
+        except OSError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Aborted.", file=sys.stderr)
+            return 1
+
+    reports: dict[str, Any] = {}
+    for slug in sorted(slugs):
+        try:
+            reports[slug] = purge_project(
+                cfg, slug, include_vectors=args.include_vectors
+            )
+        except PurgeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+    if args.json:
+        print(json.dumps(reports, indent=2))
+    else:
+        for slug, rep in reports.items():
+            rows = rep["registry_rows_removed"]
+            print(
+                f"Purged {slug}: files_removed={rep['files_removed']}, "
+                f"registry_rows={rows['projects']} project(s)/"
+                f"{rows['source_files']} source(s), vectors={rep['vectors']}"
+            )
     return 0
 
 
@@ -673,6 +737,7 @@ def _cmd_embed(args: argparse.Namespace, cfg: AppConfig) -> int:
         cfg.embeddings.provider = args.provider
     if args.model:
         cfg.embeddings.model = args.model
+    was_enabled = cfg.embeddings.enabled
     cfg.embeddings.enabled = True
 
     syncer = EmbeddingSyncer(cfg)
@@ -705,6 +770,8 @@ def _cmd_embed(args: argparse.Namespace, cfg: AppConfig) -> int:
                     f"deleted={p.chunks_deleted:<3}  "
                     f"seq={p.previous_seq}->{p.new_seq}"
                 )
+        if not was_enabled and report.total_upserted > 0:
+            print(f"NOTE: {embed_enabled_hint(cfg)}", file=sys.stderr)
     return 0
 
 
@@ -799,7 +866,11 @@ def _cmd_embed_server(args: argparse.Namespace, cfg: AppConfig) -> int:
 
 def _cmd_init_integration(args: argparse.Namespace, _cfg: AppConfig) -> int:
     repo_dir = Path(args.repo_dir).expanduser() if args.repo_dir else Path.cwd()
-    print(render_integration_snippets(repo_dir, target=args.target))
+    print(
+        render_integration_snippets(
+            repo_dir, target=args.target, command_style=args.mode
+        )
+    )
     return 0
 
 
@@ -1245,6 +1316,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--project", default=None, help="Project path or slug")
     p_st.add_argument("--json", action="store_true")
 
+    p_purge = sub.add_parser(
+        "purge",
+        help=(
+            "Permanently delete per-project stores, registry rows, "
+            "and optionally vectors for a clean rebuild"
+        ),
+    )
+    g_purge = p_purge.add_mutually_exclusive_group(required=True)
+    g_purge.add_argument(
+        "--project", default=None, help="Project path or slug to purge"
+    )
+    g_purge.add_argument(
+        "--all",
+        action="store_true",
+        help="Purge every registered project",
+    )
+    p_purge.add_argument(
+        "--include-vectors",
+        action="store_true",
+        help="Also delete the project's points from Qdrant",
+    )
+    p_purge.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Skip the confirmation prompt",
+    )
+    p_purge.add_argument("--json", action="store_true")
+
     sub.add_parser(
         "validate-config",
         help="Validate config, XDG store paths, harnesses, and agf",
@@ -1263,6 +1363,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-dir",
         default=None,
         help="Path to session-rag repository (default: cwd)",
+    )
+    p_init.add_argument(
+        "--mode",
+        default="uv",
+        choices=["uv", "installed"],
+        help=(
+            "Snippet command style: 'uv' pins commands to a checkout via "
+            "'uv --directory <repo> run', 'installed' uses bare "
+            "'session-rag' commands from PATH"
+        ),
     )
 
     p_emb = sub.add_parser(
@@ -1395,6 +1505,7 @@ def main(argv: list[str] | None = None) -> int:
         "session": _cmd_session,
         "projects": _cmd_projects,
         "stats": _cmd_stats,
+        "purge": _cmd_purge,
         "validate-config": _cmd_validate_config,
         "init-integration": _cmd_init_integration,
         "embed": _cmd_embed,

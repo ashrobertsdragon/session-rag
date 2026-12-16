@@ -543,6 +543,45 @@ def test_generated_hook_commands_round_trip_shell_and_json(tmp_path) -> None:
         ]
 
 
+def test_installed_snippets_use_bare_session_rag_commands(tmp_path) -> None:
+    checkout = tmp_path / "repo"
+    for harness in ("codex", "claude", "muse", "antigravity"):
+        snippets = render_integration_snippets(
+            checkout, target=harness, command_style="installed"
+        )
+        assert "uv --directory" not in snippets
+        assert str(checkout) not in snippets
+        if harness == "muse":
+            hook_commands = re.findall(r"```bash\n(.*?)\n```", snippets)
+        elif harness == "antigravity":
+            hooks_json = re.findall(r"```json\n(.*?)\n```", snippets, re.S)[-1]
+            hook_commands = [
+                json.loads(hooks_json)["session-rag"]["Stop"][0]["command"]
+            ]
+        else:
+            hooks_json = re.findall(r"```json\n(.*?)\n```", snippets, re.S)[-1]
+            event = json.loads(hooks_json)["hooks"]["Stop"][0]
+            hook_commands = [
+                (event if harness == "codex" else event["hooks"][0])["command"]
+            ]
+        assert [shlex.split(cmd) for cmd in hook_commands] == [
+            ["session-rag", "ingest-hook", "--harness", harness]
+        ]
+        if harness == "codex":
+            toml_block = re.findall(r"```toml\n(.*?)\n```", snippets, re.S)[0]
+            assert 'command = "session-rag"' in toml_block
+            assert 'args = ["mcp"]' in toml_block
+        else:
+            mcp_json = re.findall(r"```json\n(.*?)\n```", snippets, re.S)[0]
+            server = json.loads(mcp_json)["mcpServers"]["session-rag"]
+            assert server == {"command": "session-rag", "args": ["mcp"]}
+
+
+def test_unknown_snippet_command_style_rejected(tmp_path) -> None:
+    with pytest.raises(ValueError, match="Unknown command style"):
+        render_integration_snippets(tmp_path, command_style="homebrew")
+
+
 def test_antigravity_camel_case_hook_payload_ingests_single_transcript(
     synthetic_env,
 ) -> None:
@@ -697,3 +736,59 @@ def test_catalog_migration_and_upsert_recover_from_orphaned_passages_fts(
             "SELECT count(*) FROM passages_fts"
         ).fetchone()[0]
         assert p_cnt == fts_cnt
+
+
+def test_catalog_refuses_newer_schema_version(synthetic_env) -> None:
+    env = synthetic_env
+    SyncPipeline(env.cfg).sync(ALPHA, use_agf=False, export_formats=())
+    with ProjectCatalog(env.cfg.project_dir(ALPHA), ALPHA) as cat:
+        cat.set_meta("schema_version", "999")
+    with pytest.raises(RuntimeError, match="newer than this"):
+        ProjectCatalog(env.cfg.project_dir(ALPHA), ALPHA).close()
+    with pytest.raises(RuntimeError, match="newer than this"):
+        ProjectCatalog(
+            env.cfg.project_dir(ALPHA), ALPHA, read_only=True
+        ).close()
+
+
+def test_interrupted_sync_recovers_on_retry(synthetic_env, monkeypatch) -> None:
+    from session_rag.purge import purge_project
+
+    env = synthetic_env
+    baseline = SyncPipeline(env.cfg).sync(
+        ALPHA, use_agf=False, export_formats=()
+    )
+    assert baseline.sessions_upserted > 2
+    with ProjectCatalog(
+        env.cfg.project_dir(ALPHA), ALPHA, read_only=True
+    ) as cat:
+        stats = cat.stats()
+        before = (stats["session_count"], stats["chunk_count"])
+
+    purge_project(env.cfg, ALPHA)
+
+    orig_upsert = ProjectCatalog.upsert_session
+    calls = 0
+
+    def flaky_upsert(self, session, chunks, **kwargs) -> int:
+        nonlocal calls
+        calls += 1
+        if calls > 2:
+            raise RuntimeError("simulated crash mid-sync")
+        return orig_upsert(self, session, chunks, **kwargs)
+
+    monkeypatch.setattr(ProjectCatalog, "upsert_session", flaky_upsert)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        SyncPipeline(env.cfg).sync(ALPHA, use_agf=False, export_formats=())
+    assert calls == 3
+    monkeypatch.undo()
+
+    retry = SyncPipeline(env.cfg).sync(ALPHA, use_agf=False, export_formats=())
+    with ProjectCatalog(
+        env.cfg.project_dir(ALPHA), ALPHA, read_only=True
+    ) as cat:
+        stats = cat.stats()
+        after = (stats["session_count"], stats["chunk_count"])
+    assert after == before
+    assert retry.files_skipped_unchanged >= 2
+    assert retry.sessions_upserted == baseline.sessions_upserted - 2

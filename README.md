@@ -16,7 +16,7 @@ It unifies coding-agent history across multiple harnesses into isolated per-proj
 - **Secret redaction & sensitive-file denylist**: Checks source filenames and resolved targets before ingestion. Built-in and custom rules redact credentials, including passwords and tokens in JSON, before persistence and export.
 - **Turn- and heading-aware chunking**: Formats sessions and Markdown artifacts into ~1500–2000-token chunks (`cl100k_base` via `tiktoken`, with overlap and offline fallback) and tracks exact chunk deltas in `chunk_changelog`.
 - **Built-in FTS5 + Qdrant hybrid vector retrieval**: Searches locally via SQLite FTS5 BM25, built-in Qdrant semantic vector search (with local `llama.cpp` or OpenAI-compatible API embeddings), or an optional external semantic retriever via weighted Reciprocal Rank Fusion (RRF), with multi-level retrieval (`chunk`, `session`, `passage`, `topic`), composable view filters, temporal ordering, dedup/MMR diversity, optional cross-encoder reranking, and bounded activity-graph expansion (BFS or experimental PPR).
-- **Managed Qdrant & incremental embedding sync**: Dedicated `qdrant/qdrant:latest` Docker container (`127.0.0.1:6335`), multitenant per-profile collections (`project_slug` tenant index), and watermarked `chunk_changelog` delta syncing via `session-rag embed` (with optional contextual enrichment, experimental `late_window` embedding, and opt-in claims/entity extraction).
+- **Managed Qdrant & incremental embedding sync**: Dedicated `qdrant/qdrant:v1.20.4` Docker container (`127.0.0.1:6335`), multitenant per-profile collections (`project_slug` tenant index), and watermarked `chunk_changelog` delta syncing via `session-rag embed` (with optional contextual enrichment, experimental `late_window` embedding, and opt-in claims/entity extraction).
 - **Read-only MCP server & filesystem projection**: Exposes 9 read-only tools and 6 `session-rag://` resource templates over stdio (`mcp` library) with token-budgeted presentation, optional cooldown-gated on-read auto-refresh, and explicit untrusted-data framing, plus `project-fs` read-only Markdown/JSON snapshots and `eval` retrieval baselines.
 - **Embedding-ready exports**: Writes atomic `chunks.jsonl`, zstd-compressed `chunks.parquet`, `manifest.json`, and an incremental `changes` JSONL changelog feed.
 
@@ -25,7 +25,24 @@ It unifies coding-agent history across multiple harnesses into isolated per-proj
 - Python `>=3.12`
 - [`uv`](https://docs.astral.sh/uv/) (recommended for running and managing the environment)
 - Optional: an installed `agf` for branch, worktree, and summary metadata enrichment during sync. Set `agf.binary` explicitly to use a checkout-local executable.
-- Optional (for semantic vector search): Docker (`qdrant/qdrant:latest`) plus either local `llama.cpp` (`llama-server`) or an OpenAI-compatible `/v1/embeddings` API key
+- Optional (for semantic vector search): Docker (`qdrant/qdrant:v1.20.4`) plus either local `llama.cpp` (`llama-server`) or an OpenAI-compatible `/v1/embeddings` API key
+
+## Install
+
+From a checkout (development):
+
+```bash
+uv run session-rag --version
+```
+
+Or install the wheel so `session-rag` is on `PATH` (then drop the `uv run`
+prefix from every command below):
+
+```bash
+uv tool install session-rag
+# or: pipx install session-rag
+# or: pip install session-rag
+```
 
 ## Quick Start (< 5 Minutes)
 
@@ -63,13 +80,17 @@ It unifies coding-agent history across multiple harnesses into isolated per-proj
    uv run session-rag embed-status --project .
    ```
 
+   Then set `[embeddings] enabled = true` in `~/.config/session-rag/config.toml`
+   so hybrid search actually reads the vectors (`embed` prints a reminder).
+
 5. **Connect an AI agent via MCP and lifecycle hooks**:
 
    ```bash
    uv run session-rag init-integration --target all
+   # installed package: session-rag init-integration --target all --mode installed
    ```
 
-   Paste the printed snippets into your harness configuration (`~/.claude/settings.json`, `~/.codex/config.toml` & `~/.codex/hooks.json`, `~/.gemini/antigravity-cli/config/`, `~/.config/muse/settings.json`) and optionally add the `AGENTS.md` / `CLAUDE.md` snippet.
+   Paste the printed snippets into your harness configuration (`~/.claude/settings.json`, `~/.codex/config.toml` & `~/.codex/hooks.json`, `~/.gemini/config/mcp_config.json` & `~/.gemini/config/hooks.json`, `~/.config/muse/settings.json`) and optionally add the `AGENTS.md` / `CLAUDE.md` snippet.
 
 ## Store Layout
 
@@ -95,6 +116,9 @@ By default, state lives under `$XDG_DATA_HOME/session-rag` (falling back to `~/.
 - [Configuration Guide](docs/configuration.md) — `config.toml` reference, multi-profile harness roots, `agf` enrichment, filtering, redaction, and project mappings.
 - [CLI & MCP Reference](docs/cli-and-mcp.md) — Every CLI subcommand/flag and all 9 read-only MCP tools and 6 resource templates with parameters and response structure.
 - [RAG Exports & Retrieval Integration](docs/exports-and-rag.md) — `chunks.jsonl` / `chunks.parquet` schema, incremental `changes` feed, `post_sync_command`, and external vector retriever (RRF) protocol.
+- [Security](docs/security.md) — Redaction coverage and limitations, external data transmission, and local exposure posture.
+- [Compatibility Matrix](docs/compatibility.md) — Supported platforms, harness sources, and optional dependencies.
+- [Troubleshooting & Uninstall](docs/troubleshooting.md) — Common failures, purge-and-rebuild recovery, and complete removal.
 
 See [config.example.toml](config.example.toml) for a commented configuration template.
 
@@ -106,3 +130,7 @@ Run the test suite and linter with `uv`:
 uv run pytest
 uv run ruff check src tests
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

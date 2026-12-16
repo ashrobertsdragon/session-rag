@@ -173,6 +173,22 @@ uv run session-rag projects [--json]
 uv run session-rag stats [--project TARGET] [--json]
 ```
 
+### `purge` — Delete per-project stores for a clean rebuild
+
+```bash
+uv run session-rag purge (--project TARGET | --all) [--include-vectors] [--yes] [--json]
+```
+
+Permanently deletes a project's catalog, exports, registry rows, and source
+watermarks — plus its Qdrant points with `--include-vectors`. Prompts for
+confirmation unless `--yes` is given. Unknown slugs error out; `--all` with
+an empty registry succeeds with no changes. Rebuild afterwards with:
+
+```bash
+uv run session-rag sync --project TARGET --export jsonl,parquet
+uv run session-rag embed --project TARGET --rebuild   # only if you use vectors
+```
+
 ### `validate-config` — Inspect config, XDG paths, harnesses, and `agf`
 
 ```bash
@@ -184,10 +200,10 @@ Prints JSON reporting `config_path`, `store_dir`, `chunker_fingerprint`, `agf_en
 ### `init-integration` — Generate harness setup snippets
 
 ```bash
-uv run session-rag init-integration [--target all|claude|codex|antigravity|muse|agents-md] [--repo-dir PATH]
+uv run session-rag init-integration [--target all|claude|codex|antigravity|muse|agents-md] [--repo-dir PATH] [--mode uv|installed]
 ```
 
-Prints non-destructive JSON/TOML/Markdown snippets for registering `session-rag mcp`, wiring lifecycle hooks (`ingest-hook`), and adding project memory guidance to `AGENTS.md` / `CLAUDE.md`.
+Prints non-destructive JSON/TOML/Markdown snippets for registering `session-rag mcp`, wiring lifecycle hooks (`ingest-hook`), and adding project memory guidance to `AGENTS.md` / `CLAUDE.md`. `--mode uv` (default) pins commands to a checkout via `uv --directory <repo> run`; `--mode installed` emits bare `session-rag` commands for installs (`uv tool install`, `pipx`, `pip`).
 
 ### `embed` & `embed-status` — Sync embeddings to Qdrant
 
@@ -196,7 +212,7 @@ uv run session-rag embed [--project TARGET] [--rebuild] [--dry-run] [--provider 
 uv run session-rag embed-status [--project TARGET] [--json]
 ```
 
-Incrementally embeds new/updated chunks and deletes removed chunks in Qdrant using `chunk_changelog` watermarks. Each embedding profile, Qdrant URL, and collection combination has its own watermark. The first sync with an untracked destination backfills all live chunks. `--rebuild` replaces the targeted projects’ vectors.
+Incrementally embeds new/updated chunks and deletes removed chunks in Qdrant using `chunk_changelog` watermarks. Each embedding profile, Qdrant URL, and collection combination has its own watermark. The first sync with an untracked destination backfills all live chunks. `--rebuild` replaces the targeted projects’ vectors. Explicit `embed` (and `sync --embed`) runs even when `[embeddings] enabled = false`. Because hybrid search only reads vectors while that flag is on, a `NOTE` is printed whenever vectors are written while disabled, telling you to set `enabled = true`.
 
 ### `qdrant` & `embed-server` — Manage local Qdrant container and `llama-server`
 
@@ -205,7 +221,7 @@ uv run session-rag qdrant {up,down,status,logs} [--tail N] [--json]
 uv run session-rag embed-server {start,stop,status} [--json]
 ```
 
-Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:latest`, bound to `127.0.0.1:6335`) and the local `llama-server --embeddings` daemon. Before signaling the server, `embed-server stop` verifies the recorded process start identity. State without a matching identity is treated as stale.
+Manages the dedicated `session-rag-qdrant` Docker container (`qdrant/qdrant:v1.20.4`, bound to `127.0.0.1:6335`) and the local `llama-server --embeddings` daemon. `qdrant up` refuses a non-loopback bind host without an API key (`qdrant.api_key_env`) since the managed container has no authentication. Before signaling the server, `embed-server stop` verifies the recorded process start identity. State without a matching identity is treated as stale.
 
 ### `eval` — Run a frozen retrieval eval set
 

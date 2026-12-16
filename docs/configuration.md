@@ -155,7 +155,7 @@ Configure semantic embeddings using either a local `llama.cpp` server (`llama-se
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `enabled` | bool | `false` | Enable built-in Qdrant vector search during `query` / MCP search. |
+| `enabled` | bool | `false` | Enable built-in Qdrant vector search during `query` / MCP search. Explicit `embed` / `sync --embed` writes vectors even while `false`, and then prints a reminder to flip this flag. |
 | `provider` | string | `"llama_cpp"` | `"llama_cpp"` or `"openai_compatible"`. |
 | `auto_embed_on_sync` | bool | `false` | Automatically embed changed chunks after `sync` / `ingest-hook`. |
 | `model` | string | `"nomic-embed-text-v1.5"` | Model identifier sent in `/v1/embeddings` requests. |
@@ -189,18 +189,18 @@ Configure semantic embeddings using either a local `llama.cpp` server (`llama-se
 
 ## `[qdrant]`
 
-Controls the dedicated local Qdrant container (`qdrant/qdrant:latest`) and vector collection naming.
+Controls the dedicated local Qdrant container (`qdrant/qdrant:v1.20.4`) and vector collection naming.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `url` | string | `"http://127.0.0.1:6335"` | Qdrant REST base URL (uses `6335` by default to avoid conflicting with `6333`). |
 | `grpc_port` | int | `6336` | Host gRPC port bound by `session-rag qdrant up`. |
-| `api_key_env` | string or unset | `None` | Optional env var for Qdrant `api-key` header. |
+| `api_key_env` | string or unset | `None` | Env var for Qdrant `api-key` header. Required (with `QDRANT__SERVICE__API_KEY` on the server) before `qdrant up` will bind a non-loopback host; the managed container has no auth by default. |
 | `collection_prefix` | string | `"session_rag"` | Prefix for auto-generated per-profile collection names (`<prefix>_<profile_fp>`). |
 | `collection_name` | string or unset | `None` | Optional explicit collection name override. |
 | `timeout_seconds` / `query_timeout_seconds` | float | `30.0` / `5.0` | Batch upsert timeout vs interactive query timeout. |
 | `upsert_batch_size` | int | `64` | Points per Qdrant upsert/delete request. |
-| `container_name` / `image` | string | `"session-rag-qdrant"` / `"qdrant/qdrant:latest"` | Docker container name and image. |
+| `container_name` / `image` | string | `"session-rag-qdrant"` / `"qdrant/qdrant:v1.20.4"` | Docker container name and image. |
 | `storage_dir` | path or unset | `<store_dir>/qdrant/storage` | Persistent host directory mounted to `/qdrant/storage`. |
 
 ## `[retriever]`

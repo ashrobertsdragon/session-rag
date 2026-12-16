@@ -76,6 +76,8 @@ refresh_cooldown_seconds = 60
 
 [embeddings]
 # Set enabled = true after configuring either local llama.cpp or an API provider below.
+# Explicit `session-rag embed` writes vectors even while false, but hybrid
+# search only reads them once this is true.
 enabled = false
 # Provider: "llama_cpp" | "openai_compatible"
 provider = "llama_cpp"
@@ -136,7 +138,7 @@ timeout_seconds = 30.0
 query_timeout_seconds = 5.0
 upsert_batch_size = 64
 container_name = "session-rag-qdrant"
-image = "qdrant/qdrant:latest"
+image = "qdrant/qdrant:v1.20.4"
 # storage_dir = "~/.local/share/session-rag/qdrant/storage"
 
 [retriever]

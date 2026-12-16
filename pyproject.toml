@@ -3,6 +3,22 @@ name = "session-rag"
 version = "0.1.0"
 description = "Project-first AI agent session collector, per-project SQLite/FTS5 store, MCP server, and RAG embedding exporter."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE*"]
+authors = [{ name = "Ashlynn Antrobus" }]
+keywords = ["rag", "mcp", "agent-memory", "fts5", "qdrant", "codex", "claude"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Information Analysis",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
+]
 requires-python = ">=3.12"
 dependencies = [
   "httpx>=0.27",
@@ -11,6 +27,11 @@ dependencies = [
   "tiktoken>=0.8",
   "zstandard>=0.23",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ashrobertsdragon/session-rag"
+Repository = "https://github.com/ashrobertsdragon/session-rag"
+Issues = "https://github.com/ashrobertsdragon/session-rag/issues"
 
 [project.scripts]
 session-rag = "session_rag.cli:main"

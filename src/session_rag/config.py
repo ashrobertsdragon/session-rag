@@ -25,6 +25,9 @@ VALID_RECORD_KINDS = (
 VALID_ARTIFACT_KINDS = ("artifact", "memory")
 
 
+DEFAULT_QDRANT_IMAGE = "qdrant/qdrant:v1.20.4"
+
+
 def default_store_dir() -> Path:
     """Return the default session-rag data directory."""
     xdg = os.environ.get("XDG_DATA_HOME")
@@ -340,7 +343,7 @@ class QdrantConfig:
     query_timeout_seconds: float = 5.0
     upsert_batch_size: int = 64
     container_name: str = "session-rag-qdrant"
-    image: str = "qdrant/qdrant:latest"
+    image: str = DEFAULT_QDRANT_IMAGE
     storage_dir: Path | None = None
 
     def resolve_api_key(self) -> str | None:

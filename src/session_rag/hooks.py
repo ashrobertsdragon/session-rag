@@ -160,12 +160,28 @@ def run_ingest_hook(
 
 
 def render_integration_snippets(
-    project_repo_dir: Path, target: str = "all"
+    project_repo_dir: Path,
+    target: str = "all",
+    *,
+    command_style: str = "uv",
 ) -> str:
-    """Render setup snippets for plugging session-rag into harnesses."""
+    """Render setup snippets for plugging session-rag into harnesses.
+
+    `command_style="uv"` emits checkout-based `uv --directory <repo> run`
+    commands, while `"installed"` emits bare `session-rag` commands for
+    environments where the package is installed on PATH (e.g. via
+    `uv tool install session-rag`).
+    """
+    if command_style not in ("uv", "installed"):
+        raise ValueError(f"Unknown command style: {command_style}")
     repo = str(project_repo_dir.resolve())
-    uv_mcp_cmd = ["uv", "--directory", repo, "run", "session-rag", "mcp"]
-    hook_argv = [*uv_mcp_cmd[:-1], "ingest-hook", "--harness"]
+    if command_style == "installed":
+        mcp_cmd = ["session-rag", "mcp"]
+    else:
+        mcp_cmd = ["uv", "--directory", repo, "run", "session-rag", "mcp"]
+    mcp_command_json = json.dumps(mcp_cmd[0])
+    mcp_args_json = json.dumps(mcp_cmd[1:])
+    hook_argv = [*mcp_cmd[:-1], "ingest-hook", "--harness"]
     claude_hook = json.dumps(shlex.join([*hook_argv, "claude"]))
     codex_hook = json.dumps(shlex.join([*hook_argv, "codex"]))
     antigravity_hook = json.dumps(shlex.join([*hook_argv, "antigravity"]))
@@ -181,8 +197,8 @@ def render_integration_snippets(
 {{
   "mcpServers": {{
     "session-rag": {{
-      "command": "uv",
-      "args": {json.dumps(uv_mcp_cmd[1:])}
+      "command": {mcp_command_json},
+      "args": {mcp_args_json}
     }}
   }}
 }}
@@ -221,8 +237,8 @@ def render_integration_snippets(
 ### 1. Register Read-Only MCP Server in `~/.codex/config.toml`
 ```toml
 [mcp_servers.session-rag]
-command = "uv"
-args = {json.dumps(uv_mcp_cmd[1:])}
+command = {mcp_command_json}
+args = {mcp_args_json}
 ```
 
 ### 2. Wire Lifecycle Hook in `~/.codex/hooks.json`
@@ -247,8 +263,8 @@ args = {json.dumps(uv_mcp_cmd[1:])}
 {{
   "mcpServers": {{
     "session-rag": {{
-      "command": "uv",
-      "args": {json.dumps(uv_mcp_cmd[1:])}
+      "command": {mcp_command_json},
+      "args": {mcp_args_json}
     }}
   }}
 }}
@@ -283,8 +299,8 @@ args = {json.dumps(uv_mcp_cmd[1:])}
 {{
   "mcpServers": {{
     "session-rag": {{
-      "command": "uv",
-      "args": {json.dumps(uv_mcp_cmd[1:])}
+      "command": {mcp_command_json},
+      "args": {mcp_args_json}
     }}
   }}
 }}

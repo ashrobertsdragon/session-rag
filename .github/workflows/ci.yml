@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    name: Lint and typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --group dev
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run pyrefly check
+
+  test:
+    name: Test (Python ${{ matrix.python }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.12"]
+        include:
+          - os: ubuntu-latest
+            python: "3.13"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - run: uv sync --group dev
+      - run: uv run pytest
+
+  build:
+    name: Distribution build checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --group dev
+      - name: Check package version consistency
+        run: uv run python -c "import tomllib; from session_rag import __version__; expected = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; assert __version__ == expected, (__version__, expected); print('version OK:', __version__)"
+      - run: uv build --out-dir dist
+      - name: Check LICENSE ships in sdist and wheel
+        run: >-
+          uv run python -c "import glob, tarfile, zipfile;
+          sdist = glob.glob('dist/*.tar.gz')[0];
+          wheel = glob.glob('dist/*.whl')[0];
+          assert any('LICENSE' in n for n in tarfile.open(sdist).getnames()), 'LICENSE missing from sdist';
+          assert any(n.endswith('licenses/LICENSE') for n in zipfile.ZipFile(wheel).namelist()), 'LICENSE missing from wheel';
+          print('license OK:', sdist, wheel)"
+      - name: Smoke test installed wheel
+        run: |
+          WHEEL=(dist/*.whl)
+          uvx --from "./${WHEEL[0]}" session-rag --help
+          uvx --from "./${WHEEL[0]}" session-rag validate-config
+          uvx --from "./${WHEEL[0]}" session-rag init-integration --target all --mode installed > /dev/null

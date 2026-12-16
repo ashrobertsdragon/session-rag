@@ -17,6 +17,7 @@ import pytest
 
 from session_rag.cli import main as cli_main
 from session_rag.config import (
+    DEFAULT_QDRANT_IMAGE,
     AppConfig,
     EmbeddingsConfig,
     LlamaCppConfig,
@@ -36,7 +37,11 @@ from session_rag.embeddings import (
     l2_normalize,
 )
 from session_rag.mcp_server import create_mcp_server
-from session_rag.pipeline import SyncPipeline
+from session_rag.pipeline import SyncPipeline, SyncReport
+from session_rag.qdrant_container import (
+    is_loopback_host,
+    qdrant_up,
+)
 from session_rag.retriever import HybridRetriever, SearchFilters
 from session_rag.store import ProjectCatalog
 from session_rag.vector_store import (
@@ -955,3 +960,171 @@ def test_llama_manager_discards_stale_process_identity(
     )
     assert manager.stop()["reason"] == "stale_state"
     assert not manager.state_path.exists()
+
+
+def test_qdrant_image_default_is_pinned() -> None:
+    image = QdrantConfig().image
+    assert image == DEFAULT_QDRANT_IMAGE
+    assert ":latest" not in image
+    repo_root = Path(__file__).resolve().parent.parent
+    compose = (repo_root / "docker-compose.yml").read_text()
+    assert image in compose
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["127.0.0.1", "127.0.0.2", "localhost", "LOCALHOST.", "::1"],
+)
+def test_loopback_hosts_recognized(host: str) -> None:
+    assert is_loopback_host(host)
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["0.0.0.0", "192.168.1.5", "10.0.0.2", "qdrant", "example.com", ""],
+)
+def test_non_loopback_hosts_fail_closed(host: str) -> None:
+    assert not is_loopback_host(host)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://0.0.0.0:6335",
+        "http://192.168.1.5:6335",
+        "http://qdrant:6333",
+    ],
+)
+def test_qdrant_up_refuses_unauthenticated_non_loopback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    import session_rag.qdrant_container as qc
+
+    def _no_docker(*args: object, **kwargs: object) -> object:
+        pytest.fail("docker must not run for a refused bind")
+
+    monkeypatch.setattr(qc, "_run_docker", _no_docker)
+    cfg = AppConfig(store_dir=tmp_path / "store")
+    cfg.qdrant.url = url
+    cfg.qdrant.api_key_env = None
+    with pytest.raises(RuntimeError, match="non-loopback"):
+        qdrant_up(cfg)
+    assert not (tmp_path / "store").exists()
+
+
+def test_qdrant_up_allows_keyed_remote_and_loopback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    import session_rag.qdrant_container as qc
+
+    calls: list[list[str]] = []
+
+    def _fake_docker(
+        args: list[str], *, timeout: float = 30.0
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[:2] == ["inspect", "--format"]:
+            return subprocess.CompletedProcess(args, 1, "", "absent")
+        return subprocess.CompletedProcess(args, 0, "created-id\n", "")
+
+    monkeypatch.setattr(qc, "_run_docker", _fake_docker)
+    monkeypatch.setattr(qc, "_wait_for_readyz", lambda *a, **k: True)
+
+    keyed = AppConfig(store_dir=tmp_path / "keyed")
+    keyed.qdrant.url = "http://192.168.1.5:6335"
+    keyed.qdrant.api_key_env = "TEST_SESSION_RAG_QDRANT_KEY"
+    monkeypatch.setenv("TEST_SESSION_RAG_QDRANT_KEY", "secret")
+    res = qdrant_up(keyed)
+    assert res["action"] == "created"
+    assert "192.168.1.5:6335:6333" in calls[-1]
+
+    loopback = AppConfig(store_dir=tmp_path / "loopback")
+    res = qdrant_up(loopback)
+    assert res["action"] == "created"
+    assert "127.0.0.1:6335:6333" in calls[-1]
+
+
+def _fake_embed_report(upserted: int) -> Any:
+    from types import SimpleNamespace
+
+    project = SimpleNamespace(
+        project_slug="acme-alpha-app",
+        mode="incremental",
+        chunks_upserted=upserted,
+        chunks_deleted=0,
+        previous_seq=0,
+        new_seq=upserted,
+    )
+    return SimpleNamespace(
+        collection_name="session_rag_test",
+        provider="llama_cpp",
+        model="test-model",
+        projects=[project],
+        total_upserted=upserted,
+        total_deleted=0,
+    )
+
+
+def test_embed_command_hints_at_enabled_flag(
+    synthetic_env, monkeypatch, capsys
+) -> None:
+    env = synthetic_env
+    assert not env.cfg.embeddings.enabled
+    monkeypatch.setattr("session_rag.cli.load_config", lambda **kwargs: env.cfg)
+
+    class _FakeSyncer:
+        def __init__(self, cfg) -> None:
+            pass
+
+        def embed_all(self, **kwargs) -> Any:
+            return _fake_embed_report(3)
+
+    monkeypatch.setattr("session_rag.cli.EmbeddingSyncer", _FakeSyncer)
+    assert cli_main(["embed", "--project", "acme-alpha-app"]) == 0
+    assert "enabled=true" in capsys.readouterr().err
+
+
+def test_embed_command_silent_hint_when_enabled_or_empty(
+    synthetic_env, monkeypatch, capsys
+) -> None:
+    env = synthetic_env
+    env.cfg.embeddings.enabled = True
+    monkeypatch.setattr("session_rag.cli.load_config", lambda **kwargs: env.cfg)
+
+    class _FakeSyncer:
+        def __init__(self, cfg) -> None:
+            pass
+
+        def embed_all(self, **kwargs) -> Any:
+            return _fake_embed_report(3)
+
+    monkeypatch.setattr("session_rag.cli.EmbeddingSyncer", _FakeSyncer)
+    assert cli_main(["embed", "--project", "acme-alpha-app"]) == 0
+    assert "enabled=true" not in capsys.readouterr().err
+
+
+def test_sync_embed_flag_warns_when_disabled(
+    synthetic_env, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    env = synthetic_env
+    assert not env.cfg.embeddings.enabled
+    monkeypatch.setattr(
+        EmbeddingSyncer,
+        "embed_project",
+        lambda self, slug: SimpleNamespace(chunks_upserted=2, chunks_deleted=0),
+    )
+    report = SyncReport()
+    SyncPipeline(env.cfg)._maybe_embed_project(
+        "acme-alpha-app", 5, True, report
+    )
+    assert report.chunks_embedded == 2
+    assert any("enabled=true" in w for w in report.warnings)
+
+    quiet = SyncReport()
+    SyncPipeline(env.cfg)._maybe_embed_project("acme-alpha-app", 5, None, quiet)
+    assert quiet.chunks_embedded == 0
+    assert quiet.warnings == []
